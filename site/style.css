@@ -297,6 +297,18 @@ kbd {
   pointer-events: none;
 }
 
+/* --stage is the stage's height, set by the script. */
+.hero__media {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: var(--stage, 100svh);
+}
+
+.hero__reel {
+  display: none;
+}
+
 /* Pause and play for the video, which has no controls of its own. It shows
    while the video shows, and is solid because the footage behind it can be
    any colour. */
