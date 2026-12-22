@@ -1,0 +1,846 @@
+/* Renver site. Pink on black, one type family, no build step. */
+
+@font-face {
+  font-family: "Archivo";
+  src: url("fonts/archivo-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  --black: #050505;
+  --panel: #0f0f12;
+  --line: #2c2c31;
+  --white: #f7f7f8;
+  --text: #dadade;
+  --dim: #a0a0a8;
+  --pink: #ff2e88;
+  --pink-deep: #a80f55;
+  --pink-pale: #ffc2dd;
+
+  --gutter: clamp(1.25rem, 4.5vw, 4rem);
+  --measure: 62ch;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --mono: ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--black);
+  color: var(--text);
+  font-family: "Archivo", system-ui, sans-serif;
+  font-size: 100%;
+  line-height: 1.6;
+  scroll-behavior: smooth;
+  scrollbar-color: var(--pink-deep) var(--black);
+  -webkit-text-size-adjust: 100%;
+  caret-color: var(--pink);
+}
+
+body {
+  margin: 0;
+  font-size: 1.0625rem;
+  overflow-x: clip;
+}
+
+::selection {
+  background: var(--pink);
+  color: var(--black);
+}
+
+:focus-visible {
+  outline: 2px solid var(--pink-pale);
+  outline-offset: 3px;
+  border-radius: 0.3rem;
+}
+
+a {
+  color: var(--white);
+  text-decoration-color: var(--pink);
+  text-decoration-thickness: 0.09em;
+  text-underline-offset: 0.22em;
+  transition: color 0.2s var(--ease-out);
+}
+
+/* Only links that sit on the black ground; filled buttons keep their ink. */
+a:hover:not(.btn, .skip) {
+  color: var(--pink-pale);
+}
+
+h1,
+h2,
+h3 {
+  color: var(--white);
+  text-wrap: balance;
+}
+
+h1,
+h2 {
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.035em;
+}
+
+h1 {
+  margin: 0 0 1.25rem;
+  font-size: clamp(2.75rem, 8.4vw, 6rem);
+  line-height: 0.98;
+}
+
+h2 {
+  margin: 0 0 1.25rem;
+  font-size: clamp(2.1rem, 4.6vw, 3.4rem);
+  line-height: 1.02;
+}
+
+h3 {
+  margin: 2.5rem 0 0.4rem;
+  font-size: 1.3rem;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+p {
+  max-width: var(--measure);
+  margin: 0 0 1rem;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+p code,
+li code {
+  color: var(--pink-pale);
+  white-space: nowrap;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip {
+  position: absolute;
+  left: var(--gutter);
+  top: 0.75rem;
+  z-index: 10;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--black);
+  font-weight: 700;
+  text-decoration: none;
+  transform: translateY(-300%);
+}
+
+.skip:focus {
+  transform: none;
+}
+
+/* Controls that only work with the script stay hidden without it. */
+.js-only {
+  display: none;
+}
+
+/* Buttons */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  padding: 0.8em 1.5em;
+  border: 2px solid var(--white);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--white);
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), color 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+}
+
+.btn:hover {
+  background: var(--white);
+  color: var(--black);
+}
+
+.btn:active {
+  transform: translateY(1px) scale(0.99);
+}
+
+.btn--primary {
+  border-color: var(--pink);
+  background: var(--pink);
+  color: var(--black);
+}
+
+.btn--primary:hover {
+  border-color: var(--pink-pale);
+  background: var(--pink-pale);
+}
+
+.btn--small {
+  padding: 0.5em 1.1em;
+  font-size: 0.95rem;
+}
+
+kbd {
+  padding: 0 0.45em;
+  border: 1px solid currentColor;
+  border-radius: 0.35em;
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.75rem 0 1rem;
+}
+
+/* Hero */
+
+.hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 0 var(--gutter);
+  overflow: clip;
+}
+
+.hero__media {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.hero__media img,
+.hero__media video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 62% 30%;
+}
+
+/* Keeps the links at the top and the bar at the bottom readable over any picture. */
+.hero__media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgb(5 5 5 / 0.82) 0%, rgb(5 5 5 / 0.1) 20%, rgb(5 5 5 / 0) 34%, rgb(5 5 5 / 0.6) 70%, var(--black) 94%),
+    linear-gradient(90deg, rgb(5 5 5 / 0.5) 0%, rgb(5 5 5 / 0) 58%);
+}
+
+/* Gameplay footage is brighter than the print it replaces. */
+.hero__media video {
+  filter: brightness(0.72);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.85rem;
+}
+
+.top ul,
+.foot ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem clamp(1rem, 3vw, 2.25rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.top a {
+  display: inline-block;
+  padding-block: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.top li a:hover {
+  text-decoration: underline;
+}
+
+.wordmark {
+  font-size: 1.75rem;
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.hero__copy {
+  align-self: end;
+  max-width: 46rem;
+  padding-block: 3rem clamp(1.75rem, 5vh, 3.25rem);
+}
+
+.lede {
+  position: relative;
+  max-width: 36rem;
+  margin: 0;
+  font-size: clamp(1.1rem, 1.55vw, 1.3rem);
+  line-height: 1.5;
+}
+
+/* A fade to black that starts just above the paragraph, wherever the layout
+   puts it, so body text never sits on the bright part of the picture. */
+.lede::before {
+  content: "";
+  position: absolute;
+  inset: -7rem -100vw -60rem;
+  z-index: -1;
+  background: linear-gradient(180deg, rgb(5 5 5 / 0) 0, rgb(5 5 5 / 0.84) 7rem, rgb(5 5 5 / 0.94) 13rem);
+  /* Full strength under the text, gone before the far side of a wide screen. */
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100vw + 34rem), transparent calc(100vw + 70rem));
+}
+
+.fineprint {
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.95rem;
+  text-wrap: balance;
+}
+
+/* Replay buffer demo */
+
+.buffer {
+  position: relative;
+  padding-bottom: clamp(1.25rem, 3.5vh, 2.25rem);
+}
+
+.buffer__bar {
+  position: relative;
+  height: 2.25rem;
+  border-radius: 999px;
+  overflow: hidden;
+  /* The stretch that has already dropped out of the buffer. */
+  background: repeating-linear-gradient(-55deg, #1b1b1f 0 6px, #121215 6px 12px);
+}
+
+.buffer__live,
+.buffer__clip {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  width: max(2.25rem, var(--fill, 100%));
+  border-radius: 999px;
+}
+
+.buffer__live {
+  background: linear-gradient(90deg, var(--pink-deep), var(--pink));
+  overflow: hidden;
+  transition: width 0.6s var(--ease-out);
+}
+
+/* Frames moving from now (right) toward the far end (left). */
+.buffer__live::before {
+  content: "";
+  position: absolute;
+  inset: 0 -1.5rem 0 0;
+  background: repeating-linear-gradient(90deg, rgb(5 5 5 / 0.3) 0 2px, transparent 2px 1.5rem);
+  animation: frames 0.9s linear infinite;
+}
+
+@keyframes frames {
+  to {
+    transform: translateX(-1.5rem);
+  }
+}
+
+.buffer__clip {
+  border: 3px solid var(--white);
+  opacity: 0;
+  clip-path: inset(0 0 0 100% round 999px);
+}
+
+.buffer.is-saved .buffer__clip {
+  opacity: 1;
+  clip-path: inset(0 0 0 0 round 999px);
+  transition: clip-path 0.7s var(--ease-out);
+}
+
+.buffer__scale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.4rem;
+  color: var(--dim);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.buffer__controls {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+  margin-top: 0.75rem;
+}
+
+.js .buffer__controls {
+  display: flex;
+}
+
+.js .copy {
+  display: inline-flex;
+}
+
+.length {
+  font-weight: 600;
+}
+
+.length output {
+  display: inline-block;
+  min-width: 2.6em;
+  color: var(--white);
+  font-variant-numeric: tabular-nums;
+}
+
+.config {
+  color: var(--pink-pale);
+  font-size: 0.9rem;
+  /* Wide enough for "duration_secs = 300", so the row does not jump. */
+  min-width: 19ch;
+}
+
+.face {
+  color: var(--pink-pale);
+  font-family: var(--mono);
+  font-weight: 700;
+  white-space: pre;
+}
+
+input[type="range"] {
+  appearance: none;
+  width: min(14rem, 100%);
+  height: 1.5rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 0.3rem;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 0.3rem;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 0.3rem;
+  border-radius: 999px;
+  background: var(--pink-deep);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-top: -0.425rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pink);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pink);
+}
+
+.toast {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.9rem);
+  max-width: min(30rem, 100%);
+  margin: 0;
+  padding: 0.8rem 1.15rem;
+  border-radius: 1.1rem;
+  background: var(--white);
+  color: var(--black);
+  font-size: 0.95rem;
+  line-height: 1.4;
+  box-shadow: 0 1.25rem 2.5rem -0.75rem rgb(0 0 0 / 0.85);
+  opacity: 0;
+  transform: translateY(0.6rem) scale(0.98);
+  transform-origin: bottom right;
+  pointer-events: none;
+  transition: opacity 0.25s var(--ease-out), transform 0.45s var(--ease-out);
+}
+
+.toast.is-on {
+  opacity: 1;
+  transform: none;
+}
+
+.toast strong {
+  display: block;
+  font-weight: 750;
+}
+
+.toast span {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+/* Sections: text on one side, a halftone print fading into the black on the other. */
+
+.band {
+  position: relative;
+  isolation: isolate;
+  padding: clamp(5rem, 11vw, 9.5rem) var(--gutter);
+  overflow: clip;
+}
+
+.band__text {
+  position: relative;
+  max-width: 40rem;
+}
+
+.band--art-left .band__text {
+  margin-left: auto;
+}
+
+.band__art {
+  position: absolute;
+  top: 50%;
+  z-index: -1;
+  width: min(60vw, 64rem);
+  height: auto;
+  opacity: 0.8;
+  translate: 0 -50%;
+  mask-image: radial-gradient(closest-side, #000 30%, transparent 100%);
+}
+
+.band--art-right .band__art {
+  right: -7vw;
+}
+
+.band--art-left .band__art {
+  left: -7vw;
+}
+
+/* Steps: a line through time, ending at the key press. */
+
+.steps {
+  display: grid;
+  gap: 1.9rem;
+  margin: 2.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  position: relative;
+  padding-left: 2.1rem;
+}
+
+.steps li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.42rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 50%;
+  background: var(--pink);
+}
+
+.steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(0.4rem - 1px);
+  top: 1.6rem;
+  bottom: -1.9rem;
+  width: 2px;
+  background: var(--line);
+}
+
+.steps li:last-child::before {
+  background: var(--black);
+  box-shadow: 0 0 0 3px var(--white);
+}
+
+.steps h3 {
+  margin-top: 0;
+}
+
+.steps p {
+  margin-bottom: 0;
+}
+
+/* Tracks: the lanes an editor shows for one clip. */
+
+.lanes {
+  display: grid;
+  gap: 1.35rem;
+  margin: 2.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lane {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  align-items: center;
+  gap: 0.45rem 1rem;
+}
+
+.lane__name {
+  color: var(--white);
+  font-weight: 750;
+}
+
+.lane__strip {
+  height: 1.4rem;
+  border-radius: 999px;
+}
+
+.lane__note {
+  grid-column: 2;
+  font-size: 0.98rem;
+  line-height: 1.5;
+}
+
+.lane--video .lane__strip {
+  background: repeating-linear-gradient(90deg, var(--pink) 0 1.9rem, var(--black) 1.9rem 2.05rem);
+}
+
+.lane--game .lane__strip {
+  background: repeating-linear-gradient(90deg, var(--pink) 0 3px, var(--black) 3px 6px);
+}
+
+.lane--background .lane__strip {
+  background: repeating-linear-gradient(90deg, var(--pink-deep) 0 3px, var(--black) 3px 6px);
+}
+
+.lane--mic .lane__strip {
+  border: 2px dashed var(--dim);
+}
+
+/* Folder tree and commands */
+
+.tree {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+  color: var(--dim);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.tree b {
+  color: var(--pink-pale);
+  font-weight: 600;
+}
+
+.cmd {
+  margin: 1.25rem 0;
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background: var(--panel);
+}
+
+.cmd__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.6rem 0 1.25rem;
+  color: var(--dim);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.cmd pre {
+  margin: 0;
+  padding: 0.5rem 1.25rem 1.15rem;
+  overflow-x: auto;
+  color: var(--white);
+  font-size: 0.9rem;
+  line-height: 1.75;
+  scrollbar-width: thin;
+}
+
+.copy {
+  padding: 0.3em 0.95em;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--white);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
+}
+
+.copy:hover {
+  border-color: var(--white);
+}
+
+.copy.is-done {
+  border-color: var(--pink);
+  background: var(--pink);
+  color: var(--black);
+}
+
+.plain {
+  max-width: var(--measure);
+  margin: 0 0 1rem;
+  padding-left: 1.15rem;
+}
+
+.plain li {
+  margin-bottom: 0.5rem;
+  padding-left: 0.25rem;
+}
+
+.plain li::marker {
+  color: var(--pink);
+}
+
+/* Footer */
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1rem 2.5rem;
+  padding: 2.5rem var(--gutter) 3rem;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 0.95rem;
+}
+
+.foot p {
+  flex: 1 1 22rem;
+  margin: 0;
+}
+
+.foot a {
+  display: inline-block;
+  padding-block: 0.6rem;
+}
+
+/* Narrow screens: the print sits above its section. */
+
+@media (max-width: 56rem) {
+  .band {
+    padding-top: 0;
+    padding-bottom: clamp(3.5rem, 12vw, 5rem);
+  }
+
+  .band__art {
+    position: static;
+    display: block;
+    width: calc(100% + 2 * var(--gutter));
+    max-width: none;
+    height: 62vw;
+    margin: 0 calc(-1 * var(--gutter)) -1.5rem;
+    object-fit: cover;
+    opacity: 0.75;
+    translate: none;
+    mask-image: linear-gradient(180deg, transparent 0%, #000 30%, #000 55%, transparent 100%);
+  }
+
+  .band--art-left .band__text {
+    margin-left: 0;
+  }
+
+  .hero__copy {
+    padding-top: 2rem;
+  }
+
+  .toast {
+    position: static;
+    max-width: none;
+    margin-bottom: 0.9rem;
+    /* Room is kept for the notice, so the bar does not move when it shows. */
+    min-height: 4.4rem;
+  }
+}
+
+@media (max-width: 30rem) {
+  .wordmark {
+    font-size: 1.5rem;
+  }
+
+  .top ul {
+    gap: 0.4rem 1rem;
+    font-size: 0.95rem;
+  }
+
+  .lane {
+    grid-template-columns: 1fr;
+  }
+
+  .lane__note {
+    grid-column: 1;
+  }
+
+  .config {
+    display: none;
+  }
+}
+
+/* Fingers need a larger target than a pointer does. */
+@media (pointer: coarse) {
+  .btn--small,
+  .copy {
+    min-height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .buffer__live::before {
+    animation: none;
+  }
+
+  .buffer__live,
+  .buffer.is-saved .buffer__clip,
+  .toast,
+  .btn {
+    transition-duration: 0.01s;
+  }
+}

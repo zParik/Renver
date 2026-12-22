@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Renver: instant replay for Linux games</title>
+<meta name="description" content="Renver holds the last few minutes of your game in memory and writes them to a clip when you press a key. For Linux, encoded on NVIDIA GPUs.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050505">
+<meta property="og:title" content="Renver: instant replay for Linux games">
+<meta property="og:description" content="Clip it after it happens. A replay buffer for Linux games, encoded on the GPU.">
+<meta property="og:type" content="website">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="hero" id="top">
+  <!-- A gameplay clip goes here as a <video muted loop playsinline> after the
+       picture; the styles already size and darken it. -->
+  <div class="hero__media" aria-hidden="true">
+    <img src="art/guitarist.png" alt="" width="1600" height="1067" fetchpriority="high">
+  </div>
+
+  <nav class="top" aria-label="Site">
+    <a class="wordmark" href="#top">Renver</a>
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#how">How it works</a></li>
+      <li><a href="https://github.com/zParik/Renver">GitHub</a></li>
+    </ul>
+  </nav>
+
+  <div class="hero__copy">
+    <h1>Clip it after it happens.</h1>
+    <p class="lede">Renver is an instant-replay recorder for Linux games. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
+    <p class="actions">
+      <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.0-alpha/renver-0.1.0-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.0-alpha</span></a>
+      <a class="btn" href="#install">Install steps</a>
+    </p>
+    <p class="fineprint">Nothing is written to disk until you press the key. Alpha, NVIDIA GPUs only for now.</p>
+  </div>
+
+  <section class="buffer" id="buffer" aria-labelledby="buffer-title">
+    <h2 class="visually-hidden" id="buffer-title">Replay buffer demo</h2>
+    <p class="toast" id="toast" role="status" aria-live="polite"></p>
+    <div class="buffer__bar" role="img" aria-label="The replay buffer. The pink part is the stretch held in memory, ending at this moment.">
+      <div class="buffer__live"></div>
+      <div class="buffer__clip"></div>
+    </div>
+    <div class="buffer__scale" aria-hidden="true"><span>5:00 ago</span><span>now</span></div>
+    <div class="buffer__controls js-only">
+      <label class="length" for="length">Buffer length <output id="length-out" for="length">5:00</output></label>
+      <input type="range" id="length" min="5" max="300" step="5" value="300">
+      <code class="config" id="config-line">duration_secs = 300</code>
+      <button type="button" class="btn btn--small" id="save">Save a clip <kbd>S</kbd></button>
+      <span class="face" id="face" aria-hidden="true">(-_-)</span>
+    </div>
+  </section>
+</header>
+
+<main id="main">
+
+<section class="band band--art-right" id="how">
+  <img class="band__art" src="art/boombox.png" alt="" width="1600" height="1044" loading="lazy">
+  <div class="band__text">
+    <h2>How a clip gets made</h2>
+    <ol class="steps">
+      <li>
+        <h3>A game starts</h3>
+        <p>Renver sees a process launched by Steam, Heroic or Lutris and begins encoding the screen with NVENC, the encoder chip on NVIDIA cards.</p>
+      </li>
+      <li>
+        <h3>You keep playing</h3>
+        <p>The newest 5 seconds to 5 minutes stay in memory. Older video falls off the far end.</p>
+      </li>
+      <li>
+        <h3>You press the key</h3>
+        <p>That stretch is written to an MP4, and a notification shows where it went. Recording stops about 10 seconds after the game closes.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="band band--art-left" id="tracks">
+  <img class="band__art" src="art/headphones.png" alt="" width="1600" height="1068" loading="lazy">
+  <div class="band__text">
+    <h2>What is in the file</h2>
+    <p>One video track and up to three audio tracks. An editor can mute or level each one on its own.</p>
+    <ul class="lanes">
+      <li class="lane lane--video">
+        <span class="lane__name">Video</span><span class="lane__strip"></span>
+        <span class="lane__note">Your monitor at its own resolution. H.264 by default; HEVC and AV1 are one config line away.</span>
+      </li>
+      <li class="lane lane--game">
+        <span class="lane__name">Game</span><span class="lane__strip"></span>
+        <span class="lane__note">Sound from the game's own processes.</span>
+      </li>
+      <li class="lane lane--background">
+        <span class="lane__name">Background</span><span class="lane__strip"></span>
+        <span class="lane__note">Every other application: voice chat, music, the browser.</span>
+      </li>
+      <li class="lane lane--mic">
+        <span class="lane__name">Microphone</span><span class="lane__strip"></span>
+        <span class="lane__note">Off until you add it to the config.</span>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<section class="band band--art-right" id="folders">
+  <img class="band__art" src="art/turntable.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__text">
+    <h2>Where clips go</h2>
+    <p>Each game gets a folder under <code>~/Videos/clips</code>, named after the game. Renver creates folders that do not exist yet.</p>
+<pre class="tree">~/Videos/clips
+├── <b>Hollow Knight Silksong</b>
+│   ├── Replay_2026-12-22_11-54-54.mp4
+│   └── Replay_2026-12-22_11-55-05.mp4
+├── <b>Celeste</b>
+│   └── Replay_2026-12-23_20-41-17.mp4
+└── <b>Desktop</b>
+    └── Replay_2026-12-24_09-02-33.mp4</pre>
+    <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the store's app name. Clips saved while no game runs go to <code>Desktop</code>.</p>
+  </div>
+</section>
+
+<section class="band band--art-left" id="install">
+  <img class="band__art" src="art/guitar-wire.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__text">
+    <h2>Install</h2>
+    <p>The release archive is built on Arch Linux. On other distributions, <a href="https://github.com/zParik/Renver#build-from-source">build from source</a>.</p>
+
+    <div class="cmd">
+      <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libnotify
+tar -xzf renver-<span data-version>0.1.0-alpha</span>-x86_64-archlinux.tar.gz
+cd renver-<span data-version>0.1.0-alpha</span>-x86_64-archlinux
+sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
+    </div>
+
+    <h3>Run it and bind a key</h3>
+    <p>Start the daemon with your session and bind <code>nvr save</code> to a key. In a Hyprland config:</p>
+    <div class="cmd">
+      <div class="cmd__bar"><span>hyprland.conf</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>exec-once = nvr daemon
+bind = ALT, F10, exec, nvr save</code></pre>
+    </div>
+    <p>Lua configs, other compositors and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
+
+    <h3>What it needs</h3>
+    <ul class="plain">
+      <li>An NVIDIA GPU with the proprietary driver.</li>
+      <li>A Wayland compositor that drives the display through KMS.</li>
+      <li>PipeWire, for audio.</li>
+    </ul>
+
+    <h3>Why the setcap line</h3>
+    <p>The kernel only lets a privileged process read another program's screen buffers. The helper is the one part of Renver with that right. It hands buffers to the recorder and does nothing else. Any local user who can run the helper can read the screen through it.</p>
+  </div>
+</section>
+
+<section class="band band--art-right" id="status">
+  <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
+  <div class="band__text">
+    <h2>Status</h2>
+    <p>Version <span data-version>0.1.0-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <ul class="plain">
+      <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
+      <li>The frame-rate cost inside a game has not been measured.</li>
+      <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
+      <li>Games started outside Steam, Heroic and Lutris are not detected. <code>nvr daemon --always</code> records regardless.</li>
+    </ul>
+    <p class="actions">
+      <a class="btn" href="https://github.com/zParik/Renver/issues">Report a problem</a>
+      <a class="btn" href="https://github.com/zParik/Renver/releases">All releases</a>
+    </p>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <a class="wordmark" href="#top">Renver</a>
+  <p>Free software under the GPL, version 3 or later. Set in Archivo. Photographs are CC0, from Wikimedia Commons.</p>
+  <ul>
+    <li><a href="https://github.com/zParik/Renver">Source</a></li>
+    <li><a href="https://github.com/zParik/Renver/blob/main/LICENSE">Licence</a></li>
+    <li><a href="credits.txt">Credits</a></li>
+  </ul>
+</footer>
+</body>
+</html>

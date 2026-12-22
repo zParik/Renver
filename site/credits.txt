@@ -1,0 +1,47 @@
+Photographs in site/art
+=======================
+
+Each picture is a photograph from Wikimedia Commons, released by its author
+under CC0 1.0 (public domain dedication). Each was cropped, converted to
+greyscale and printed as a pink halftone with ImageMagick.
+
+guitarist.png
+  Original: Monochrome guitar player (Unsplash).jpg
+  Author:   Markus Spiske markusspiske
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Monochrome_guitar_player_(Unsplash).jpg
+
+boombox.png
+  Original: Philips D8444 (1).jpg
+  Author:   Retired electrician
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Philips_D8444_(1).jpg
+
+headphones.png
+  Original: Headphones on wood in black and white (Unsplash).jpg
+  Author:   Corey Blaz blazphoto
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Headphones_on_wood_in_black_and_white_(Unsplash).jpg
+
+turntable.png
+  Original: Top view of a turntable (Unsplash).jpg
+  Author:   Mink Mingle minkmingle
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Top_view_of_a_turntable_(Unsplash).jpg
+
+guitar-wire.png
+  Original: Guitar wire in black and white (Unsplash).jpg
+  Author:   Juan Di Nella juandinella
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Guitar_wire_in_black_and_white_(Unsplash).jpg
+
+amp.png
+  Original: Monochrome amp (Unsplash).jpg
+  Author:   Kai Oberhäuser memoryonsounds
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Monochrome_amp_(Unsplash).jpg
+
+Typeface
+========
+
+Archivo, by Omnibus-Type. SIL Open Font License 1.1; see fonts/OFL.txt.

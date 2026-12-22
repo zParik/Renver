@@ -14,6 +14,8 @@ Frames are read from the kernel's display layer (KMS), composited with OpenGL
 and encoded by NVENC. All three steps run on the GPU, and only the compressed
 video reaches system memory. Nothing is written to disk until you save.
 
+Website: <https://zparik.github.io/Renver/>
+
 ## Status
 
 Version 0.1.0-alpha. It has been run on one machine: Arch Linux, Hyprland
