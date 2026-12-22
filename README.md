@@ -18,7 +18,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.1-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.2-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -26,6 +26,13 @@ Works:
 - Recording starts when a game launched by Steam, Heroic or Lutris appears,
   and stops about 10 seconds after it exits.
 - H.264 video at the monitor's resolution, up to its refresh rate.
+- On Hyprland, `record = "games"` records the game's window and not the
+  rest of the monitor. It was run with one game: a Proton game started by
+  Heroic, fullscreen under XWayland at 2560x1440. Two recordings of about
+  14 seconds were made, and one frame of each saved clip showed the game and
+  the pointer. A picture taken the same way from an editor window, on a
+  monitor with a bar and two more windows, showed the editor window alone.
+  See [What a clip shows](#what-a-clip-shows).
 - Separate audio tracks for the game, for everything else, and for the
   microphone.
 - One folder of clips per game, created on the first save.
@@ -36,7 +43,8 @@ Works:
 Does not work yet:
 
 - AMD and Intel GPUs. Only NVENC is implemented.
-- Recording a single window. Renver records one whole monitor.
+- Recording a single window on a compositor other than Hyprland. There
+  `record = "games"` records the whole monitor, and `nvr status` says so.
 - HEVC and AV1. The `codec` setting accepts them, but only H.264 has been
   tested.
 - The settings panel on GNOME and on X11. It needs the `wlr-layer-shell`
@@ -47,12 +55,27 @@ Does not work yet:
 Not measured or verified yet:
 
 - The frame-rate cost inside a running game.
-- A full session with a real game. Detection has been tested against
-  processes that carry the launchers' environment variables, not against the
-  launchers themselves.
-- The settings panel on top of a fullscreen game. Its mouse and key handling
-  has been run in unit tests and by hand on a Hyprland desktop, not inside a
-  game.
+- Game detection with Steam and Lutris themselves. For those two it has
+  been tested against processes that carry the launchers' environment
+  variables. With Heroic it has been run with a real game.
+- Single-window recording beyond those two runs: a whole play session, a
+  game in a window smaller than the monitor, a game that changes its
+  resolution while it runs, and a launcher window that the game replaces.
+  The move from one window to none and back was run with an editor window
+  that a test lent to a stand-in process, with the 30 second wait cut to 3,
+  and the buffer kept counting.
+- A game with a native Wayland window. A test program received frames from
+  one. The daemon did not record it and the frames were not looked at.
+- A bar, notification or panel drawn on top of the game's window. The
+  capture protocol copies the content of one window. No test has put a
+  layer on top of a recorded window, so whether it stays out of the clip is
+  not known.
+- Single-window recording on any compositor other than Hyprland 0.57. The
+  fallback to the whole monitor has been run with a daemon that was started
+  without Hyprland's environment variable, not on another compositor.
+- The controls of the settings panel inside a game. The panel has been
+  opened over one fullscreen game and was drawn on top of it. Its mouse and
+  key handling has been run in unit tests and by hand on a Hyprland desktop.
 - Hotkeys with a classic `hyprland.conf`. Registration has been run against
   a Lua config only.
 - Registering the hotkeys again after `hyprctl reload`.
@@ -103,8 +126,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.1-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.1-alpha-x86_64-archlinux
+tar -xzf renver-0.1.2-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.2-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -146,7 +169,7 @@ Two things follow from this:
 
 ```sh
 nvr daemon            # record whenever a game is running
-nvr daemon --always   # record all the time
+nvr daemon --always   # record all the time, for this run
 nvr save              # write the replay buffer to a clip
 nvr status            # show what the daemon is doing
 nvr overlay           # open the settings panel, or close it when it is open
@@ -154,9 +177,48 @@ nvr reload            # apply an edited config file to the running daemon
 nvr --version
 ```
 
+`nvr daemon` records while a game runs, or all the time when `config.toml`
+has `record = "always"`. `nvr daemon --always` records all the time until
+that daemon exits, whatever `record` says.
+
 `nvr save` prints the path of the new clip and sends a desktop notification.
-If the daemon cannot record, `nvr status` gives the reason. It also prints
-one line per hotkey.
+If the daemon cannot record, `nvr status` gives the reason. While it
+records, a `source:` line says what the recording holds. It also prints one
+line per hotkey.
+
+### What a clip shows
+
+| Mode | Picture |
+|------|---------|
+| `record = "games"` | On Hyprland, the game's window and nothing else. On other compositors, the whole monitor. |
+| `record = "always"`, or `nvr daemon --always` | The whole monitor: every window, bar and notification on it. |
+
+In "games" mode the daemon asks Hyprland for its window list and takes the
+window of a process that a game launcher started. Among several such
+windows it takes a fullscreen one first, then the focused one, then the
+largest. A window of any other program is never taken, also not when it
+covers the screen.
+
+The frame has the resolution of one monitor: the one set as `monitor`, else
+the one that holds the game's window when recording starts, else the
+largest. A fullscreen game fills the frame. A window of another size is
+scaled to fit and centred on black. The pointer is in the picture while it
+is over the window.
+
+Until the game has a window, the clip is black. After 30 seconds without a
+window the daemon records the whole monitor, sends one desktop notification,
+and moves to the window when it opens. None of these changes restarts the
+recording, so the buffer keeps what it held.
+
+The whole monitor is also recorded when one window cannot be recorded: on a
+compositor other than Hyprland, on a compositor without the
+`ext-image-copy-capture-v1` protocol, or when `libgbm` gives no buffer.
+`libgbm.so.1` is part of `mesa`, which Hyprland depends on. `nvr status`
+then gives the reason on its `source:` line, for example:
+
+```
+source: the whole screen, because this desktop cannot record one window: only Hyprland can be asked which window is the game's
+```
 
 ### Where clips go
 
@@ -174,8 +236,8 @@ The folder name comes from the game:
 |----------|-------------|
 | Steam    | The game's title, read from the manifest Steam writes at install time. A shortcut to a non-Steam game has no manifest and gets its numeric id. |
 | Lutris   | The game's title, which Lutris exports as `GAME_NAME`. |
-| Heroic   | The store's app name, which Heroic exports as `HEROIC_APP_NAME`. |
-| none     | `Desktop`, for clips saved under `nvr daemon --always` while no game runs. |
+| Heroic   | The game's title, looked up in Heroic's own library files by the app name that Heroic exports as `HEROIC_APP_NAME`. Run with one Epic game. For GOG, Amazon and hand-added games the files are read the same way, and that has not been run. A game those files do not list gets the app name. |
+| none     | `Desktop`, for clips saved while no game runs, when the daemon records all the time. |
 
 Characters that Windows-formatted drives reject (`/ \ : * ? " < > |`) are
 removed, so "Hollow Knight: Silksong" becomes `Hollow Knight Silksong`.
@@ -190,6 +252,7 @@ closes it, and so does Esc.
 
 | Setting       | What the panel offers                              |
 |---------------|----------------------------------------------------|
+| Record        | During games, or all the time                      |
 | Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds      |
 | Frame rate    | 30, 60, 120, 144 or 240                            |
 | Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5       |
@@ -236,6 +299,29 @@ Applying restarts recording and clears the 42 s in the buffer. Save a clip first
 
 When no recording runs, or the daemon is not running, there is no buffer to
 lose, and these four settings are written at once like the others.
+
+Record is the `record` key of `config.toml`. It applies at once, and only
+that key is written. "All the time" starts recording if nothing was
+recording. "During games" leaves a recording alone while a game runs.
+
+While the daemon records, one line under Record says what the recording
+holds: "Records the game's window only", "Records the whole screen", or the
+whole screen with the reason, for example "Whole screen: this desktop
+cannot record one window".
+
+One change to Record waits for a button instead: "During games" while the
+daemon records and no game runs. That stops the recording and empties the
+buffer, so the panel shows the two buttons with this warning:
+
+```
+Applying stops recording until a game starts and clears the 42 s in the buffer. Save a clip first to keep it.
+[Apply and clear buffer]  [Discard changes]
+```
+
+A daemon started with `--always` records all the time whatever `record`
+says. The row then shows "All the time" next to "Set by --always" and
+cannot be changed. A daemon from a version without this setting does not
+report its mode, and the row then reads "Restart the daemon to change this".
 
 Comments in `config.toml`, and the keys the panel does not edit
 (`output_dir` and `monitor`), stay as they are.
@@ -333,6 +419,7 @@ Settings live in `~/.config/nvr/config.toml`. Every key is optional, and these
 are the defaults:
 
 ```toml
+record = "games"          # "games": while a game runs, "always": all the time
 duration_secs = 300       # replay length, 5 to 300
 fps = 60                  # capped at the monitor's refresh rate
 bitrate_mbps = 20
@@ -351,6 +438,12 @@ After editing the file by hand, run `nvr reload`. The daemon reads the file
 again and starts a new recording only if `fps`, `bitrate_mbps`, `codec`,
 `monitor` or `audio_tracks` changed. The settings panel does the same after
 each change.
+
+`record = "always"` takes effect on `nvr reload` without touching a running
+recording, and starts one if none runs. `record = "games"` stops the
+recording on `nvr reload` if no game runs, and the buffer is lost:
+`nvr reload` then prints `settings applied, recording stopped until a game
+starts`. `nvr daemon --always` ignores `record` for as long as it runs.
 
 A misspelled key stops the daemon at start with an error that names it.
 `nvr reload` prints the same error, and the daemon keeps its previous
@@ -371,6 +464,9 @@ settings.
 
 1. `nvr-kms-helper` asks the kernel which planes are on screen and passes
    their buffers to the daemon as file descriptors. No pixels are copied.
+   For one window, the compositor copies the window into a GPU buffer that
+   the daemon made with `libgbm`, over `ext-image-copy-capture-v1`. That
+   buffer reaches the daemon as a file descriptor too.
 2. The daemon imports each buffer as an OpenGL texture and draws the planes,
    cursor included, into one image.
 3. CUDA copies that image into an NVENC input frame, GPU to GPU.

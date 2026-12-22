@@ -1,5 +1,5 @@
-//! The video thread: grab the screen, composite it, encode it with NVENC and
-//! push the packets into the replay buffer.
+//! The video thread: grab the game's window or the screen, composite it,
+//! encode it with NVENC and push the packets into the replay buffer.
 
 use std::ffi::{c_void, CString};
 use std::ptr;
@@ -8,13 +8,17 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nvr_kms_helper::{Plane, PlaneMeta};
+
 use crate::config::Config;
 use crate::cuda::Cuda;
 use crate::ffi::{self, check};
+use crate::gbm::Buffer;
 use crate::gl::Compositor;
 use crate::kms::Capture;
 use crate::recorder::{CodecParams, Shared};
 use crate::ring::Packet;
+use crate::window::{self, Tracker, Watcher};
 
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 /// Seconds between keyframes. A clip can be up to this much longer than asked.
@@ -27,9 +31,35 @@ pub struct VideoInfo {
     pub description: String,
 }
 
-enum Source {
-    Screen(Capture),
+/// Where the picture of the whole screen comes from.
+enum Screen {
+    Kms(Capture),
     TestPattern,
+}
+
+/// The window picture in `buffer` as a plane that fills as much of a frame
+/// of `width` by `height` pixels as its shape allows.
+fn plane(buffer: &Buffer, width: u32, height: u32) -> Result<Plane, String> {
+    let (x, y, fitted_width, fitted_height) = window::fit((buffer.width, buffer.height), (width, height));
+    let meta = PlaneMeta {
+        objects: 1,
+        width: buffer.width,
+        height: buffer.height,
+        fourcc: buffer.fourcc,
+        modifier: buffer.modifier,
+        pitches: [buffer.stride, 0, 0, 0],
+        offsets: [buffer.offset, 0, 0, 0],
+        crtc_x: x,
+        crtc_y: y,
+        crtc_w: fitted_width,
+        crtc_h: fitted_height,
+        src_x: 0,
+        src_y: 0,
+        src_w: buffer.width,
+        src_h: buffer.height,
+    };
+    let fd = buffer.fd().try_clone().map_err(|e| format!("cannot share the window's buffer: {e}"))?;
+    Ok(Plane { meta, fds: vec![fd] })
 }
 
 struct Encoder {
@@ -181,15 +211,36 @@ pub fn run(config: Config, shared: Arc<Shared>, ready: Sender<Result<VideoInfo, 
     }
 }
 
-fn record(config: &Config, shared: &Shared, ready: &mut Option<Sender<Result<VideoInfo, String>>>) -> Result<(), String> {
-    let (mut source, card, width, height, refresh, name) = match test_pattern() {
-        Some((card, width, height)) => (Source::TestPattern, card, width, height, config.fps, "test pattern".to_string()),
+fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Result<VideoInfo, String>>>) -> Result<(), String> {
+    // What recording one window needs, or why it cannot be done here.
+    let (mut windows, mut desktop, mut broken) = match window::open() {
+        Ok((capture, desktop)) => (Some(capture), Some(desktop), None),
+        Err(reason) => (None, None, Some(Arc::<str>::from(reason))),
+    };
+    let (mut screen, card, width, height, refresh, name) = match test_pattern() {
+        Some((card, width, height)) => (Screen::TestPattern, card, width, height, config.fps, "test pattern".to_string()),
         None => {
-            let capture = Capture::start(config.monitor.as_deref())?;
+            // The frame takes the size of the monitor the game's window is
+            // on now, and keeps it: a new size would start the encoder over
+            // and empty the buffer.
+            let on = match &mut desktop {
+                Some(desktop) if config.monitor.is_none() && shared.one_window.load(Ordering::Relaxed) => {
+                    desktop.windows().ok().and_then(|windows| window::target(&windows).map(|window| window.monitor.clone())).filter(|monitor| !monitor.is_empty())
+                }
+                _ => None,
+            };
+            let capture = match on {
+                Some(monitor) => Capture::start(Some(&monitor)).or_else(|_| Capture::start(None))?,
+                None => Capture::start(config.monitor.as_deref())?,
+            };
             let hello = capture.hello.clone();
-            (Source::Screen(capture), hello.card, hello.width, hello.height, hello.refresh, hello.connector)
+            (Screen::Kms(capture), hello.card, hello.width, hello.height, hello.refresh, hello.connector)
         }
     };
+    let mut watcher = desktop.map(|desktop| {
+        let shared = shared.clone();
+        Watcher::start(desktop, move || shared.one_window.load(Ordering::Relaxed))
+    });
     let fps = config.fps.min(refresh.max(1));
 
     // Field order matters: the texture registration must go before the
@@ -209,6 +260,9 @@ fn record(config: &Config, shared: &Shared, ready: &mut Option<Sender<Result<Vid
     }
 
     let frame_time = Duration::from_secs_f64(1.0 / fps as f64);
+    let (mut tracker, wait) = (Tracker::default(), window::wait());
+    // What the frame before this one held. `Shared::source` starts the same.
+    let mut recorded = window::Source::Screen;
     let mut last_tick = -1i64;
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
@@ -224,15 +278,41 @@ fn record(config: &Config, shared: &Shared, ready: &mut Option<Sender<Result<Vid
         last_tick = tick;
 
         result = (|| {
-            match &mut source {
-                Source::Screen(capture) => {
+            let one_window = shared.one_window.load(Ordering::Relaxed);
+            // The capture is asked on every frame, also for no window: that
+            // is what reads the compositor's messages.
+            let target = watcher.as_ref().filter(|_| one_window).and_then(Watcher::target);
+            let picture = match windows.as_mut().map(|capture| capture.frame(target).and_then(|buffer| buffer.map(|buffer| plane(buffer, width, height)).transpose())) {
+                Some(Ok(picture)) => picture,
+                Some(Err(reason)) => {
+                    (windows, watcher, broken) = (None, None, Some(reason.into()));
+                    None
+                }
+                None => None,
+            };
+            let mut source = tracker.source(elapsed, one_window, broken.as_ref(), picture.is_some(), wait);
+            if let (window::Source::Window, Some(plane)) = (&source, picture)
+                && let Err(error) = compositor.draw(vec![plane])
+            {
+                (windows, watcher, broken) = (None, None, Some(format!("the graphics driver cannot read the window's buffer: {error}").into()));
+                source = tracker.source(elapsed, one_window, broken.as_ref(), false, wait);
+            }
+            match (&source, &mut screen) {
+                (window::Source::Window, _) => {}
+                (window::Source::Waiting, _) => compositor.draw(Vec::new())?,
+                (_, Screen::Kms(capture)) => {
                     let planes = capture.frame()?;
                     // Nothing on screen (monitor asleep): repeat the last picture.
                     if !planes.is_empty() {
                         compositor.draw(planes)?;
                     }
                 }
-                Source::TestPattern => compositor.draw_test_pattern(tick as u64),
+                (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
+            }
+            if source != recorded {
+                eprintln!("nvr: recording {}", source.words());
+                *shared.source.lock().unwrap() = source.clone();
+                recorded = source;
             }
             encoder.encode(&cuda, resource, tick, |pts, key, data| {
                 let packet = Packet { time_us: pts * 1_000_000 / fps as i64, pts, duration: 1, key, data: Arc::from(data) };

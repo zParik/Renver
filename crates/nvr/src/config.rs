@@ -44,6 +44,9 @@ impl Track {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// When to record: `games` for only while a game runs, `always` for all
+    /// the time.
+    pub record: String,
     /// Length of the replay buffer in seconds (5 to 300).
     pub duration_secs: u32,
     /// Recording frame rate. Capped at the refresh rate of the monitor.
@@ -68,9 +71,14 @@ pub struct Config {
 
 pub const CODECS: [&str; 3] = ["h264", "hevc", "av1"];
 
+/// The values of `record`: only while a game runs, or all the time.
+pub const RECORD_MODES: [&str; 2] = ["games", "always"];
+
 /// Which of the panel's settings a write to the config file covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    /// When to record, and nothing else.
+    Mode,
     /// The settings a running recording takes as it goes: the buffer length
     /// and the two hotkeys. Every other key of the file is left alone.
     InPlace,
@@ -81,6 +89,7 @@ pub enum Scope {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            record: "games".to_string(),
             duration_secs: 300,
             fps: 60,
             bitrate_mbps: 20,
@@ -120,6 +129,9 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if !RECORD_MODES.contains(&config.record.as_str()) {
+            return Err(format!("record must be games or always, not {}", config.record));
+        }
         if !(5..=300).contains(&config.duration_secs) {
             return Err(format!("duration_secs must be between 5 and 300, not {}", config.duration_secs));
         }
@@ -155,6 +167,11 @@ impl Config {
         Combo::parse(&self.overlay_key).ok().flatten()
     }
 
+    /// True when `record` asks for recording all the time.
+    pub fn always(&self) -> bool {
+        self.record == "always"
+    }
+
     /// True when a recording that runs with `self` has to start again to run
     /// with `new`. The buffer length and the output folder change in place.
     pub fn needs_restart(&self, new: &Config) -> bool {
@@ -172,8 +189,9 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 7] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 8] {
         [
+            ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
             ("fps", Value::from(self.fps as i64), Scope::All),
             ("bitrate_mbps", Value::from(self.bitrate_mbps as i64), Scope::All),
@@ -192,7 +210,7 @@ impl Config {
         let old = Self::parse(text)?;
         let mut document: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
         for ((key, new, covered_by), (_, was, _)) in self.panel_values().into_iter().zip(old.panel_values()) {
-            if (scope == Scope::InPlace && covered_by == Scope::All) || new.to_string() == was.to_string() {
+            if (scope != Scope::All && scope != covered_by) || new.to_string() == was.to_string() {
                 continue;
             }
             match document.get_mut(key).and_then(Item::as_value_mut) {
@@ -206,7 +224,12 @@ impl Config {
         }
         let merged = document.to_string();
         let mut expected = old;
-        (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
+        if scope != Scope::InPlace {
+            expected.record = self.record.clone();
+        }
+        if scope != Scope::Mode {
+            (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
+        }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
             (expected.codec, expected.audio_tracks) = (self.codec.clone(), self.audio_tracks.clone());
@@ -287,6 +310,17 @@ mod tests {
     }
 
     #[test]
+    fn record_is_games_unless_the_file_says_always() {
+        assert_eq!(Config::default().record, "games");
+        assert!(!Config::parse("").unwrap().always());
+        assert!(!Config::parse("record = \"games\"").unwrap().always());
+        assert!(Config::parse("record = \"always\"").unwrap().always());
+        assert_eq!(Config::parse("record = \"desktop\"").unwrap_err(), "record must be games or always, not desktop");
+        assert!(Config::parse("record = \"Always\"").is_err());
+        assert!(Config::parse("record = true").is_err());
+    }
+
+    #[test]
     fn hotkeys_default_to_alt_f10_and_alt_z_and_may_be_empty() {
         let config = Config::default();
         assert_eq!(config.save_key().unwrap().to_string(), "ALT+F10");
@@ -314,6 +348,7 @@ mod tests {
         };
         assert!(same(|_| {}));
         assert!(same(|c| c.duration_secs = 30));
+        assert!(same(|c| c.record = "always".to_string()));
         assert!(same(|c| c.output_dir = "/tmp/clips".to_string()));
         assert!(same(|c| c.save_key = "CTRL+F9".to_string()));
         assert!(same(|c| c.overlay_key = String::new()));
@@ -327,6 +362,7 @@ mod tests {
     #[test]
     fn written_settings_read_back_the_same() {
         let config = Config {
+            record: "always".to_string(),
             duration_secs: 45,
             fps: 144,
             bitrate_mbps: 35,
@@ -370,6 +406,22 @@ mod tests {
         // The same settings written in full change the other keys too.
         let all = Config::parse(&config.merged_into(text, Scope::All).unwrap()).unwrap();
         assert_eq!((all.fps, all.bitrate_mbps, all.codec.as_str(), all.audio_tracks), (60, 50, "h264", vec![Track::Mic]));
+    }
+
+    #[test]
+    fn a_write_of_the_mode_changes_record_and_no_other_key() {
+        let text = "fps = 120 # set by hand\nduration_secs = 60\n";
+        let asked = Config { record: "always".to_string(), duration_secs: 30, fps: 144, save_key: "CTRL+F9".to_string(), ..Config::default() };
+        let written = asked.merged_into(text, Scope::Mode).unwrap();
+        assert_eq!(written, "fps = 120 # set by hand\nduration_secs = 60\nrecord = \"always\"\n");
+        // Back to the default: the key stays and says so.
+        let games = Config { record: "games".to_string(), ..asked.clone() };
+        assert_eq!(games.merged_into(&written, Scope::Mode).unwrap(), "fps = 120 # set by hand\nduration_secs = 60\nrecord = \"games\"\n");
+        // A file that never named it does not get the default written.
+        assert_eq!(games.merged_into(text, Scope::Mode).unwrap(), text);
+        // An in-place write leaves the mode of the file alone, all of them do not.
+        assert_eq!(Config::parse(&games.merged_into(&written, Scope::InPlace).unwrap()).unwrap().record, "always");
+        assert_eq!(Config::parse(&games.merged_into(&written, Scope::All).unwrap()).unwrap().record, "games");
     }
 
     #[test]

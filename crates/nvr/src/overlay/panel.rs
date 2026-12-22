@@ -4,7 +4,7 @@
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
-use crate::config::{CODECS, Config, Scope, Track};
+use crate::config::{CODECS, Config, RECORD_MODES, Scope, Track};
 use crate::hotkeys::Action;
 use crate::keys::{Combo, Mods};
 
@@ -44,6 +44,8 @@ const FPS_CHOICES: [u32; 5] = [30, 60, 120, 144, 240];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     Close,
+    /// Index into `RECORD_MODES`.
+    Record(usize),
     /// The buffer length slider.
     Length,
     Fps(u32),
@@ -63,6 +65,7 @@ pub enum Control {
 /// A place the keyboard focus rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
+    Record,
     Length,
     Fps,
     Bitrate,
@@ -76,8 +79,10 @@ pub enum Stop {
 }
 
 /// The order Tab walks through. The two stops for staged settings are
-/// skipped while nothing is staged.
-const STOPS: [Stop; 13] = [
+/// skipped while nothing is staged, and `Record` while the mode is not the
+/// panel's to change.
+const STOPS: [Stop; 14] = [
+    Stop::Record,
     Stop::Length,
     Stop::Fps,
     Stop::Bitrate,
@@ -97,13 +102,13 @@ const STOPS: [Stop; 13] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// Write the settings in the scope and have the daemon apply them.
-    /// `Scope::InPlace` never stops a recording. `Scope::All` is asked for
+    /// `Scope::Mode` and `Scope::InPlace` never stop a recording. `Scope::All` is asked for
     /// only while there is no buffer to lose.
     Apply(Scope),
     /// The same, once the user stops changing the value.
     ApplySoon(Scope),
     /// The user confirmed the staged settings: write them all and have the
-    /// daemon start recording over.
+    /// daemon start recording over, or stop it when the mode says so.
     Restart,
     SaveClip,
     Close,
@@ -122,8 +127,14 @@ pub struct Info {
     pub bitrate_mbps: Option<u32>,
     pub codec: Option<String>,
     pub audio_tracks: Option<Vec<Track>>,
+    /// When the daemon records, by its config: one of `RECORD_MODES`.
+    pub record: Option<String>,
+    /// The daemon was started with `--always`, which overrides `record`.
+    pub always: bool,
     /// Seconds in the replay buffer, while there is one.
     pub buffered: Option<u32>,
+    /// What a running recording holds: a name that `window::hint` knows.
+    pub source: Option<String>,
 }
 
 impl Info {
@@ -140,7 +151,10 @@ impl Info {
                 Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
                 Some(("codec", value)) => info.codec = CODECS.contains(&value).then(|| value.to_string()),
                 Some(("audio_tracks", value)) => info.audio_tracks = value.split(',').filter(|name| !name.is_empty()).map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect(),
+                Some(("record", value)) => info.record = RECORD_MODES.contains(&value).then(|| value.to_string()),
+                Some(("always", value)) => info.always = value == "true",
                 Some(("buffered", value)) => info.buffered = value.parse().ok(),
+                Some(("source", value)) => info.source = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -188,6 +202,13 @@ fn fps_choices(current: u32) -> Vec<u32> {
         choices.sort_unstable();
     }
     choices
+}
+
+fn mode_label(mode: &str) -> &'static str {
+    match mode {
+        "always" => "All the time",
+        _ => "During games",
+    }
 }
 
 fn codec_label(codec: &str) -> &'static str {
@@ -367,11 +388,12 @@ pub struct Panel {
     /// The settings as the panel shows them. Staged ones are in here and
     /// nowhere else until the user applies them.
     pub config: Config,
-    /// The settings that restart recording, as they are in effect: what the
-    /// daemon last reported, else what the config file held.
+    /// The settings that restart recording, and when to record, as they are
+    /// in effect: what the daemon last reported, else what the config file
+    /// held.
     applied: Config,
-    /// Settings that restart recording were changed and wait for the user to
-    /// apply or discard them.
+    /// Settings that restart recording, or a mode that the daemon does not
+    /// run with, wait for the user to apply or discard them.
     staged: bool,
     fonts: Fonts,
     scene: Scene,
@@ -430,19 +452,63 @@ impl Panel {
     }
 
     pub fn set_daemon(&mut self, daemon: Daemon) {
+        // A staged mode stays in the panel until the user applies or drops
+        // it. Any other time the row shows what the daemon runs with.
+        let waits = self.staged && self.mode_differs();
         if let Daemon::Running(info) = &daemon {
             let applied = &mut self.applied;
             (applied.fps, applied.bitrate_mbps) = (info.fps.unwrap_or(applied.fps), info.bitrate_mbps.unwrap_or(applied.bitrate_mbps));
             (applied.codec, applied.audio_tracks) = (info.codec.clone().unwrap_or(applied.codec.clone()), info.audio_tracks.clone().unwrap_or(applied.audio_tracks.clone()));
+            applied.record = info.record.clone().unwrap_or(applied.record.clone());
         }
         self.daemon = daemon;
+        if !waits || self.lock().is_some() {
+            self.config.record = self.applied.record.clone();
+        }
+        if self.lock().is_some() && self.focus == Some(Stop::Record) {
+            self.focus = Some(Stop::Length);
+        }
         self.settle();
         self.rebuild();
     }
 
-    /// The settings that restart recording differ from those in effect.
+    /// The panel's settings, with those that can wait as they are in effect.
+    fn in_effect(&self) -> Config {
+        Config { record: self.applied.record.clone(), ..self.config.clone().with_recording_of(&self.applied) }
+    }
+
+    /// A setting that can wait differs from what is in effect.
     fn differs(&self) -> bool {
-        self.config.clone().with_recording_of(&self.applied) != self.config
+        self.in_effect() != self.config
+    }
+
+    /// The mode in the panel is not the one the daemon runs with.
+    fn mode_differs(&self) -> bool {
+        self.config.record != self.applied.record
+    }
+
+    /// Why the mode is not the panel's to change, when it is not, and
+    /// whether the daemon is known to record all the time.
+    fn lock(&self) -> Option<(bool, &'static str)> {
+        match &self.daemon {
+            Daemon::Running(info) if info.always => Some((true, "Set by --always")),
+            // A daemon from before this setting does not read a config file
+            // that names it.
+            Daemon::Running(info) if info.record.is_none() => Some((false, "Restart the daemon to change this")),
+            _ => None,
+        }
+    }
+
+    /// True when taking the panel's mode would stop a recording: it is
+    /// "games", and a recording runs while no game does. A daemon that has
+    /// not answered yet may be in that state.
+    fn stops(&self) -> bool {
+        !self.config.always()
+            && match &self.daemon {
+                Daemon::Unknown => true,
+                Daemon::NotRunning => false,
+                Daemon::Running(info) => info.recording && info.game.is_empty(),
+            }
     }
 
     /// Nothing is staged once the panel shows what is in effect.
@@ -478,6 +544,22 @@ impl Panel {
         }
     }
 
+    /// Called after the mode changed in the panel. It is staged when taking
+    /// it would stop a recording, and when the daemon has not answered yet.
+    /// Any other change stops nothing, so it goes out at once.
+    fn changed_mode(&mut self, effects: &mut Vec<Effect>) {
+        if !self.mode_differs() {
+            // Set back to what runs: nothing is left to apply.
+        } else if self.stops() || self.daemon == Daemon::Unknown {
+            self.staged = true;
+            self.note = None;
+        } else {
+            self.applied.record = self.config.record.clone();
+            effects.push(Effect::Apply(Scope::Mode));
+        }
+        self.settle();
+    }
+
     /// Holds back settings that were on their way to the daemon without a
     /// warning, because a recording has started since. True when it did.
     pub fn hold(&mut self) -> bool {
@@ -488,35 +570,56 @@ impl Panel {
 
     /// Records that `config` has been written and handed to the daemon.
     pub fn mark_applied(&mut self, config: &Config) {
-        self.applied = self.applied.clone().with_recording_of(config);
+        self.applied = Config { record: config.record.clone(), ..self.applied.clone().with_recording_of(config) };
         self.settle();
+        if !self.staged {
+            self.config.record = self.applied.record.clone();
+        }
         self.rebuild();
     }
 
     /// Drops the staged settings: the controls show what is in effect.
     fn discard(&mut self) {
-        self.config = self.config.clone().with_recording_of(&self.applied);
+        self.config = self.in_effect();
         self.note = None;
         self.settle();
     }
 
-    /// The settings a write of `scope` should hold. An in-place write never
-    /// carries the settings that restart recording.
+    /// The settings a write of `scope` should hold. Only a write of them
+    /// all carries the settings that restart recording and a mode that
+    /// waits.
     pub fn to_write(&self, scope: Scope) -> Config {
         match scope {
             Scope::All => self.config.clone(),
-            Scope::InPlace => self.config.clone().with_recording_of(&self.applied),
+            Scope::Mode | Scope::InPlace => self.in_effect(),
         }
+    }
+
+    /// The staged mode stops the recording once it is applied.
+    fn ends(&self) -> bool {
+        self.mode_differs() && self.stops()
+    }
+
+    /// The staged settings start the recording over once they are applied.
+    fn restarts(&self) -> bool {
+        self.guards() && self.config.clone().with_recording_of(&self.applied) != self.config
     }
 
     /// What applying the staged settings costs, in words.
     fn warning(&self) -> String {
-        match &self.daemon {
-            Daemon::Running(Info { recording: true, buffered: Some(secs), .. }) => {
-                format!("Applying restarts recording and clears the {} in the buffer. Save a clip first to keep it.", length_text(*secs))
-            }
-            Daemon::Running(Info { recording: true, .. }) | Daemon::Unknown => "Applying restarts recording and clears the buffer. Save a clip first to keep it.".to_string(),
-            _ => "These settings are not applied yet. Nothing is recording, so no buffer is lost.".to_string(),
+        let buffer = match &self.daemon {
+            Daemon::Running(Info { recording: true, buffered: Some(secs), .. }) => format!("the {} in the buffer", length_text(*secs)),
+            _ => "the buffer".to_string(),
+        };
+        if self.ends() {
+            format!("Applying stops recording until a game starts and clears {buffer}. Save a clip first to keep it.")
+        } else if self.restarts() {
+            format!("Applying restarts recording and clears {buffer}. Save a clip first to keep it.")
+        } else if self.guards() {
+            // Only a mode waits, and taking it stops nothing.
+            "This change is not applied yet. Applying it does not clear the buffer.".to_string()
+        } else {
+            "These settings are not applied yet. Nothing is recording, so no buffer is lost.".to_string()
         }
     }
 
@@ -571,6 +674,14 @@ impl Panel {
         (state != "not set").then(|| (capitalized(state), !state.starts_with("registered")))
     }
 
+    /// What a running recording holds, and whether that is less than the
+    /// mode asks for: the whole screen in place of the game's window.
+    fn source_note(&self) -> Option<(&'static str, bool)> {
+        let Daemon::Running(info) = &self.daemon else { return None };
+        let source = info.source.as_deref().filter(|_| info.recording)?;
+        Some((crate::window::hint(source)?, matches!(source, "no_window" | "unsupported")))
+    }
+
     fn compose(&self) -> Scene {
         let fonts = &self.fonts;
         let mut sketch = Sketch { fonts, scene: Scene::default(), hover: self.hover };
@@ -607,6 +718,33 @@ impl Panel {
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
         y += 1.0 + 24.0;
 
+        let running = &self.applied;
+        sketch.label(y, "Record");
+        match self.lock() {
+            // Nothing to press: what runs, when that is known, and why.
+            Some((always, why)) => {
+                let mut x = COLUMN;
+                if always {
+                    let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
+                    sketch.pill(rect, PINK);
+                    sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
+                    x = rect.right() + 12.0;
+                }
+                sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
+                sketch.choices(y, Stop::Record, modes.collect());
+            }
+        }
+        y += CONTROL + 6.0;
+        // The line is kept free while nothing records, so the controls below
+        // do not move when a recording starts.
+        if let Some((note, problem)) = self.source_note() {
+            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
+        }
+        y += 18.0 + 16.0;
+
         sketch.text(Face::SemiBold, 15.0, PAD, y + 11.0, WHITE, "Buffer length");
         let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(self.config.duration_secs));
         sketch.text_ending(Face::Regular, 13.0, right - length - 12.0, y + 11.0, GREY, &format!("about {} of memory", memory_text(&self.config)));
@@ -630,7 +768,6 @@ impl Panel {
         y += 16.0 + 22.0;
 
         sketch.label(y, "Frame rate");
-        let running = &self.applied;
         let fps = fps_choices(self.config.fps).into_iter().map(|fps| (Control::Fps(fps), fps.to_string(), Mark::of(fps == self.config.fps, fps == running.fps)));
         sketch.choices(y, Stop::Fps, fps.collect());
         y += ROW;
@@ -718,7 +855,7 @@ impl Panel {
 
         // Staged settings: what applying them costs, and the two ways out.
         if self.staged {
-            let clears = self.guards();
+            let clears = self.ends() || self.restarts();
             for line in fonts.wrap(Face::Regular, 14.0, &self.warning(), wide, 3) {
                 sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { PALE_PINK } else { WHITE }, &line);
                 y += 20.0;
@@ -857,6 +994,12 @@ impl Panel {
     fn press(&mut self, control: Control, x: f32, effects: &mut Vec<Effect>) {
         match control {
             Control::Close => effects.push(Effect::Close),
+            Control::Record(index) => {
+                if RECORD_MODES[index] != self.config.record {
+                    self.config.record = RECORD_MODES[index].to_string();
+                    self.changed_mode(effects);
+                }
+            }
             Control::Length => {
                 self.drag = true;
                 if self.set_length_at(x) {
@@ -902,6 +1045,13 @@ impl Panel {
             }
             return;
         }
+        if self.focus == Some(Stop::Record) {
+            if let Some(mode) = Self::step_choice(&RECORD_MODES, &self.config.record.as_str(), by) {
+                self.config.record = mode.to_string();
+                self.changed_mode(effects);
+            }
+            return;
+        }
         let changed = match self.focus {
             Some(Stop::Bitrate) => self.step_bitrate(by),
             Some(Stop::Fps) => match Self::step_choice(&fps_choices(self.config.fps), &self.config.fps, by) {
@@ -932,7 +1082,12 @@ impl Panel {
     }
 
     fn move_focus(&mut self, by: i32) {
-        let stops: Vec<Stop> = STOPS.into_iter().filter(|stop| self.staged || !matches!(stop, Stop::Apply | Stop::Discard)).collect();
+        let shown = |stop: &Stop| match stop {
+            Stop::Apply | Stop::Discard => self.staged,
+            Stop::Record => self.lock().is_none(),
+            _ => true,
+        };
+        let stops: Vec<Stop> = STOPS.into_iter().filter(shown).collect();
         let count = stops.len() as i32;
         let next = match self.focus.and_then(|stop| stops.iter().position(|other| *other == stop)) {
             Some(at) => (at as i32 + by).rem_euclid(count),
@@ -1048,7 +1203,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1088,6 +1243,7 @@ mod tests {
     fn every_control_is_there_and_answers_at_its_middle() {
         let panel = panel();
         let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save];
+        expected.extend([0, 1].map(Control::Record));
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
         expected.extend(Track::ALL.map(Control::Track));
@@ -1235,6 +1391,12 @@ mod tests {
     fn the_keyboard_reaches_and_changes_every_setting() {
         let mut panel = panel();
         assert_eq!(panel.input(key(Key::Tab)), []);
+        assert_eq!(panel.focus, Some(Stop::Record));
+        // A game is recorded, so the mode stops nothing and goes out at once.
+        assert_eq!(panel.input(key(Key::Right)), [Effect::Apply(Scope::Mode)]);
+        assert_eq!(panel.config.record, "always");
+        assert_eq!(panel.input(key(Key::Right)), [], "there is no third mode");
+        panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Length));
         assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
         assert_eq!(panel.config.duration_secs, 295);
@@ -1272,7 +1434,7 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::Close]);
         panel.input(key(Key::Tab));
-        assert_eq!(panel.focus, Some(Stop::Length), "the focus wraps around");
+        assert_eq!(panel.focus, Some(Stop::Record), "the focus wraps around");
         assert_eq!(panel.input(key(Key::Escape)), [Effect::Close]);
     }
 
@@ -1356,6 +1518,42 @@ mod tests {
         (width, height, pixels, damage)
     }
 
+    /// A daemon that records and names what the recording holds.
+    fn recording_from(source: &str) -> Daemon {
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.source = Some(source.to_string());
+        Daemon::Running(info)
+    }
+
+    #[test]
+    fn the_record_row_says_what_is_recorded() {
+        let mut panel = panel();
+        assert_eq!(panel.source_note(), None, "a daemon from before the line says nothing");
+        let lines = [
+            ("window", "Records the game's window only", false),
+            ("waiting", "Records black until the game opens a window", false),
+            ("screen", "Records the whole screen", false),
+            ("no_window", "Whole screen: the game has shown no window", true),
+            ("unsupported", "Whole screen: this desktop cannot record one window", true),
+        ];
+        let below = middle(&panel, Control::Fps(60));
+        for (source, line, problem) in lines {
+            panel.set_daemon(recording_from(source));
+            assert_eq!(panel.source_note(), Some((line, problem)));
+            assert!(texts(&panel).contains(&line.to_string()));
+            assert!(panel.fonts.width(Face::Regular, 13.0, line) <= WIDTH - PAD - COLUMN, "{line} fits on one line");
+            assert_eq!(middle(&panel, Control::Fps(60)), below, "the controls below stay where they are");
+            shot(&format!("source-{source}"), &mut panel, 1.0);
+        }
+        // A name this panel does not know, and a daemon that is not recording.
+        panel.set_daemon(recording_from("something new"));
+        assert_eq!(panel.source_note(), None);
+        let Daemon::Running(mut info) = recording_from("window") else { unreachable!() };
+        info.recording = false;
+        panel.set_daemon(Daemon::Running(info));
+        assert_eq!(panel.source_note(), None);
+    }
+
     /// Writes a painted frame as a PPM picture into the folder named by
     /// `NVR_PANEL_SHOTS`, for looking at the panel without a display.
     fn shot(name: &str, panel: &mut Panel, scale: f32) {
@@ -1402,8 +1600,26 @@ mod tests {
         Daemon::Running(info)
     }
 
+    /// A daemon that records all the time by its config and holds 42 s,
+    /// with the game that runs, or none.
+    fn recording_always(game: &str) -> Daemon {
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        (info.record, info.game) = (Some("always".to_string()), game.to_string());
+        Daemon::Running(info)
+    }
+
     fn texts(panel: &Panel) -> Vec<String> {
         panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
+    }
+
+    /// The pills and rings drawn right on a control.
+    fn fills(panel: &Panel, control: Control) -> Vec<(&'static str, Color)> {
+        let rect = panel.scene.hits.iter().find(|(other, _)| *other == control).unwrap().1;
+        panel.scene.items.iter().filter_map(|item| match item {
+            Item::Pill { rect: there, color } if *there == rect => Some(("pill", *color)),
+            Item::Ring { rect: there, color, .. } if *there == rect => Some(("ring", *color)),
+            _ => None,
+        }).collect()
     }
 
     #[test]
@@ -1415,6 +1631,208 @@ mod tests {
         // An answer without them, or with ones that make no sense, says nothing.
         let old = Info::parse("state=idle\ncodec=vp9\naudio_tracks=desktop\nfps=fast");
         assert_eq!((old.fps, old.codec, old.audio_tracks, old.buffered), (None, None, None, None));
+        // The mode of the config, and whether `--always` overrides it.
+        let info = Info::parse("record=games\nalways=true");
+        assert_eq!((info.record.as_deref(), info.always), (Some("games"), true));
+        assert_eq!((old.record, old.always, Info::parse("record=sometimes\nalways=no").record), (None, false, None));
+    }
+
+    #[test]
+    fn the_mode_goes_out_at_once_when_no_buffer_is_lost() {
+        // To "always": while a game is recorded, while idle, with no daemon.
+        for daemon in [recording_with_defaults(), running(false), Daemon::NotRunning] {
+            let mut panel = panel();
+            panel.set_daemon(daemon);
+            assert_eq!(click(&mut panel, Control::Record(1)), [Effect::Apply(Scope::Mode)]);
+            assert!(!panel.staged && panel.scene.stop(Stop::Apply).is_none());
+            // Only the one key goes into the file.
+            assert_eq!(panel.to_write(Scope::Mode).merged_into("fps = 30\n", Scope::Mode).unwrap(), "fps = 30\nrecord = \"always\"\n");
+            assert_eq!(click(&mut panel, Control::Record(1)), [], "it is chosen already");
+        }
+        // To "games" while a game runs: the recording goes on.
+        let mut panel = panel();
+        panel.set_daemon(recording_always("Hollow Knight Silksong"));
+        assert_eq!(panel.config.record, "always");
+        assert_eq!(click(&mut panel, Control::Record(0)), [Effect::Apply(Scope::Mode)]);
+        assert!(!panel.staged && panel.to_write(Scope::Mode).record == "games");
+        // To "games" while nothing records.
+        let Daemon::Running(mut info) = recording_always("") else { unreachable!() };
+        (info.recording, info.buffered) = (false, None);
+        panel.set_daemon(Daemon::Running(info));
+        assert_eq!(click(&mut panel, Control::Record(0)), [Effect::Apply(Scope::Mode)]);
+        assert!(!panel.staged);
+    }
+
+    #[test]
+    fn leaving_always_while_no_game_runs_is_staged_and_says_what_it_costs() {
+        let mut panel = panel();
+        panel.set_daemon(recording_always(""));
+        assert_eq!(fills(&panel, Control::Record(1)), [("pill", PINK)]);
+        assert_eq!(click(&mut panel, Control::Record(0)), [], "nothing is written or sent");
+        panel.input(Input::PointerLeave);
+        assert!(panel.staged);
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("Applying stops recording until a game starts and clears the 42 s in the buffer. Save a clip first to keep it."), "{shown}");
+        assert!(shown.contains("Apply and clear buffer") && shown.contains("Discard changes"), "{shown}");
+        assert_eq!(fills(&panel, Control::Record(1)), [("pill", DEEP_PINK)], "what still runs");
+        assert_eq!(fills(&panel, Control::Record(0)), [("ring", PINK)], "what is staged");
+        // No write that stops nothing carries it.
+        assert_eq!((panel.to_write(Scope::Mode).record.as_str(), panel.to_write(Scope::InPlace).record.as_str()), ("always", "always"));
+        panel.focus = Some(Stop::Length);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap(), "duration_secs = 295\n");
+        // The daemon still records all the time, and the change still waits.
+        panel.set_daemon(recording_always(""));
+        assert!(panel.staged && panel.config.record == "games");
+        // A restart setting staged with it: the words stay those of the stop.
+        click(&mut panel, Control::Fps(144));
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("Applying stops recording until a game starts and clears the 42 s in the buffer."), "{shown}");
+        // Applying writes all of it and asks the daemon to take it.
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        let applied = panel.to_write(Scope::All);
+        assert_eq!((applied.record.as_str(), applied.fps), ("games", 144));
+        assert!(panel.staged, "until the daemon has answered");
+        panel.mark_applied(&applied);
+        assert!(!panel.staged && panel.config.record == "games" && panel.scene.stop(Stop::Apply).is_none());
+    }
+
+    #[test]
+    fn a_staged_mode_is_dropped_by_discard_and_by_choosing_what_runs() {
+        let mut panel = panel();
+        panel.set_daemon(recording_always(""));
+        click(&mut panel, Control::Record(0));
+        assert_eq!(click(&mut panel, Control::Discard), []);
+        assert!(!panel.staged && panel.config.record == "always");
+        panel.focus = Some(Stop::Record);
+        assert_eq!(panel.input(key(Key::Left)), []);
+        assert!(panel.staged && panel.config.record == "games");
+        assert_eq!(panel.input(key(Key::Right)), []);
+        assert!(!panel.staged && panel.config.record == "always");
+    }
+
+    #[test]
+    fn a_staged_mode_that_stops_nothing_any_more_says_so() {
+        let mut panel = panel();
+        panel.set_daemon(recording_always(""));
+        click(&mut panel, Control::Record(0));
+        // A game started, so the recording would go on.
+        panel.set_daemon(recording_always("Hollow Knight Silksong"));
+        let shown = texts(&panel).join(" ");
+        assert!(panel.staged && shown.contains("This change is not applied yet. Applying it does not clear the buffer."), "{shown}");
+        assert!(!shown.contains("Apply and clear buffer"), "{shown}");
+        // With a restart setting staged as well, the restart is what costs.
+        click(&mut panel, Control::Fps(144));
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("Applying restarts recording and clears the 42 s in the buffer.") && shown.contains("Apply and clear buffer"), "{shown}");
+        // The daemon stopped recording: no buffer is at stake.
+        let Daemon::Running(mut info) = recording_always("") else { unreachable!() };
+        (info.recording, info.buffered) = (false, None);
+        panel.set_daemon(Daemon::Running(info));
+        let shown = texts(&panel).join(" ");
+        assert!(panel.staged && shown.contains("Nothing is recording, so no buffer is lost.") && !shown.contains("Apply and clear buffer"), "{shown}");
+    }
+
+    #[test]
+    fn the_row_shows_what_the_daemon_runs_with_unless_a_change_waits() {
+        let mut panel = panel();
+        // The mode changed under the panel.
+        panel.set_daemon(recording_always("Hollow Knight Silksong"));
+        assert_eq!((panel.config.record.as_str(), panel.staged), ("always", false));
+        assert_eq!((fills(&panel, Control::Record(1)), fills(&panel, Control::Record(0))), (vec![("pill", PINK)], vec![]));
+        // A change went out at once, and the daemon kept its mode because
+        // the game had closed: the row goes back to what runs.
+        assert_eq!(click(&mut panel, Control::Record(0)), [Effect::Apply(Scope::Mode)]);
+        panel.input(Input::PointerLeave);
+        panel.set_daemon(recording_always(""));
+        assert_eq!((panel.config.record.as_str(), panel.staged), ("always", false));
+        assert_eq!((fills(&panel, Control::Record(1)), fills(&panel, Control::Record(0))), (vec![("pill", PINK)], vec![]));
+        // A staged change stays through the daemon's answers, with its
+        // warning, and ends once the daemon runs with it.
+        click(&mut panel, Control::Record(0));
+        panel.set_daemon(recording_always(""));
+        assert_eq!((panel.config.record.as_str(), panel.staged), ("games", true));
+        assert!(texts(&panel).join(" ").contains("Applying stops recording until a game starts"));
+        panel.set_daemon(running(false));
+        assert_eq!((panel.config.record.as_str(), panel.staged), ("games", false));
+        // Another setting is staged: the row still follows the daemon.
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Fps(144));
+        panel.set_daemon(recording_always("Hollow Knight Silksong"));
+        assert_eq!((panel.config.record.as_str(), panel.staged, panel.config.fps), ("always", true, 144));
+    }
+
+    #[test]
+    fn a_mode_chosen_while_an_apply_is_on_its_way_gives_way_to_what_was_applied() {
+        let mut panel = panel();
+        panel.set_daemon(recording_always(""));
+        click(&mut panel, Control::Record(0));
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        let sent = panel.to_write(Scope::All);
+        // Back to "All the time" before the daemon answered.
+        assert_eq!(click(&mut panel, Control::Record(1)), []);
+        assert!(!panel.staged);
+        panel.mark_applied(&sent);
+        assert_eq!((panel.config.record.as_str(), panel.staged), ("games", false));
+    }
+
+    #[test]
+    fn before_the_daemon_answers_a_mode_change_waits_like_the_staged_settings() {
+        let mut panel = Panel::new(Config { record: "always".to_string(), ..Config::default() });
+        panel.resize(1920.0, 1080.0);
+        assert_eq!(click(&mut panel, Control::Record(0)), []);
+        let shown = texts(&panel).join(" ");
+        assert!(panel.staged && shown.contains("Applying stops recording until a game starts and clears the buffer. Save a clip first to keep it."), "{shown}");
+        let mut panel = Panel::new(Config::default());
+        panel.resize(1920.0, 1080.0);
+        assert_eq!(click(&mut panel, Control::Record(1)), []);
+        let shown = texts(&panel).join(" ");
+        assert!(panel.staged && shown.contains("This change is not applied yet. Applying it does not clear the buffer."), "{shown}");
+        // The daemon answers. The change still waits for the user's word.
+        panel.set_daemon(running(false));
+        assert!(panel.staged && panel.config.record == "always");
+        assert!(texts(&panel).join(" ").contains("Nothing is recording, so no buffer is lost."));
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+    }
+
+    #[test]
+    fn always_on_the_command_line_shows_the_mode_and_takes_no_change() {
+        // A change staged before the daemon answered is dropped.
+        let mut panel = Panel::new(Config::default());
+        panel.resize(1920.0, 1080.0);
+        click(&mut panel, Control::Record(1));
+        panel.focus = Some(Stop::Record);
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.always = true;
+        panel.set_daemon(Daemon::Running(info));
+        assert_eq!((panel.config.record.as_str(), panel.staged, panel.focus), ("games", false, Some(Stop::Length)));
+        let shown = texts(&panel);
+        assert!(shown.iter().any(|text| text == "All the time") && shown.iter().any(|text| text == "Set by --always"), "{shown:?}");
+        assert!(!shown.iter().any(|text| text == "During games"), "{shown:?}");
+        assert!(panel.scene.stop(Stop::Record).is_none() && panel.scene.hit_of(Control::Record(0)).is_none() && panel.scene.hit_of(Control::Record(1)).is_none());
+        // Tab passes the row by, in both directions.
+        panel.input(key(Key::BackTab));
+        assert_eq!(panel.focus, Some(Stop::Close));
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Length));
+        // The reason fits beside the mode.
+        let Some(Item::Text { face, size, x, text, .. }) = panel.scene.items.iter().find(|item| matches!(item, Item::Text { text, .. } if text == "Set by --always")) else { unreachable!() };
+        assert!(x + panel.fonts.width(*face, *size, text) <= WIDTH - PAD);
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_mode_gets_no_config_that_names_it() {
+        let mut panel = Panel::new(Config::default());
+        panel.resize(1920.0, 1080.0);
+        click(&mut panel, Control::Record(1));
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.record = None;
+        panel.set_daemon(Daemon::Running(info));
+        let shown = texts(&panel);
+        assert!(shown.iter().any(|text| text == "Restart the daemon to change this"), "{shown:?}");
+        assert!(!shown.iter().any(|text| text == "During games" || text == "All the time"), "{shown:?}");
+        assert!(panel.scene.stop(Stop::Record).is_none() && panel.scene.hit_of(Control::Record(1)).is_none());
+        assert_eq!((panel.staged, panel.to_write(Scope::All).merged_into("", Scope::All).unwrap().as_str()), (false, ""));
     }
 
     #[test]
@@ -1461,14 +1879,6 @@ mod tests {
         assert_eq!([Mark::of(true, true), Mark::of(true, false), Mark::of(false, true), Mark::of(false, false)], [Mark::On, Mark::Staged, Mark::Leaving, Mark::Off]);
         let mut panel = panel();
         panel.set_daemon(recording_with_defaults());
-        let fills = |panel: &Panel, control: Control| {
-            let rect = panel.scene.hits.iter().find(|(other, _)| *other == control).unwrap().1;
-            panel.scene.items.iter().filter_map(|item| match item {
-                Item::Pill { rect: there, color } if *there == rect => Some(("pill", *color)),
-                Item::Ring { rect: there, color, .. } if *there == rect => Some(("ring", *color)),
-                _ => None,
-            }).collect::<Vec<_>>()
-        };
         assert_eq!(fills(&panel, Control::Fps(60)), [("pill", PINK)]);
         click(&mut panel, Control::Fps(144));
         panel.input(Input::PointerLeave);
@@ -1613,6 +2023,17 @@ mod tests {
         shot("staged-settings-small-screen", &mut panel, 1.0);
         let (fit, origin) = panel.placement();
         assert!(origin.1 + panel.scene.height * fit <= 480.0 - MARGIN + 1.0);
+
+        // A mode that waits, with its own warning.
+        let mut panel = self::panel();
+        panel.set_daemon(recording_always(""));
+        click(&mut panel, Control::Record(0));
+        panel.input(Input::PointerLeave);
+        shot("staged-mode", &mut panel, 1.0);
+        panel.resize(800.0, 480.0);
+        shot("staged-mode-small-screen", &mut panel, 1.0);
+        let (fit, origin) = panel.placement();
+        assert!(origin.1 + panel.scene.height * fit <= 480.0 - MARGIN + 1.0);
     }
 
     #[test]
@@ -1621,7 +2042,7 @@ mod tests {
         panel.set_daemon(Daemon::NotRunning);
         shot("daemon-not-running", &mut panel, 1.0);
 
-        let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running");
+        let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running\nrecord=games");
         info.keys = [
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay".to_string(),
@@ -1631,6 +2052,12 @@ mod tests {
         panel.applied = panel.config.clone();
         panel.rebuild();
         shot("idle-on-another-desktop", &mut panel, 1.0);
+
+        let mut panel = self::panel();
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.always = true;
+        panel.set_daemon(Daemon::Running(info));
+        shot("record-set-by-always", &mut panel, 1.0);
 
         let mut panel = self::panel();
         click(&mut panel, Control::Key(Action::Overlay));

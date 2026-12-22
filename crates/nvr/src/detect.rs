@@ -4,6 +4,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::Value;
 
 #[derive(Clone, Copy)]
 enum Launcher {
@@ -12,11 +15,25 @@ enum Launcher {
     Lutris,
 }
 
-/// Environment variables that game launchers set for the games they start.
+/// Environment variables that game launchers set for the games they start,
+/// in the order they are looked for. Heroic and Lutris run Windows games
+/// through Proton, which sets Steam's variable as well, often to 0, so
+/// their own variables come first.
 const MARKERS: [(&[u8], Launcher); 3] = [
-    (b"SteamGameId=", Launcher::Steam),      // also set for Proton games
     (b"HEROIC_APP_NAME=", Launcher::Heroic), // Epic, GOG and Amazon games
     (b"LUTRIS_GAME_UUID=", Launcher::Lutris),
+    (b"SteamGameId=", Launcher::Steam), // also set for Proton games
+];
+
+/// Files in which Heroic keeps the titles of its games, relative to its
+/// data folder, smallest first: the installed Epic games, the games added by
+/// hand, then the library of each store.
+const HEROIC_FILES: [&str; 5] = [
+    "legendaryConfig/legendary/installed.json",
+    "sideload_apps/library.json",
+    "store_cache/legendary_library.json",
+    "store_cache/gog_library.json",
+    "store_cache/nile_library.json",
 ];
 
 fn entries(environ: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -26,11 +43,9 @@ fn entries(environ: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// The launcher marker in a process environment block (`NAME=value` entries
 /// separated by NUL), with its value. A marker with an empty value is ignored.
 fn marker(environ: &[u8]) -> Option<(Launcher, &[u8])> {
-    entries(environ).find_map(|entry| {
-        MARKERS.iter().find_map(|(name, launcher)| match entry.strip_prefix(*name) {
-            Some(value) if !value.is_empty() => Some((*launcher, value)),
-            _ => None,
-        })
+    MARKERS.iter().find_map(|(name, launcher)| {
+        let value = entries(environ).find_map(|entry| entry.strip_prefix(*name))?;
+        (!value.is_empty()).then_some((*launcher, value))
     })
 }
 
@@ -97,10 +112,58 @@ fn steam_title(app_id: &str, roots: &[PathBuf]) -> Option<String> {
     })
 }
 
+/// Folders where Heroic keeps its data: the native one, then Flatpak.
+fn heroic_roots() -> Vec<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".config"), PathBuf::from);
+    vec![config.join("heroic"), home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic")]
+}
+
+/// The `title` of the entry whose `app_name` is `app_name`, wherever it is
+/// in a JSON value. Heroic's files differ in shape: one is a map keyed by
+/// app name, the others hold a list.
+fn json_title(value: &Value, app_name: &str) -> Option<String> {
+    match value {
+        Value::Object(entry) => {
+            let own = (entry.get("app_name").and_then(Value::as_str) == Some(app_name))
+                .then(|| entry.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()))
+                .flatten();
+            own.map(str::to_string).or_else(|| entry.values().find_map(|inner| json_title(inner, app_name)))
+        }
+        Value::Array(items) => items.iter().find_map(|inner| json_title(inner, app_name)),
+        _ => None,
+    }
+}
+
+/// Title of the Heroic game `app_name`, read from Heroic's own files. The
+/// app name is a store's identifier, for example a code name or a number.
+fn heroic_title(app_name: &str, roots: &[PathBuf]) -> Option<String> {
+    roots.iter().flat_map(|root| HEROIC_FILES.iter().map(move |file| root.join(file))).find_map(|file| {
+        let value: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+        json_title(&value, app_name)
+    })
+}
+
+/// `heroic_title`, looked up once per game: the scan runs every 2 seconds,
+/// and the library file of a store can be large.
+fn remembered_heroic_title(app_name: &str, roots: &[PathBuf]) -> Option<String> {
+    static LAST: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    match &*last {
+        Some((name, title)) if name == app_name => title.clone(),
+        _ => {
+            let title = heroic_title(app_name, roots);
+            *last = Some((app_name.to_string(), title.clone()));
+            title
+        }
+    }
+}
+
 /// Name of the game that owns a process environment block, when it has one.
-/// Falls back to the launcher's own identifier when the title is unknown:
-/// Heroic gives only its app name, and Steam shortcuts have no manifest.
-fn game_name(environ: &[u8], steam_roots: &[PathBuf]) -> Option<String> {
+/// `heroic` gives the title of a Heroic app name. Falls back to the
+/// launcher's own identifier when the title is unknown: Steam shortcuts have
+/// no manifest, and Heroic's files may not list the game.
+fn game_name(environ: &[u8], steam_roots: &[PathBuf], heroic: impl FnOnce(&str) -> Option<String>) -> Option<String> {
     let (launcher, value) = marker(environ)?;
     let id = String::from_utf8_lossy(value).into_owned();
     let title = match launcher {
@@ -110,7 +173,7 @@ fn game_name(environ: &[u8], steam_roots: &[PathBuf]) -> Option<String> {
             .find_map(|entry| entry.strip_prefix(b"GAME_NAME="))
             .filter(|title| !title.is_empty())
             .map(|title| String::from_utf8_lossy(title).into_owned()),
-        Launcher::Heroic => None,
+        Launcher::Heroic => heroic(&id),
     };
     Some(title.unwrap_or(id))
 }
@@ -119,11 +182,12 @@ fn game_name(environ: &[u8], steam_roots: &[PathBuf]) -> Option<String> {
 /// and therefore never match.
 pub fn running_game() -> Option<String> {
     let roots = steam_roots();
+    let heroic = heroic_roots();
     fs::read_dir("/proc")
         .ok()?
         .flatten()
         .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit())))
-        .find_map(|entry| game_name(&fs::read(entry.path().join("environ")).ok()?, &roots))
+        .find_map(|entry| game_name(&fs::read(entry.path().join("environ")).ok()?, &roots, |app| remembered_heroic_title(app, &heroic)))
 }
 
 #[cfg(test)]
@@ -182,9 +246,9 @@ mod tests {
     fn steam_games_are_named_by_their_manifest() {
         let root = steam_fixture("named");
         let roots = [PathBuf::from("/nonexistent"), root.clone()];
-        assert_eq!(game_name(b"A=1\0SteamGameId=1030300\0", &roots).as_deref(), Some("Hollow Knight: Silksong"));
+        assert_eq!(game_name(b"A=1\0SteamGameId=1030300\0", &roots, |_| None).as_deref(), Some("Hollow Knight: Silksong"));
         // A shortcut to a non-Steam game has no manifest: the id is all there is.
-        assert_eq!(game_name(b"SteamGameId=16005442139034681344\0", &roots).as_deref(), Some("16005442139034681344"));
+        assert_eq!(game_name(b"SteamGameId=16005442139034681344\0", &roots, |_| None).as_deref(), Some("16005442139034681344"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -199,10 +263,47 @@ mod tests {
 
     #[test]
     fn lutris_and_heroic_games_are_named_from_their_environment() {
-        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0GAME_NAME=Celeste\0", &[]).as_deref(), Some("Celeste"));
-        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0", &[]).as_deref(), Some("ab-12"));
-        assert_eq!(game_name(b"HEROIC_APP_NAME=Fortnite\0", &[]).as_deref(), Some("Fortnite"));
-        assert_eq!(game_name(b"HOME=/home/x\0", &[]), None);
+        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0GAME_NAME=Celeste\0", &[], |_| None).as_deref(), Some("Celeste"));
+        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0", &[], |_| None).as_deref(), Some("ab-12"));
+        assert_eq!(game_name(b"HEROIC_APP_NAME=Fortnite\0", &[], |_| None).as_deref(), Some("Fortnite"));
+        assert_eq!(game_name(b"HOME=/home/x\0", &[], |_| None), None);
+    }
+
+    /// A Heroic folder with one installed Epic game, and one GOG game that
+    /// is only in the store's library file.
+    fn heroic_fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nvr-test-{}-{name}", std::process::id()));
+        fs::create_dir_all(root.join("legendaryConfig/legendary")).unwrap();
+        fs::create_dir_all(root.join("store_cache")).unwrap();
+        let installed = r#"{"Wombat": {"app_name": "Wombat", "executable": "bin/wwz.exe", "title": "World War Z"}}"#;
+        fs::write(root.join("legendaryConfig/legendary/installed.json"), installed).unwrap();
+        let library = r#"{"games": [{"app_name": "1207658924", "runner": "gog", "title": " Unreal Gold "}, {"app_name": "17", "title": ""}]}"#;
+        fs::write(root.join("store_cache/gog_library.json"), library).unwrap();
+        fs::write(root.join("store_cache/nile_library.json"), "not json").unwrap();
+        root
+    }
+
+    #[test]
+    fn heroic_games_are_named_by_heroics_own_files() {
+        let root = heroic_fixture("heroic");
+        let roots = [PathBuf::from("/nonexistent"), root.clone()];
+        let name = |environ: &[u8]| game_name(environ, &[], |app| heroic_title(app, &roots));
+        assert_eq!(name(b"HEROIC_APP_NAME=Wombat\0").as_deref(), Some("World War Z"));
+        assert_eq!(name(b"HEROIC_APP_NAME=1207658924\0").as_deref(), Some("Unreal Gold"));
+        // No title in the files: the app name is all there is.
+        assert_eq!(name(b"HEROIC_APP_NAME=17\0").as_deref(), Some("17"));
+        assert_eq!(name(b"HEROIC_APP_NAME=Fortnite\0").as_deref(), Some("Fortnite"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_heroic_game_started_through_proton_is_not_named_by_steams_variable() {
+        // Proton sets SteamGameId next to Heroic's variable, here before it.
+        let environ = b"SteamGameId=0\0STORE=egs\0SteamAppId=0\0HEROIC_APP_NAME=Wombat\0GAMEID=umu-0\0";
+        assert_eq!(game_name(environ, &[], |_| None).as_deref(), Some("Wombat"));
+        let first = b"HEROIC_APP_NAME=Wombat\0SteamAppId=0\0SteamGameId=heroic-WorldWarZ\0";
+        assert_eq!(game_name(first, &[], |_| None).as_deref(), Some("Wombat"));
+        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0GAME_NAME=Celeste\0SteamGameId=0\0", &[], |_| None).as_deref(), Some("Celeste"));
     }
 
     #[test]

@@ -35,8 +35,8 @@ const FIRST_ANSWER: Duration = Duration::from_millis(150);
 /// An answer from the daemon, by the request that it answers.
 enum Reply {
     Info(Result<String, String>),
-    /// To `retune` (in-place settings) or `reload` (all of them, with a
-    /// restart where one is needed).
+    /// To `retune` (the mode or the in-place settings) or `reload` (all of
+    /// them, with a restart or a stop where one is needed).
     Applied(Scope, Result<String, String>),
     Saved(Result<String, String>),
 }
@@ -183,15 +183,20 @@ impl Overlay {
     /// `confirmed` write may reach a daemon that records with settings that
     /// restart the recording: anything else is held back as staged.
     fn apply(&mut self, scope: Scope, confirmed: bool) {
-        // A write that waited to settle goes out with this one.
-        let scope = match self.apply_at.take() {
-            Some((_, Scope::All)) => Scope::All,
-            _ => scope,
+        let scope = match scope {
+            // The mode goes out by itself. A write that waits to settle
+            // keeps waiting.
+            Scope::Mode => scope,
+            // A write that waited to settle goes out with this one.
+            _ => match self.apply_at.take() {
+                Some((_, Scope::All)) => Scope::All,
+                _ => scope,
+            },
         };
         let scope = if scope == Scope::All && !confirmed && self.panel.hold() { Scope::InPlace } else { scope };
         let config = self.panel.to_write(scope);
         match (config.save(scope), scope) {
-            (Ok(()), Scope::InPlace) => self.reloads.push(self.ask("retune", |answer| Reply::Applied(Scope::InPlace, answer))),
+            (Ok(()), Scope::Mode | Scope::InPlace) => self.reloads.push(self.ask("retune", |answer| Reply::Applied(Scope::InPlace, answer))),
             (Ok(()), Scope::All) => {
                 self.sent.push_back(config);
                 self.reloads.push(self.ask("reload", |answer| Reply::Applied(Scope::All, answer)));

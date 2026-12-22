@@ -1,16 +1,18 @@
 //! nvr: an always-on replay buffer for games, in the style of NVIDIA
 //! ShadowPlay Instant Replay.
 //!
-//! `nvr daemon` records while a game runs. `nvr save` writes the last minutes
-//! to a clip. `nvr status` shows what the daemon is doing. `nvr overlay`
-//! opens the settings panel on top of the game. `nvr reload` applies an
-//! edited config file to the running daemon.
+//! `nvr daemon` records while a game runs, or all the time when the config
+//! or `--always` says so. `nvr save` writes the last minutes to a clip.
+//! `nvr status` shows what the daemon is doing. `nvr overlay` opens the
+//! settings panel on top of the game. `nvr reload` applies an edited config
+//! file to the running daemon.
 
 mod audio;
 mod config;
 mod cuda;
 mod detect;
 mod ffi;
+mod gbm;
 mod gl;
 mod hotkeys;
 mod ipc;
@@ -20,7 +22,9 @@ mod mux;
 mod overlay;
 mod recorder;
 mod ring;
+mod toplevel;
 mod video;
+mod window;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -32,17 +36,19 @@ use std::time::{Duration, Instant};
 use config::Config;
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
+use window::Source;
 
 const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr --version
 
-  daemon     record while a game is running
-  --always   record all the time, not only during games
+  daemon     record while a game is running, or all the time with
+             record = \"always\" in the config
+  --always   record all the time for this run, whatever the config says
   save       write the replay buffer to a clip
   status     show what the daemon is doing
   overlay    open the settings panel, or close it when it is open
   reload     apply the config file to the running daemon";
 
-/// Folder for clips saved while no game runs (`nvr daemon --always`).
+/// Folder for clips saved while no game runs, when recording all the time.
 const DESKTOP_FOLDER: &str = "Desktop";
 /// How often to look for game processes.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -117,10 +123,43 @@ fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
     Ok(())
 }
 
+/// What reading the config file again leads to.
+#[derive(Debug, PartialEq)]
+struct Reload {
+    /// The settings to run with from now on.
+    config: Config,
+    /// Settings that restart recording kept their running values.
+    held: bool,
+    /// `record` kept its running value, because taking the new one stops
+    /// the recording.
+    kept: bool,
+    /// The recording stops: `record` is "games" now and no game runs.
+    stops: bool,
+}
+
+/// Decides what a daemon that runs with `old` does with the config `file`.
+/// Only with `restart` set may a running recording start over or stop.
+/// Without it, the settings that would do either keep their running values.
+///
+/// A recording stops when `record` goes from "always" to "games" while no
+/// `game` runs. With `--always` (`flag`) the config does not decide when to
+/// record, so nothing stops.
+fn plan(flag: bool, recording: bool, game: bool, restart: bool, old: &Config, file: Config) -> Reload {
+    let held = !restart && recording && old.needs_restart(&file);
+    let ends = recording && !flag && !game && old.always() && !file.always();
+    let (kept, stops) = (ends && !restart, ends && restart);
+    let mut config = if held { file.with_recording_of(old) } else { file };
+    if kept {
+        config.record = old.record.clone();
+    }
+    Reload { config, held, kept, stops }
+}
+
 /// What the daemon knows between two events.
 struct Daemon {
     config: Config,
-    /// Record all the time, not only during games.
+    /// Started with `--always`: record all the time for this run, whatever
+    /// the config says.
     always: bool,
     recorder: Option<Recorder>,
     /// Why the last attempt to record failed, while that game still runs.
@@ -131,15 +170,57 @@ struct Daemon {
     last_game: Instant,
     retry_at: Instant,
     hotkeys: Hotkeys,
+    /// The last source the user was told about: the whole screen, recorded
+    /// in place of the game's window.
+    told: Option<Source>,
+}
+
+/// What `told` becomes when a recording holds `source`, and whether the user
+/// is told now. A game that shows no window is announced each time it
+/// happens. A desktop that cannot record one window is announced once, not
+/// with every game.
+fn announce(told: Option<Source>, source: &Source) -> (Option<Source>, bool) {
+    match source.is_fallback() {
+        true if told.as_ref() == Some(source) => (told, false),
+        true => (Some(source.clone()), true),
+        false if told == Some(Source::NoWindow) => (None, false),
+        false => (told, false),
+    }
 }
 
 impl Daemon {
+    /// True when there is something to record: all the time by `--always`
+    /// or by the config, else while a game runs.
+    fn wanted(&self) -> bool {
+        self.always || self.config.always() || self.game.is_some()
+    }
+
+    /// True when a recording holds the game's window only: whenever it is
+    /// the game that decides when to record.
+    fn one_window(&self) -> bool {
+        !self.always && !self.config.always()
+    }
+
+    /// Passes the mode on to a running recording, and tells the
+    /// user when the whole screen is recorded in place of the game's window.
+    /// The recording is never started over for this.
+    fn steer(&mut self) {
+        let Some(recorder) = &self.recorder else { return };
+        recorder.set_one_window(self.one_window());
+        let source = recorder.source();
+        let (told, now) = announce(self.told.take(), &source);
+        self.told = told;
+        if now {
+            notify(format!("Recording {}", source.words()));
+        }
+    }
+
     /// Starts recording when there is something to record and nothing does yet.
     fn start_if_due(&mut self) {
-        if !(self.always || self.game.is_some()) || self.recorder.is_some() || Instant::now() < self.retry_at {
+        if !self.wanted() || self.recorder.is_some() || Instant::now() < self.retry_at {
             return;
         }
-        match Recorder::start(&self.config) {
+        match Recorder::start(&self.config, self.one_window()) {
             Ok(started) => {
                 eprintln!("nvr: {}", started.status());
                 self.recorder = Some(started);
@@ -168,13 +249,20 @@ impl Daemon {
         } else if self.last_game.elapsed() >= STOP_DELAY {
             self.game = None;
         }
-        if self.always || self.game.is_some() {
+        self.follow("game closed");
+        self.steer();
+    }
+
+    /// Starts or stops recording to match what is wanted. `why` goes into
+    /// the log when a recording stops.
+    fn follow(&mut self, why: &str) {
+        if self.wanted() {
             self.start_if_due();
         } else {
             self.failure = None;
             if let Some(recorder) = self.recorder.take() {
                 recorder.stop();
-                eprintln!("nvr: game closed, recording stopped");
+                eprintln!("nvr: {why}, recording stopped");
             }
         }
     }
@@ -187,18 +275,23 @@ impl Daemon {
         }
     }
 
+    /// What a running recording holds: the game's window or the whole
+    /// screen.
+    fn source(&self) -> Option<Source> {
+        self.recorder.as_ref().map(Recorder::source)
+    }
+
     /// Reads the config file again and applies what changed. With `restart`
-    /// set, recording starts over when `Config::needs_restart` says so.
-    /// Without it a running recording is never stopped: the settings that
-    /// would stop it keep their running values until the next `reload`.
+    /// set, recording starts over when `Config::needs_restart` says so, and
+    /// stops when the new `record` leaves nothing to record. Without it a
+    /// running recording is never stopped: the settings that would stop it
+    /// keep their running values until the next `reload`.
     fn reload(&mut self, restart: bool) -> Result<String, String> {
-        let file = Config::load()?;
-        let held = !restart && self.recorder.is_some() && self.config.needs_restart(&file);
-        let new = if held { file.with_recording_of(&self.config) } else { file };
-        let restart = self.config.needs_restart(&new);
-        self.config = new;
+        let Reload { config, held, kept, stops } = plan(self.always, self.recorder.is_some(), self.game.is_some(), restart, &self.config, Config::load()?);
+        let restart = self.config.needs_restart(&config);
+        self.config = config;
         self.hotkeys.apply(self.config.save_key(), self.config.overlay_key());
-        let restarted = restart && self.recorder.is_some();
+        let restarted = restart && !stops && self.recorder.is_some();
         if restarted {
             self.recorder.take().unwrap().stop();
         }
@@ -207,11 +300,15 @@ impl Daemon {
         }
         // New settings are a reason to try now, also after a failure.
         self.retry_at = Instant::now();
-        self.start_if_due();
+        self.follow("record is games and no game is running");
+        self.steer();
         match (restarted, &self.failure) {
+            _ if stops => Ok("settings applied, recording stopped until a game starts".to_string()),
             (true, None) => Ok("settings applied, recording restarted with an empty buffer".to_string()),
             (true, Some(error)) => Err(format!("settings applied, but recording did not start again: {error}")),
+            (false, _) if held && kept => Ok("settings applied, except those that restart or stop recording".to_string()),
             (false, _) if held => Ok("settings applied, except those that restart recording".to_string()),
+            (false, _) if kept => Ok("settings applied, except those that stop recording".to_string()),
             (false, _) => Ok("settings applied".to_string()),
         }
     }
@@ -219,8 +316,9 @@ impl Daemon {
     fn command(&mut self, command: &str, mut stream: UnixStream) {
         let reply = match command {
             "status" => {
+                let source = self.source().map(|source| format!("\nsource: {}", source.words())).unwrap_or_default();
                 let hotkeys: Vec<String> = Action::ALL.into_iter().map(|action| self.hotkeys.line(action)).collect();
-                format!("{}\n{}", self.status(), hotkeys.join("\n"))
+                format!("{}{source}\n{}", self.status(), hotkeys.join("\n"))
             }
             // The same as `status`, in a form for the settings panel, with
             // the settings a recording runs with and what its buffer holds.
@@ -230,13 +328,22 @@ impl Daemon {
                 let mut info = format!("state={state}\ngame={game}\nstatus={}\nsave={}\noverlay={}", self.status(), self.hotkeys.line(Action::Save), self.hotkeys.line(Action::Overlay));
                 let tracks: Vec<&str> = self.config.audio_tracks.iter().map(|track| track.key()).collect();
                 info += &format!("\nfps={}\nbitrate_mbps={}\ncodec={}\naudio_tracks={}", self.config.fps, self.config.bitrate_mbps, self.config.codec, tracks.join(","));
+                // `record` is the mode from the config; `always` says that
+                // `--always` overrides it for this run.
+                info += &format!("\nrecord={}\nalways={}", self.config.record, self.always);
                 if let Some(recorder) = &self.recorder {
                     info += &format!("\nbuffered={}", recorder.buffered_secs());
                 }
+                // `source` names what is recorded, `source_detail` says it
+                // in words, with the reason when it is not what was asked.
+                if let Some(source) = self.source() {
+                    info += &format!("\nsource={}\nsource_detail={}", source.key(), source.words());
+                }
                 info
             }
-            // `reload` may start the recording over. `retune` never does,
-            // which is what the panel asks for until the user confirms.
+            // `reload` may start the recording over or stop it. `retune`
+            // never does, which is what the panel asks for until the user
+            // confirms.
             "reload" | "retune" => match self.reload(command == "reload") {
                 Ok(done) => done,
                 Err(error) => format!("error: {error}"),
@@ -296,7 +403,7 @@ fn daemon(always: bool) -> Result<(), String> {
         std::thread::sleep(SCAN_INTERVAL);
     });
 
-    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys };
+    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None };
     daemon.hotkeys.apply(daemon.config.save_key(), daemon.config.overlay_key());
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));
@@ -349,5 +456,92 @@ fn main() -> ExitCode {
             eprintln!("nvr: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(record: &str) -> Config {
+        Config { record: record.to_string(), ..Config::default() }
+    }
+
+    /// `plan` for a daemon without `--always`, as (record, held, kept, stops).
+    fn planned(recording: bool, game: bool, restart: bool, old: &Config, file: &Config) -> (String, bool, bool, bool) {
+        let Reload { config, held, kept, stops } = plan(false, recording, game, restart, old, file.clone());
+        (config.record, held, kept, stops)
+    }
+
+    #[test]
+    fn a_game_without_a_window_is_announced_each_time_and_a_missing_protocol_once() {
+        let missing = Source::Unsupported("the compositor lacks ext_image_copy_capture_manager_v1".into());
+        // Nothing to say while the window or the wanted screen is recorded.
+        for source in [Source::Window, Source::Waiting, Source::Screen] {
+            assert_eq!(announce(None, &source), (None, false));
+        }
+        // Told once per time the game shows no window.
+        assert_eq!(announce(None, &Source::NoWindow), (Some(Source::NoWindow), true));
+        assert_eq!(announce(Some(Source::NoWindow), &Source::NoWindow), (Some(Source::NoWindow), false));
+        assert_eq!(announce(Some(Source::NoWindow), &Source::Window), (None, false));
+        assert_eq!(announce(None, &Source::NoWindow), (Some(Source::NoWindow), true));
+        // Told once per reason, also across recordings.
+        assert_eq!(announce(None, &missing), (Some(missing.clone()), true));
+        assert_eq!(announce(Some(missing.clone()), &missing), (Some(missing.clone()), false));
+        assert_eq!(announce(Some(missing.clone()), &Source::Screen), (Some(missing.clone()), false));
+        assert_eq!(announce(Some(missing.clone()), &Source::NoWindow), (Some(Source::NoWindow), true));
+    }
+
+    #[test]
+    fn recording_all_the_time_is_taken_at_once_and_stops_nothing() {
+        for (recording, game, restart) in [(false, false, false), (true, true, false), (true, true, true), (false, false, true)] {
+            assert_eq!(planned(recording, game, restart, &mode("games"), &mode("always")), ("always".to_string(), false, false, false));
+        }
+    }
+
+    #[test]
+    fn leaving_always_with_no_game_is_held_by_retune_and_stops_on_reload() {
+        let (always, games) = (mode("always"), mode("games"));
+        assert_eq!(planned(true, false, false, &always, &games), ("always".to_string(), false, true, false));
+        assert_eq!(planned(true, false, true, &always, &games), ("games".to_string(), false, false, true));
+        // The rest of the file is taken while the mode is held.
+        let shorter = Config { duration_secs: 30, ..games.clone() };
+        let taken = plan(false, true, false, false, &always, shorter);
+        assert_eq!((taken.config.duration_secs, taken.config.record.as_str(), taken.kept), (30, "always", true));
+    }
+
+    #[test]
+    fn leaving_always_loses_nothing_while_a_game_runs_or_nothing_records() {
+        let (always, games) = (mode("always"), mode("games"));
+        for restart in [false, true] {
+            // A game runs, so the recording goes on.
+            assert_eq!(planned(true, true, restart, &always, &games), ("games".to_string(), false, false, false));
+            // Nothing records, so there is no buffer to lose.
+            assert_eq!(planned(false, false, restart, &always, &games), ("games".to_string(), false, false, false));
+            // The mode did not change.
+            assert_eq!(planned(true, false, restart, &always, &always), ("always".to_string(), false, false, false));
+            assert_eq!(planned(true, true, restart, &games, &games), ("games".to_string(), false, false, false));
+        }
+    }
+
+    #[test]
+    fn always_on_the_command_line_takes_any_mode_and_stops_nothing() {
+        for restart in [false, true] {
+            let taken = plan(true, true, false, restart, &mode("always"), mode("games"));
+            assert_eq!((taken.config.record.as_str(), taken.held, taken.kept, taken.stops), ("games", false, false, false));
+        }
+    }
+
+    #[test]
+    fn a_retune_holds_the_mode_and_the_restart_settings_apart() {
+        let old = mode("always");
+        let file = Config { fps: 144, ..mode("games") };
+        let taken = plan(false, true, false, false, &old, file.clone());
+        assert_eq!((taken.config.fps, taken.config.record.as_str(), taken.held, taken.kept, taken.stops), (60, "always", true, true, false));
+        // A game runs: only the frame rate is held.
+        let taken = plan(false, true, true, false, &old, file.clone());
+        assert_eq!((taken.config.fps, taken.config.record.as_str(), taken.held, taken.kept, taken.stops), (60, "games", true, false, false));
+        // `reload` takes all of it.
+        assert_eq!(plan(false, true, false, true, &old, file.clone()), Reload { config: file, held: false, kept: false, stops: true });
     }
 }
