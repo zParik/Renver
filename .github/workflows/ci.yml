@@ -16,3 +16,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build and test
         run: packaging/build-arch.sh
+
+  installer:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the installer as a new user
+        run: packaging/test-installer.sh

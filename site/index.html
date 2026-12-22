@@ -149,6 +149,12 @@
     <h2>Install</h2>
     <p>The release archive is built on Arch Linux. On other distributions, <a href="https://github.com/zParik/Renver#build-from-source">build from source</a>.</p>
 
+    <p>On Arch Linux with Hyprland, one command does every step below. It asks before it writes to your Hyprland config.</p>
+    <div class="cmd">
+      <div class="cmd__bar"><span>Installer</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>curl -fsSL https://zparik.github.io/Renver/install.sh | bash</code></pre>
+    </div>
+    <p>Read <a href="install.sh">the script</a> first if you like. The same line with <code>uninstall.sh</code> removes Renver again. Or do the steps by hand:</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify

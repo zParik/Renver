@@ -62,6 +62,45 @@ Not measured or verified yet:
 The release archive is built on Arch Linux and links against Arch's FFmpeg and
 PipeWire packages. On another distribution, build from source.
 
+On Arch Linux with Hyprland, the installer does every step of this section
+and the next:
+
+```sh
+curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+```
+
+It installs the packages, downloads the newest release and checks its SHA-256,
+copies the programs to `/usr/local/bin`, runs `setcap`, adds the line that
+starts the daemon to your Hyprland config, and starts the daemon. It finds the
+config file Hyprland is running on and asks before it writes. The file as it
+was is kept beside it as `<name>.renver.bak`.
+
+| Option | What it does |
+|--------|--------------|
+| `--config FILE`  | Write the start line to this Hyprland config, without asking. |
+| `--no-autostart` | Leave the Hyprland config alone. |
+| `--no-start`     | Do not start the daemon now. |
+| `--version X`    | Install release X instead of the newest. |
+| `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |
+| `--yes`          | Ask nothing and take the default answers. |
+
+Options go after `bash -s --`, for example
+`curl -fsSL https://zparik.github.io/Renver/install.sh | bash -s -- --no-start`.
+
+To remove Renver again:
+
+```sh
+curl -fsSL https://zparik.github.io/Renver/uninstall.sh | bash
+```
+
+That stops the daemon, deletes the two programs and takes the start line back
+out of the Hyprland config. It removes that line only where the installer
+wrote it. Your clips, the settings in `~/.config/nvr` and the packages stay.
+If the start line is in a config outside Hyprland's own folder, name the file
+with `--config FILE`.
+
+The same steps by hand:
+
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
 tar -xzf renver-0.1.1-alpha-x86_64-archlinux.tar.gz
