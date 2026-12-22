@@ -1,0 +1,32 @@
+First public build of Renver, an instant-replay recorder for Linux games.
+
+```
+(-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
+```
+
+## What is in it
+
+- A replay buffer of 5 seconds to 5 minutes, held in RAM and written to an MP4 by `nvr save`.
+- Capture from KMS and encoding with NVENC. Frames stay on the GPU.
+- Recording that starts and stops with games launched by Steam, Heroic or Lutris.
+- Separate audio tracks for the game, for other applications, and for the microphone.
+- Clips filed in `~/Videos/clips/<game>/`.
+
+## Limits
+
+- NVIDIA GPUs only.
+- Run on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
+- The frame-rate cost inside a game has not been measured.
+- The archive is built on Arch Linux against Arch's FFmpeg and PipeWire. On other distributions, build from source.
+
+## Install
+
+```sh
+sudo pacman -S --needed ffmpeg pipewire libglvnd libnotify
+tar -xzf renver-0.1.0-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.0-alpha-x86_64-archlinux
+sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
+```
+
+The README in the archive covers key bindings, configuration and the reason for the `setcap` step.

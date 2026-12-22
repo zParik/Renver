@@ -1,0 +1,33 @@
+name: Release
+
+# Pushing a tag such as v0.1.0-alpha builds the programs and publishes them.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test
+        run: packaging/build-arch.sh
+      - name: Check that the tag matches the program version
+        run: test "v$(./target/release/nvr --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pacman -S --noconfirm --needed github-cli >/dev/null
+          case "$GITHUB_REF_NAME" in
+            *-*) kind=--prerelease ;;
+            *) kind=--latest ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* $kind \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Renver ${GITHUB_REF_NAME#v}" \
+            --notes-file packaging/release-notes.txt
