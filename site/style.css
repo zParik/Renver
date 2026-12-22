@@ -85,6 +85,8 @@ h2 {
   font-weight: 800;
   font-stretch: 88%;
   letter-spacing: -0.035em;
+  /* Tight tracking closes the gaps between words; this opens them again. */
+  word-spacing: 0.08em;
 }
 
 h1 {
@@ -117,6 +119,8 @@ kbd,
 pre {
   font-family: var(--mono);
   font-size: 0.92em;
+  /* Two hyphens in a command must read as two hyphens. */
+  font-variant-ligatures: none;
 }
 
 p code,
@@ -245,6 +249,15 @@ kbd {
   object-position: 62% 30%;
 }
 
+/* The placeholder print is set wider than the frame, so the guitarist stands
+   to the right of the text and above the fade. */
+@media (min-width: 56rem) {
+  .hero__media img {
+    width: 130%;
+    object-position: 62% 60%;
+  }
+}
+
 /* Keeps the links at the top and the bar at the bottom readable over any picture. */
 .hero__media::after {
   content: "";
@@ -255,9 +268,10 @@ kbd {
     linear-gradient(90deg, rgb(5 5 5 / 0.5) 0%, rgb(5 5 5 / 0) 58%);
 }
 
-/* Gameplay footage is brighter than the print it replaces. */
+/* Gameplay footage is brighter than the print it replaces. At this level the
+   headline keeps 3:1 over a frame that is all white. */
 .hero__media video {
-  filter: brightness(0.72);
+  filter: brightness(0.55);
 }
 
 .top {
@@ -344,7 +358,7 @@ kbd {
   border-radius: 999px;
   overflow: hidden;
   /* The stretch that has already dropped out of the buffer. */
-  background: repeating-linear-gradient(-55deg, #1b1b1f 0 6px, #121215 6px 12px);
+  background: radial-gradient(circle, #34343b 1.2px, transparent 1.7px) 0 0 / 7px 7px, #0e0e11;
 }
 
 .buffer__live,
@@ -434,6 +448,7 @@ kbd {
 .face {
   color: var(--pink-pale);
   font-family: var(--mono);
+  font-variant-ligatures: none;
   font-weight: 700;
   white-space: pre;
 }
@@ -543,9 +558,9 @@ input[type="range"]::-moz-range-thumb {
   z-index: -1;
   width: min(60vw, 64rem);
   height: auto;
-  opacity: 0.8;
+  /* The prints fade to black inside the picture, as smaller dots. */
+  opacity: 0.85;
   translate: 0 -50%;
-  mask-image: radial-gradient(closest-side, #000 30%, transparent 100%);
 }
 
 .band--art-right .band__art {
@@ -642,12 +657,22 @@ input[type="range"]::-moz-range-thumb {
   background: repeating-linear-gradient(90deg, var(--pink) 0 1.9rem, var(--black) 1.9rem 2.05rem);
 }
 
+/* Sound, drawn as level bars: bursts for the game, a steady beat for the rest. */
+.lane--game .lane__strip,
+.lane--background .lane__strip {
+  height: 1.75rem;
+  border-radius: 0;
+  mask: left center / auto 100% repeat-x;
+}
+
 .lane--game .lane__strip {
-  background: repeating-linear-gradient(90deg, var(--pink) 0 3px, var(--black) 3px 6px);
+  background: var(--pink);
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='576' height='28' viewBox='0 0 576 28'%3E%3Cpath fill='none' stroke='black' stroke-width='3' stroke-linecap='round' d='M3 6.7v14.6M9 6.9v14.2M15 4.6v18.8M21 8.3v11.4M27 2.5v23M33 3.9v20.2M39 11.9v4.2M45 12v4M51 12.8v2.4M57 12.5v3M63 12.8v2.4M69 12.8v2.4M75 12.5v3M81 12.1v3.8M87 12.7v2.6M93 12.7v2.6M99 12.3v3.4M105 12v4M111 12.3v3.4M117 12.5v3M123 12v4M129 12.8v2.4M135 12.1v3.8M141 12.6v2.8M147 12.7v2.6M153 12.6v2.8M159 11.9v4.2M165 2.5v23M171 4.4v19.2M177 6.8v14.4M183 5.1v17.8M189 5.8v16.4M195 5.1v17.8M201 8.4v11.2M207 9.7v8.6M213 10.6v6.8M219 11v6M225 12.2v3.6M231 12.5v3M237 12.3v3.4M243 12.4v3.2M249 12.6v2.8M255 12.1v3.8M261 12.2v3.6M267 12.6v2.8M273 12.3v3.4M279 12.4v3.2M285 12v4M291 12.2v3.6M297 12.6v2.8M303 3.4v21.2M309 7.5v13M315 12.5v3M321 12.2v3.6M327 12.7v2.6M333 12.2v3.6M339 12.3v3.4M345 10.1v7.8M351 8v12M357 6.7v14.6M363 3.9v20.2M369 6.1v15.8M375 4.5v19M381 6.2v15.6M387 8v12M393 10.1v7.8M399 10.8v6.4M405 11.6v4.8M411 12.4v3.2M417 12.2v3.6M423 12.8v2.4M429 12.2v3.6M435 12.3v3.4M441 3.3v21.4M447 4.2v19.6M453 12.6v2.8M459 12.5v3M465 12.2v3.6M471 12.8v2.4M477 12.4v3.2M483 12.7v2.6M489 12.8v2.4M495 12.8v2.4M501 12.1v3.8M507 12.7v2.6M513 12.5v3M519 11.7v4.6M525 9.5v9M531 9.9v8.2M537 7.1v13.8M543 5.4v17.2M549 3.1v21.8M555 3.9v20.2M561 5.2v17.6M567 9.2v9.6M573 10.3v7.4'/%3E%3C/svg%3E");
 }
 
 .lane--background .lane__strip {
-  background: repeating-linear-gradient(90deg, var(--pink-deep) 0 3px, var(--black) 3px 6px);
+  background: var(--pink-deep);
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='576' height='28' viewBox='0 0 576 28'%3E%3Cpath fill='none' stroke='black' stroke-width='3' stroke-linecap='round' d='M3 3.2v21.6M9 9.9v8.2M15 9.1v9.8M21 9.5v9M27 6.3v15.4M33 9.3v9.4M39 10v8M45 10v8M51 2.7v22.6M57 10.3v7.4M63 11.5v5M69 11.4v5.2M75 9v10M81 10.7v6.6M87 10.6v6.8M93 11.1v5.8M99 2.5v23M105 9.3v9.4M111 9.4v9.2M117 9.3v9.4M123 7v14M129 10.1v7.8M135 9.7v8.6M141 10.6v6.8M147 4.3v19.4M153 11.1v5.8M159 11.6v4.8M165 11.2v5.6M171 8.3v11.4M177 10.6v6.8M183 10.8v6.4M189 10.3v7.4M195 2.9v22.2M201 9.6v8.8M207 9.5v9M213 9.6v8.8M219 5.3v17.4M225 9v10M231 9.4v9.2M237 9.9v8.2M243 4v20M249 11.2v5.6M255 11.3v5.4M261 11.7v4.6M267 7.5v13M273 11.1v5.8M279 10.3v7.4M285 10.5v7M291 2.5v23M297 9.3v9.4M303 10v8M309 9.7v8.6M315 5.5v17M321 9.7v8.6M327 9.4v9.2M333 10.4v7.2M339 4.9v18.2M345 10.8v6.4M351 10.8v6.4M357 11.5v5M363 8.9v10.2M369 11.1v5.8M375 10v8M381 9.9v8.2M387 4v20M393 9.9v8.2M399 9.9v8.2M405 9.9v8.2M411 5.8v16.4M417 10.1v7.8M423 10v8M429 10.5v7M435 4.6v18.8M441 10.7v6.6M447 11.6v4.8M453 11v6M459 8.8v10.4M465 10.9v6.2M471 10.8v6.4M477 10.4v7.2M483 2.5v23M489 9.2v9.6M495 9.6v8.8M501 8.9v10.2M507 7.1v13.8M513 9.9v8.2M519 9.7v8.6M525 10.3v7.4M531 5v18M537 10.5v7M543 11.5v5M549 11.5v5M555 7.4v13.2M561 10.9v6.2M567 10.6v6.8M573 10.5v7'/%3E%3C/svg%3E");
 }
 
 .lane--mic .lane__strip {
@@ -688,9 +713,23 @@ input[type="range"]::-moz-range-thumb {
   font-weight: 600;
 }
 
+/* A lit right edge shows that a line runs on. It goes dark at the end of the scroll. */
+.cmd pre,
+.tree {
+  --under: var(--panel);
+  background:
+    linear-gradient(90deg, transparent, var(--under) 50%) right / 4rem 100% no-repeat local,
+    linear-gradient(270deg, rgb(255 46 136 / 0.3), transparent) right / 1.75rem 100% no-repeat scroll;
+}
+
+.tree {
+  --under: var(--black);
+}
+
 .cmd pre {
   margin: 0;
   padding: 0.5rem 1.25rem 1.15rem;
+  border-radius: 0 0 1.05rem 1.05rem;
   overflow-x: auto;
   color: var(--white);
   font-size: 0.9rem;
@@ -775,9 +814,7 @@ input[type="range"]::-moz-range-thumb {
     height: 62vw;
     margin: 0 calc(-1 * var(--gutter)) -1.5rem;
     object-fit: cover;
-    opacity: 0.75;
     translate: none;
-    mask-image: linear-gradient(180deg, transparent 0%, #000 30%, #000 55%, transparent 100%);
   }
 
   .band--art-left .band__text {
@@ -815,8 +852,21 @@ input[type="range"]::-moz-range-thumb {
     grid-column: 1;
   }
 
+  /* Label and config line share a row; the slider takes the next one whole. */
   .config {
-    display: none;
+    min-width: 0;
+    margin-left: auto;
+  }
+
+  input[type="range"] {
+    order: 1;
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .buffer__controls .btn,
+  .face {
+    order: 2;
   }
 }
 
