@@ -103,3 +103,81 @@ fetch("https://api.github.com/repos/zParik/Renver/releases?per_page=1", { header
     document.getElementById("download").href = archive.browser_download_url;
   })
   .catch(() => {});
+
+
+// The gameplay reel. On a screen with room for it the reel is pinned behind
+// the hero picture and plays only while it shows: after the picture has
+// scrolled off it and before the hero has left the screen. Nothing is
+// downloaded before that. With reduced motion or data saving it stays a still
+// picture until the button is pressed, and the same goes when the browser
+// refuses to autoplay. On any other screen it is a plain video with its own
+// controls and this leaves it alone.
+
+const reel = document.getElementById("reel");
+if (reel) {
+  const hero = document.querySelector(".hero");
+  const stage = hero.querySelector(".hero__stage");
+  const picture = hero.querySelector(".hero__media");
+  const toggle = document.getElementById("reel-toggle");
+  const poster = reel.getAttribute("poster");
+  // The same condition as the layered hero in style.css.
+  const layered = matchMedia("(min-width: 56rem) and (min-height: 40rem)");
+  let held = matchMedia("(prefers-reduced-motion: reduce)").matches || Boolean(navigator.connection?.saveData);
+  let queued = false;
+
+  const dress = () => {
+    reel.controls = !layered.matches;
+    // The video opens on a fade from black, so when it is about to play by
+    // itself the still would only flash by.
+    if (layered.matches && !held) {
+      reel.removeAttribute("poster");
+    } else {
+      reel.setAttribute("poster", poster);
+    }
+    toggle.setAttribute("aria-label", held ? "Play video" : "Pause video");
+    toggle.classList.toggle("is-held", held);
+  };
+  const update = () => {
+    queued = false;
+    const showing = layered.matches && picture.getBoundingClientRect().bottom < innerHeight * 0.92 && hero.getBoundingClientRect().bottom > innerHeight * 0.08;
+    hero.classList.toggle("is-reel", showing || document.activeElement === toggle);
+    if (!layered.matches) {
+      return;
+    }
+    const wanted = showing && !held;
+    if (wanted && reel.paused) {
+      reel.play().catch((error) => {
+        if (error.name === "NotAllowedError") {
+          held = true;
+          dress();
+        }
+      });
+    } else if (!wanted && !reel.paused) {
+      reel.pause();
+    }
+  };
+  const queue = () => {
+    if (!queued) {
+      queued = true;
+      requestAnimationFrame(update);
+    }
+  };
+
+  dress();
+  toggle.addEventListener("click", () => {
+    held = !held;
+    dress();
+    update();
+  });
+  toggle.addEventListener("blur", queue);
+  layered.addEventListener("change", () => {
+    dress();
+    queue();
+  });
+  addEventListener("scroll", queue, { passive: true });
+  addEventListener("resize", queue);
+  new ResizeObserver(() => {
+    hero.style.setProperty("--stage", `${stage.offsetHeight}px`);
+    queue();
+  }).observe(stage);
+}

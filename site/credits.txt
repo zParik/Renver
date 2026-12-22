@@ -41,6 +41,11 @@ amp.png
   Licence:  CC0
   Source:   https://commons.wikimedia.org/wiki/File:Monochrome_amp_(Unsplash).jpg
 
+Video in site/media
+===================
+
+The reel is cut from gameplay recorded by the project's author.
+
 Typeface
 ========
 

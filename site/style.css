@@ -222,25 +222,166 @@ kbd {
 
 /* Hero */
 
+/* The stage holds everything you read. The picture sits behind it. The reel
+   is the gameplay video, and by default it is a plain block under the stage
+   with its own controls. */
+
 .hero {
   position: relative;
   isolation: isolate;
+  overflow: clip;
+}
+
+.hero__stage {
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-rows: auto 1fr auto;
   min-height: 100vh;
   min-height: 100svh;
   padding: 0 var(--gutter);
+  /* The fade behind the text runs long; it must not reach the reel below. */
   overflow: clip;
 }
 
-.hero__media {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
+.hero__stage > nav {
+  grid-area: 1 / 1;
 }
 
-.hero__media img,
-.hero__media video {
+.hero__copy {
+  grid-area: 2 / 1;
+}
+
+.hero__stage > .buffer {
+  grid-area: 3 / 1;
+}
+
+/* --stage is the stage's height, set by the script. */
+.hero__media {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: var(--stage, 100svh);
+}
+
+.hero__reel {
+  position: relative;
+  z-index: 0;
+  background: var(--black);
+}
+
+.hero__reel video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+.reel__toggle {
+  display: none;
+}
+
+/* On a screen with room for it the three become layers. The stage stays put.
+   The picture scrolls away with the page. The reel is pinned behind the
+   picture and shows once the picture has gone. The hero is one stage of
+   scrolling longer for the picture to leave, and 0.6 of a screen longer to
+   watch the reel before the page moves on. app.js tests the same condition. */
+
+@media (min-width: 56rem) and (min-height: 40rem) {
+  .js .hero {
+    height: calc(var(--stage, 100svh) + 160svh);
+  }
+
+  /* If the stage is taller than the screen it pins by its bottom edge. */
+  .js .hero__stage {
+    position: sticky;
+    top: min(0px, calc(100svh - var(--stage, 100svh)));
+  }
+
+  /* A soft lower edge for the picture as it leaves. The picture already ends
+     in black, so this carries on from it. */
+  .js .hero__media::before {
+    content: "";
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 9rem;
+    background: linear-gradient(var(--black), transparent);
+  }
+
+  .js .hero__reel {
+    position: sticky;
+    top: 0;
+    height: 100svh;
+    margin-top: calc(-1 * var(--stage, 100svh));
+  }
+
+  .js .hero__reel video {
+    height: 100%;
+    aspect-ratio: auto;
+    object-fit: cover;
+  }
+
+  /* Footage can be any colour, a white frame included. This keeps the text
+     on the stage readable over it: dark at the top for the links, dark at
+     the bottom for the bar, and half dark over the text column on the left,
+     which is 46rem wide at most. The footage right of that stays clear. */
+  .js .hero__reel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, rgb(5 5 5 / 0.82) 0%, rgb(5 5 5 / 0.15) 20%, rgb(5 5 5 / 0) 34%, rgb(5 5 5 / 0.6) 70%, var(--black) 94%),
+      linear-gradient(90deg, rgb(5 5 5 / 0.52) 0, rgb(5 5 5 / 0.52) calc(var(--gutter) + 46rem), rgb(5 5 5 / 0) calc(var(--gutter) + 72rem));
+  }
+
+  /* Pause and play for the pinned reel, which has no controls of its own.
+     It appears with the reel, in the gap above the headline, and is solid
+     because the footage behind it can be any colour. */
+  .js .reel__toggle {
+    grid-area: 2 / 1;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    align-self: start;
+    justify-self: end;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 2px solid var(--white);
+    border-radius: 50%;
+    background: var(--black);
+    color: var(--white);
+    cursor: pointer;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s var(--ease-out), visibility 0.2s, background-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
+  }
+
+  .js .is-reel .reel__toggle {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .js .reel__toggle:hover {
+    background: var(--white);
+    color: var(--black);
+  }
+
+  .reel__toggle svg {
+    fill: currentColor;
+  }
+
+  .reel__toggle .reel__play,
+  .reel__toggle.is-held .reel__pause {
+    display: none;
+  }
+
+  .reel__toggle.is-held .reel__play {
+    display: inline;
+  }
+}
+
+.hero__media img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -266,12 +407,6 @@ kbd {
   background:
     linear-gradient(180deg, rgb(5 5 5 / 0.82) 0%, rgb(5 5 5 / 0.1) 20%, rgb(5 5 5 / 0) 34%, rgb(5 5 5 / 0.6) 70%, var(--black) 94%),
     linear-gradient(90deg, rgb(5 5 5 / 0.5) 0%, rgb(5 5 5 / 0) 58%);
-}
-
-/* Gameplay footage is brighter than the print it replaces. At this level the
-   headline keeps 3:1 over a frame that is all white. */
-.hero__media video {
-  filter: brightness(0.55);
 }
 
 .top {
@@ -338,12 +473,6 @@ kbd {
   mask-image: linear-gradient(90deg, #000 0, #000 calc(100vw + 34rem), transparent calc(100vw + 70rem));
 }
 
-.fineprint {
-  margin: 0;
-  color: var(--dim);
-  font-size: 0.95rem;
-  text-wrap: balance;
-}
 
 /* Replay buffer demo */
 

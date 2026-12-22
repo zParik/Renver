@@ -19,47 +19,57 @@
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="hero" id="top">
-  <!-- A gameplay clip goes here as a <video muted loop playsinline> after the
-       picture; the styles already size and darken it. -->
   <div class="hero__media" aria-hidden="true">
     <img src="art/guitarist.png" alt="" width="1600" height="1067" fetchpriority="high">
   </div>
 
-  <nav class="top" aria-label="Site">
-    <a class="wordmark" href="#top">Renver</a>
-    <ul>
-      <li><a href="#install">Install</a></li>
-      <li><a href="#how">How it works</a></li>
-      <li><a href="https://github.com/zParik/Renver">GitHub</a></li>
-    </ul>
-  </nav>
+  <div class="hero__stage">
+    <nav class="top" aria-label="Site">
+      <a class="wordmark" href="#top">Renver</a>
+      <ul>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="https://github.com/zParik/Renver">GitHub</a></li>
+      </ul>
+    </nav>
 
-  <div class="hero__copy">
-    <h1>Clip it after it happens.</h1>
-    <p class="lede">Renver is an instant-replay recorder for Linux games. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
-    <p class="actions">
-      <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.0-alpha/renver-0.1.0-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.0-alpha</span></a>
-      <a class="btn" href="#install">Install steps</a>
-    </p>
-    <p class="fineprint">Nothing is written to disk until you press the key. Alpha, NVIDIA GPUs only for now.</p>
+    <button class="reel__toggle" id="reel-toggle" type="button" aria-label="Pause video">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path class="reel__pause" d="M3.5 2h3.25v12H3.5zM9.25 2h3.25v12H9.25z"/><path class="reel__play" d="M4 1.75 14 8 4 14.25z"/></svg>
+    </button>
+
+    <div class="hero__copy">
+      <h1>Clip it after it happens.</h1>
+      <p class="lede">Renver is an instant-replay recorder for Linux games. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
+      <p class="actions">
+        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.0-alpha/renver-0.1.0-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.0-alpha</span></a>
+        <a class="btn" href="#install">Install steps</a>
+      </p>
+    </div>
+
+    <section class="buffer" id="buffer" aria-labelledby="buffer-title">
+      <h2 class="visually-hidden" id="buffer-title">Replay buffer demo</h2>
+      <p class="toast" id="toast" role="status" aria-live="polite"></p>
+      <div class="buffer__bar" role="img" aria-label="The replay buffer. The pink part is the stretch held in memory, ending at this moment.">
+        <div class="buffer__live"></div>
+        <div class="buffer__clip"></div>
+      </div>
+      <div class="buffer__scale" aria-hidden="true"><span>5:00 ago</span><span>now</span></div>
+      <div class="buffer__controls js-only">
+        <label class="length" for="length">Buffer length <output id="length-out" for="length">5:00</output></label>
+        <input type="range" id="length" min="5" max="300" step="5" value="300">
+        <code class="config" id="config-line">duration_secs = 300</code>
+        <button type="button" class="btn btn--small" id="save">Save a clip <kbd>S</kbd></button>
+        <span class="face" id="face" aria-hidden="true">(-_-)</span>
+      </div>
+    </section>
   </div>
 
-  <section class="buffer" id="buffer" aria-labelledby="buffer-title">
-    <h2 class="visually-hidden" id="buffer-title">Replay buffer demo</h2>
-    <p class="toast" id="toast" role="status" aria-live="polite"></p>
-    <div class="buffer__bar" role="img" aria-label="The replay buffer. The pink part is the stretch held in memory, ending at this moment.">
-      <div class="buffer__live"></div>
-      <div class="buffer__clip"></div>
-    </div>
-    <div class="buffer__scale" aria-hidden="true"><span>5:00 ago</span><span>now</span></div>
-    <div class="buffer__controls js-only">
-      <label class="length" for="length">Buffer length <output id="length-out" for="length">5:00</output></label>
-      <input type="range" id="length" min="5" max="300" step="5" value="300">
-      <code class="config" id="config-line">duration_secs = 300</code>
-      <button type="button" class="btn btn--small" id="save">Save a clip <kbd>S</kbd></button>
-      <span class="face" id="face" aria-hidden="true">(-_-)</span>
-    </div>
-  </section>
+  <div class="hero__reel">
+    <video id="reel" muted loop playsinline controls preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
+      <source src="media/reel.webm" type='video/webm; codecs="av01.0.05M.08"'>
+      <source src="media/reel.mp4" type="video/mp4">
+    </video>
+  </div>
 </header>
 
 <main id="main">
