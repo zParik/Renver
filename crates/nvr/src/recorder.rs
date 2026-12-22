@@ -1,0 +1,186 @@
+//! One recording session: the threads that fill the replay buffer, and saving
+//! the buffer to a clip.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use crate::audio;
+use crate::config::{Config, Track};
+use crate::ffi;
+use crate::mux;
+use crate::ring::Ring;
+use crate::video;
+
+pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
+
+/// State shared by the capture threads.
+pub struct Shared {
+    pub ring: Mutex<Ring>,
+    pub stop: AtomicBool,
+    /// Time zero of every timestamp in the ring.
+    pub start: Instant,
+}
+
+/// Owned codec parameters of one encoded stream.
+pub struct CodecParams(*mut ffi::AVCodecParameters);
+
+// SAFETY: the parameters are immutable after creation and only ever read.
+unsafe impl Send for CodecParams {}
+unsafe impl Sync for CodecParams {}
+
+impl CodecParams {
+    pub fn from_context(context: *const ffi::AVCodecContext) -> Result<Self, String> {
+        // SAFETY: `context` is an opened codec context.
+        unsafe {
+            let params = Self(ffi::avcodec_parameters_alloc());
+            if params.0.is_null() {
+                return Err("out of memory".to_string());
+            }
+            ffi::check(ffi::avcodec_parameters_from_context(params.0, context), "cannot read stream parameters")?;
+            Ok(params)
+        }
+    }
+
+    pub fn as_ptr(&self) -> *const ffi::AVCodecParameters {
+        self.0
+    }
+}
+
+impl Drop for CodecParams {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `avcodec_parameters_alloc` and freed once.
+        unsafe { ffi::avcodec_parameters_free(&mut self.0) }
+    }
+}
+
+/// The streams of a session, shared with clip writer threads.
+struct Streams {
+    video: video::VideoInfo,
+    audio: Vec<(Track, CodecParams)>,
+}
+
+pub struct Recorder {
+    shared: Arc<Shared>,
+    streams: Arc<Streams>,
+    threads: Vec<JoinHandle<()>>,
+    output_dir: PathBuf,
+    window_secs: u32,
+}
+
+impl Recorder {
+    /// Starts recording. Returns once frames are flowing, or with the reason
+    /// they are not.
+    pub fn start(config: &Config) -> Result<Self, String> {
+        let tracks = config.audio_tracks.clone();
+        let shared = Arc::new(Shared {
+            ring: Mutex::new(Ring::new(config.duration_secs, tracks.len())),
+            stop: AtomicBool::new(false),
+            start: Instant::now(),
+        });
+        let mut threads = Vec::new();
+        let streams = (|| {
+            let video = {
+                let (config, shared) = (config.clone(), shared.clone());
+                spawn(&mut threads, move |ready| video::run(config, shared, ready))?
+            };
+            let params = if tracks.is_empty() {
+                Vec::new()
+            } else {
+                let (tracks, shared) = (tracks.clone(), shared.clone());
+                spawn(&mut threads, move |ready| audio::run(tracks, shared, ready))?
+            };
+            Ok(Streams { video, audio: tracks.iter().copied().zip(params).collect() })
+        })();
+        let recorder = |streams| Self {
+            shared: shared.clone(),
+            streams: Arc::new(streams),
+            threads: Vec::new(),
+            output_dir: config.output_dir(),
+            window_secs: config.duration_secs,
+        };
+        match streams {
+            Ok(streams) => Ok(Self { threads, ..recorder(streams) }),
+            Err(error) => {
+                shared.stop.store(true, Ordering::Relaxed);
+                for thread in threads {
+                    let _ = thread.join();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// False once capture has failed and the session should be discarded.
+    pub fn is_alive(&self) -> bool {
+        !self.shared.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn status(&self) -> String {
+        let ring = self.shared.ring.lock().unwrap();
+        format!(
+            "recording {}, buffered {:.0} of {} s, {} MiB",
+            self.streams.video.description,
+            ring.buffered_secs().min(self.window_secs as f64),
+            self.window_secs,
+            ring.bytes() / (1024 * 1024),
+        )
+    }
+
+    /// Writes the current buffer to a new clip on a background thread and
+    /// passes the outcome to `done`.
+    pub fn save(&self, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+        let snapshot = self.shared.ring.lock().unwrap().snapshot();
+        let streams = self.streams.clone();
+        let dir = self.output_dir.clone();
+        std::thread::spawn(move || {
+            let result = std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))
+                .and_then(|()| {
+                    let path = clip_path(&dir);
+                    let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
+                    mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path).map(|()| path)
+                });
+            done(result);
+        });
+    }
+
+    pub fn stop(self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts a capture thread and waits until it reports that it works, or why
+/// it does not.
+fn spawn<T: Send + 'static>(threads: &mut Vec<JoinHandle<()>>, run: impl FnOnce(Sender<Result<T, String>>) + Send + 'static) -> Result<T, String> {
+    let (ready, started) = mpsc::channel();
+    threads.push(std::thread::spawn(move || run(ready)));
+    started.recv().unwrap_or_else(|_| Err("a capture thread crashed".to_string()))
+}
+
+/// `Replay_2026-01-31_18-04-59.mp4` in `dir`, by local time.
+fn clip_path(dir: &Path) -> PathBuf {
+    let mut text = [0u8; 64];
+    // SAFETY: `tm` is filled by `localtime_r` before use, and `strftime`
+    // writes at most `text.len()` bytes.
+    let len = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        libc::strftime(text.as_mut_ptr().cast(), text.len(), c"Replay_%Y-%m-%d_%H-%M-%S".as_ptr(), &tm)
+    };
+    let stem = String::from_utf8_lossy(&text[..len]).into_owned();
+    let mut path = dir.join(format!("{stem}.mp4"));
+    let mut copy = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}_{copy}.mp4"));
+        copy += 1;
+    }
+    path
+}

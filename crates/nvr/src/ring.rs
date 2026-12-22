@@ -1,0 +1,158 @@
+//! The replay buffer: encoded packets of the last N seconds, kept in memory.
+//!
+//! Video can only be cut at a keyframe, so video is stored as groups that each
+//! start with one. The buffer always holds at least the configured window (once
+//! that much has been recorded) and at most one extra group.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// One encoded packet.
+#[derive(Clone, Debug)]
+pub struct Packet {
+    /// Presentation time in microseconds since the recording started.
+    pub time_us: i64,
+    /// Presentation timestamp in the time base of its stream.
+    pub pts: i64,
+    /// Length in the time base of its stream.
+    pub duration: i64,
+    pub key: bool,
+    pub data: Arc<[u8]>,
+}
+
+/// Everything needed to write a clip: video plus one packet list per audio track.
+pub struct Snapshot {
+    pub video: Vec<Packet>,
+    pub audio: Vec<Vec<Packet>>,
+}
+
+pub struct Ring {
+    window_us: i64,
+    groups: VecDeque<Vec<Packet>>,
+    audio: Vec<VecDeque<Packet>>,
+}
+
+impl Ring {
+    pub fn new(window_secs: u32, audio_tracks: usize) -> Self {
+        Self {
+            window_us: window_secs as i64 * 1_000_000,
+            groups: VecDeque::new(),
+            audio: (0..audio_tracks).map(|_| VecDeque::new()).collect(),
+        }
+    }
+
+    pub fn push_video(&mut self, packet: Packet) {
+        let newest = packet.time_us;
+        if packet.key {
+            self.groups.push_back(vec![packet]);
+        } else if let Some(group) = self.groups.back_mut() {
+            group.push(packet);
+        } else {
+            // Nothing can be decoded before the first keyframe.
+            return;
+        }
+        // Drop the oldest group while the rest still covers the whole window.
+        while self.groups.len() >= 2 && newest - self.groups[1][0].time_us >= self.window_us {
+            self.groups.pop_front();
+        }
+        let start = self.groups[0][0].time_us;
+        for track in &mut self.audio {
+            while track.front().is_some_and(|p| p.time_us < start) {
+                track.pop_front();
+            }
+        }
+    }
+
+    pub fn push_audio(&mut self, track: usize, packet: Packet) {
+        // Audio from before the first video frame can never be part of a clip.
+        if self.groups.front().is_some_and(|group| packet.time_us >= group[0].time_us) {
+            self.audio[track].push_back(packet);
+        }
+    }
+
+    /// Copies the buffer. Packet payloads are shared, not duplicated.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            video: self.groups.iter().flatten().cloned().collect(),
+            audio: self.audio.iter().map(|track| track.iter().cloned().collect()).collect(),
+        }
+    }
+
+    /// Seconds of video currently held.
+    pub fn buffered_secs(&self) -> f64 {
+        match (self.groups.front(), self.groups.back().and_then(|g| g.last())) {
+            (Some(first), Some(last)) => (last.time_us - first[0].time_us) as f64 / 1e6,
+            _ => 0.0,
+        }
+    }
+
+    /// Bytes of encoded data currently held.
+    pub fn bytes(&self) -> usize {
+        let video: usize = self.groups.iter().flatten().map(|p| p.data.len()).sum();
+        let audio: usize = self.audio.iter().flatten().map(|p| p.data.len()).sum();
+        video + audio
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(time_us: i64, key: bool) -> Packet {
+        Packet { time_us, pts: time_us, duration: 1, key, data: Arc::from(vec![0u8; 10]) }
+    }
+
+    /// Pushes `secs` seconds of 10 fps video with a keyframe every second.
+    fn fill(ring: &mut Ring, secs: i64) {
+        for frame in 0..secs * 10 {
+            ring.push_video(packet(frame * 100_000, frame % 10 == 0));
+        }
+    }
+
+    #[test]
+    fn starts_at_a_keyframe() {
+        let mut ring = Ring::new(5, 0);
+        ring.push_video(packet(0, false));
+        assert!(ring.snapshot().video.is_empty());
+        ring.push_video(packet(100_000, true));
+        ring.push_video(packet(200_000, false));
+        assert_eq!(ring.snapshot().video.len(), 2);
+    }
+
+    #[test]
+    fn keeps_at_least_the_window_and_at_most_one_extra_group() {
+        let mut ring = Ring::new(5, 0);
+        fill(&mut ring, 60);
+        let video = ring.snapshot().video;
+        assert!(video[0].key);
+        let span = video.last().unwrap().time_us - video[0].time_us;
+        assert!(span >= 5_000_000, "span {span}");
+        assert!(span < 6_000_000, "span {span}");
+    }
+
+    #[test]
+    fn short_recording_is_kept_whole() {
+        let mut ring = Ring::new(300, 0);
+        fill(&mut ring, 3);
+        assert_eq!(ring.snapshot().video.len(), 30);
+    }
+
+    #[test]
+    fn audio_is_trimmed_to_the_video_start() {
+        let mut ring = Ring::new(5, 2);
+        ring.push_audio(0, packet(0, true));
+        assert!(ring.snapshot().audio[0].is_empty(), "audio before any video is dropped");
+        for frame in 0..600 {
+            let time = frame * 100_000;
+            ring.push_video(packet(time, frame % 10 == 0));
+            ring.push_audio(0, packet(time, true));
+            ring.push_audio(1, packet(time + 50_000, true));
+        }
+        let snapshot = ring.snapshot();
+        let start = snapshot.video[0].time_us;
+        for track in &snapshot.audio {
+            assert!(track[0].time_us >= start);
+            assert!(track[0].time_us < start + 200_000);
+        }
+    }
+}

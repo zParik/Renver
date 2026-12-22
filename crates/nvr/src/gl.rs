@@ -1,0 +1,489 @@
+//! Headless OpenGL context on the capture GPU, and the compositor that draws
+//! the KMS planes of one output into a single RGBA texture.
+//!
+//! The texture keeps the top row of the screen in its first memory row, so the
+//! encoder can read it without a flip.
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::ptr;
+
+use nvr_kms_helper::{Plane, PlaneMeta, MODIFIER_INVALID};
+
+type EglDisplay = *mut c_void;
+type EglContext = *mut c_void;
+type EglImage = *mut c_void;
+type EglDevice = *mut c_void;
+
+const EGL_PLATFORM_DEVICE_EXT: u32 = 0x313F;
+const EGL_DRM_DEVICE_FILE_EXT: i32 = 0x3233;
+const EGL_EXTENSIONS: i32 = 0x3055;
+const EGL_OPENGL_API: u32 = 0x30A2;
+const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+const EGL_NONE: isize = 0x3038;
+const EGL_WIDTH: isize = 0x3057;
+const EGL_HEIGHT: isize = 0x3056;
+const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
+const EGL_LINUX_DRM_FOURCC_EXT: isize = 0x3271;
+/// `(fd, offset, pitch, modifier_lo, modifier_hi)` attribute names per plane.
+const EGL_DMA_BUF_PLANE: [[isize; 5]; 4] = [
+    [0x3272, 0x3273, 0x3274, 0x3443, 0x3444],
+    [0x3275, 0x3276, 0x3277, 0x3445, 0x3446],
+    [0x3278, 0x3279, 0x327A, 0x3447, 0x3448],
+    [0x3440, 0x3441, 0x3442, 0x3449, 0x344A],
+];
+
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_RGBA8: i32 = 0x8058;
+const GL_RGBA: u32 = 0x1908;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_LINEAR: i32 = 0x2601;
+const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+const GL_VERTEX_SHADER: u32 = 0x8B31;
+const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+const GL_COMPILE_STATUS: u32 = 0x8B81;
+const GL_LINK_STATUS: u32 = 0x8B82;
+const GL_TRIANGLE_STRIP: u32 = 0x0005;
+const GL_BLEND: u32 = 0x0BE2;
+const GL_ONE: u32 = 1;
+const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_SCISSOR_TEST: u32 = 0x0C11;
+const GL_NO_ERROR: u32 = 0;
+
+unsafe extern "C" {
+    fn eglGetProcAddress(name: *const c_char) -> *const c_void;
+    fn eglInitialize(display: EglDisplay, major: *mut i32, minor: *mut i32) -> u32;
+    fn eglTerminate(display: EglDisplay) -> u32;
+    fn eglBindAPI(api: u32) -> u32;
+    fn eglCreateContext(display: EglDisplay, config: *mut c_void, share: EglContext, attribs: *const i32) -> EglContext;
+    fn eglDestroyContext(display: EglDisplay, context: EglContext) -> u32;
+    fn eglMakeCurrent(display: EglDisplay, draw: *mut c_void, read: *mut c_void, context: EglContext) -> u32;
+    fn eglCreateImage(display: EglDisplay, context: EglContext, target: u32, buffer: *mut c_void, attribs: *const isize) -> EglImage;
+    fn eglDestroyImage(display: EglDisplay, image: EglImage) -> u32;
+    fn eglGetError() -> i32;
+
+    fn glGetError() -> u32;
+    fn glGenTextures(n: i32, textures: *mut u32);
+    fn glDeleteTextures(n: i32, textures: *const u32);
+    fn glBindTexture(target: u32, texture: u32);
+    fn glTexImage2D(target: u32, level: i32, internal: i32, width: i32, height: i32, border: i32, format: u32, kind: u32, pixels: *const c_void);
+    fn glTexParameteri(target: u32, name: u32, value: i32);
+    fn glGenFramebuffers(n: i32, framebuffers: *mut u32);
+    fn glDeleteFramebuffers(n: i32, framebuffers: *const u32);
+    fn glBindFramebuffer(target: u32, framebuffer: u32);
+    fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32);
+    fn glCheckFramebufferStatus(target: u32) -> u32;
+    fn glViewport(x: i32, y: i32, width: i32, height: i32);
+    fn glScissor(x: i32, y: i32, width: i32, height: i32);
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
+    fn glEnable(cap: u32);
+    fn glDisable(cap: u32);
+    fn glBlendFunc(src: u32, dst: u32);
+    fn glFlush();
+    fn glCreateShader(kind: u32) -> u32;
+    fn glShaderSource(shader: u32, count: i32, strings: *const *const c_char, lengths: *const i32);
+    fn glCompileShader(shader: u32);
+    fn glGetShaderiv(shader: u32, name: u32, value: *mut i32);
+    fn glCreateProgram() -> u32;
+    fn glAttachShader(program: u32, shader: u32);
+    fn glLinkProgram(program: u32);
+    fn glGetProgramiv(program: u32, name: u32, value: *mut i32);
+    fn glUseProgram(program: u32);
+    fn glGetUniformLocation(program: u32, name: *const c_char) -> i32;
+    fn glUniform4f(location: i32, a: f32, b: f32, c: f32, d: f32);
+    fn glUniform1f(location: i32, a: f32);
+    fn glGenVertexArrays(n: i32, arrays: *mut u32);
+    fn glBindVertexArray(array: u32);
+    fn glDrawArrays(mode: u32, first: i32, count: i32);
+}
+
+const VERTEX_SHADER: &str = "#version 330 core
+uniform vec4 dst;
+uniform vec4 src;
+out vec2 uv;
+void main() {
+    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    uv = mix(src.xy, src.zw, corner);
+    gl_Position = vec4(mix(dst.xy, dst.zw, corner), 0.0, 1.0);
+}
+";
+
+const FRAGMENT_SHADER: &str = "#version 330 core
+uniform sampler2D tex;
+uniform float opaque;
+in vec2 uv;
+out vec4 color;
+void main() {
+    vec4 texel = texture(tex, uv);
+    color = vec4(texel.rgb, max(texel.a, opaque));
+}
+";
+
+/// Looks up an EGL or GL extension function.
+///
+/// # Safety
+/// `T` must be the `extern "C"` function pointer type of the named function.
+unsafe fn extension<T>(name: &CStr) -> Result<T, String> {
+    // SAFETY: the name is NUL terminated, and the caller vouches for `T`.
+    unsafe {
+        let address = eglGetProcAddress(name.as_ptr());
+        if address.is_null() {
+            return Err(format!("graphics driver lacks {}", name.to_string_lossy()));
+        }
+        Ok(std::mem::transmute_copy(&address))
+    }
+}
+
+/// Compiles one shader. An OpenGL context must be current.
+fn compile(kind: u32, source: &str) -> Result<u32, String> {
+    let text = CString::new(source).unwrap();
+    // SAFETY: `text` is NUL terminated and outlives the calls.
+    unsafe {
+        let shader = glCreateShader(kind);
+        glShaderSource(shader, 1, &text.as_ptr(), ptr::null());
+        glCompileShader(shader);
+        let mut ok = 0;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &mut ok);
+        if ok == 0 {
+            return Err("shader compilation failed".to_string());
+        }
+        Ok(shader)
+    }
+}
+
+/// True when the DRM format carries an alpha channel (`AR24`, `AB30`, `RA24`...).
+fn has_alpha(fourcc: u32) -> bool {
+    let bytes = fourcc.to_le_bytes();
+    bytes[0] == b'A' || bytes[1] == b'A'
+}
+
+/// Frames an unused import is kept for before its buffer is released.
+const IMPORT_KEEP_FRAMES: u64 = 120;
+
+/// The properties of a buffer that decide how it is imported.
+type Layout = (u32, u32, u32, u64, [u32; 4], [u32; 4]);
+
+fn layout(meta: &PlaneMeta) -> Layout {
+    (meta.width, meta.height, meta.fourcc, meta.modifier, meta.pitches, meta.offsets)
+}
+
+/// A screen buffer imported into OpenGL. A compositor cycles through a few
+/// buffers, and importing one costs far more than drawing it, so imports are
+/// kept and reused.
+struct Import {
+    /// Inode of the dma-buf. It identifies the buffer, and the kernel cannot
+    /// give it to another buffer while `_fds` holds this one open.
+    inode: u64,
+    layout: Layout,
+    _fds: Vec<OwnedFd>,
+    image: EglImage,
+    texture: u32,
+    /// Number of the last frame that showed this buffer.
+    last_used: u64,
+}
+
+fn inode(fd: &OwnedFd) -> Result<u64, String> {
+    // SAFETY: `stat` is plain data that `fstat` fills in, and `fd` is open.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstat(fd.as_raw_fd(), &mut stat) != 0 {
+            return Err(format!("cannot identify screen buffer: {}", std::io::Error::last_os_error()));
+        }
+        Ok(stat.st_ino)
+    }
+}
+
+/// Draws the planes of one output into a texture that CUDA can read.
+pub struct Compositor {
+    display: EglDisplay,
+    context: EglContext,
+    image_target: unsafe extern "C" fn(u32, EglImage),
+    texture: u32,
+    framebuffer: u32,
+    dst: i32,
+    src: i32,
+    opaque: i32,
+    width: u32,
+    height: u32,
+    imports: Vec<Import>,
+    frame: u64,
+}
+
+impl Compositor {
+    /// Creates a context on the GPU that owns DRM node `card` and makes it
+    /// current on the calling thread. All later calls must come from that
+    /// thread.
+    pub fn new(card: &str, width: u32, height: u32) -> Result<Self, String> {
+        // SAFETY: every pointer handed to EGL and GL below is valid for the
+        // duration of the call, and the extension function types match the
+        // EGL_EXT_device_base and GL_OES_EGL_image specifications.
+        unsafe {
+            type QueryDevices = unsafe extern "C" fn(i32, *mut EglDevice, *mut i32) -> u32;
+            type QueryDeviceString = unsafe extern "C" fn(EglDevice, i32) -> *const c_char;
+            type GetPlatformDisplay = unsafe extern "C" fn(u32, *mut c_void, *const i32) -> EglDisplay;
+            let query_devices: QueryDevices = extension(c"eglQueryDevicesEXT")?;
+            let query_string: QueryDeviceString = extension(c"eglQueryDeviceStringEXT")?;
+            let get_display: GetPlatformDisplay = extension(c"eglGetPlatformDisplayEXT")?;
+
+            let mut devices = [ptr::null_mut(); 16];
+            let mut count = 0;
+            if query_devices(devices.len() as i32, devices.as_mut_ptr(), &mut count) == 0 {
+                return Err("cannot list EGL devices".to_string());
+            }
+
+            // Several drivers can claim the same DRM node. Take the first one
+            // that can actually bring up a display on it.
+            let mut display = ptr::null_mut();
+            for device in &devices[..count as usize] {
+                let extensions = query_string(*device, EGL_EXTENSIONS);
+                if extensions.is_null() || !CStr::from_ptr(extensions).to_string_lossy().contains("EGL_EXT_device_drm") {
+                    continue;
+                }
+                let node = query_string(*device, EGL_DRM_DEVICE_FILE_EXT);
+                if node.is_null() || CStr::from_ptr(node).to_string_lossy() != card {
+                    continue;
+                }
+                let candidate = get_display(EGL_PLATFORM_DEVICE_EXT, *device, ptr::null());
+                if !candidate.is_null() && eglInitialize(candidate, ptr::null_mut(), ptr::null_mut()) != 0 {
+                    display = candidate;
+                    break;
+                }
+            }
+            if display.is_null() {
+                return Err(format!("no EGL driver can render on {card}"));
+            }
+
+            eglBindAPI(EGL_OPENGL_API);
+            let attribs = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_NONE as i32];
+            let context = eglCreateContext(display, ptr::null_mut(), ptr::null_mut(), attribs.as_ptr());
+            if context.is_null() || eglMakeCurrent(display, ptr::null_mut(), ptr::null_mut(), context) == 0 {
+                let code = eglGetError();
+                eglTerminate(display);
+                return Err(format!("cannot create OpenGL context (EGL error {code:#x})"));
+            }
+
+            let mut compositor = Self {
+                display,
+                context,
+                image_target: extension(c"glEGLImageTargetTexture2DOES")?,
+                texture: 0,
+                framebuffer: 0,
+                dst: 0,
+                src: 0,
+                opaque: 0,
+                width,
+                height,
+                imports: Vec::new(),
+                frame: 0,
+            };
+
+            glGenTextures(1, &mut compositor.texture);
+            glBindTexture(GL_TEXTURE_2D, compositor.texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width as i32, height as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glGenFramebuffers(1, &mut compositor.framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, compositor.framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.texture, 0);
+            if glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
+                return Err("cannot create capture framebuffer".to_string());
+            }
+            glViewport(0, 0, width as i32, height as i32);
+
+            let program = glCreateProgram();
+            glAttachShader(program, compile(GL_VERTEX_SHADER, VERTEX_SHADER)?);
+            glAttachShader(program, compile(GL_FRAGMENT_SHADER, FRAGMENT_SHADER)?);
+            glLinkProgram(program);
+            let mut ok = 0;
+            glGetProgramiv(program, GL_LINK_STATUS, &mut ok);
+            if ok == 0 {
+                return Err("shader link failed".to_string());
+            }
+            glUseProgram(program);
+            compositor.dst = glGetUniformLocation(program, c"dst".as_ptr());
+            compositor.src = glGetUniformLocation(program, c"src".as_ptr());
+            compositor.opaque = glGetUniformLocation(program, c"opaque".as_ptr());
+
+            let mut vertex_array = 0;
+            glGenVertexArrays(1, &mut vertex_array);
+            glBindVertexArray(vertex_array);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            Ok(compositor)
+        }
+    }
+
+    /// OpenGL name of the composited texture.
+    pub fn texture(&self) -> u32 {
+        self.texture
+    }
+
+    /// Returns the texture for the buffer of `plane`, importing the buffer
+    /// when it has not been seen recently.
+    fn import(&mut self, plane: Plane) -> Result<u32, String> {
+        let meta = &plane.meta;
+        let inode = inode(plane.fds.first().ok_or("screen buffer without memory")?)?;
+        let layout = layout(meta);
+        if let Some(import) = self.imports.iter_mut().find(|import| import.inode == inode && import.layout == layout) {
+            import.last_used = self.frame;
+            return Ok(import.texture);
+        }
+
+        let mut attribs: Vec<isize> = vec![EGL_WIDTH, meta.width as isize, EGL_HEIGHT, meta.height as isize, EGL_LINUX_DRM_FOURCC_EXT, meta.fourcc as isize];
+        for (object, fd) in plane.fds.iter().enumerate() {
+            let [fd_name, offset_name, pitch_name, modifier_lo, modifier_hi] = EGL_DMA_BUF_PLANE[object];
+            attribs.extend([fd_name, fd.as_raw_fd() as isize]);
+            attribs.extend([offset_name, meta.offsets[object] as isize]);
+            attribs.extend([pitch_name, meta.pitches[object] as isize]);
+            if meta.modifier != MODIFIER_INVALID {
+                attribs.extend([modifier_lo, (meta.modifier & 0xffff_ffff) as isize]);
+                attribs.extend([modifier_hi, (meta.modifier >> 32) as isize]);
+            }
+        }
+        attribs.push(EGL_NONE);
+
+        // SAFETY: the context made current in `new` is still current on this
+        // thread, and the attribute list is EGL_NONE terminated.
+        unsafe {
+            let image = eglCreateImage(self.display, ptr::null_mut(), EGL_LINUX_DMA_BUF_EXT, ptr::null_mut(), attribs.as_ptr());
+            if image.is_null() {
+                return Err(format!("cannot import screen buffer (EGL error {:#x})", eglGetError()));
+            }
+            let mut texture = 0;
+            glGenTextures(1, &mut texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            (self.image_target)(GL_TEXTURE_2D, image);
+            let error = glGetError();
+            if error != GL_NO_ERROR {
+                glDeleteTextures(1, &texture);
+                eglDestroyImage(self.display, image);
+                return Err(format!("cannot use screen buffer as texture (GL error {error:#x})"));
+            }
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            self.imports.push(Import { inode, layout, _fds: plane.fds, image, texture, last_used: self.frame });
+            Ok(texture)
+        }
+    }
+
+    /// Draws `planes` bottom to top. The first plane is drawn opaque, later
+    /// ones are blended with their (premultiplied) alpha.
+    pub fn draw(&mut self, planes: Vec<Plane>) -> Result<(), String> {
+        self.frame += 1;
+        // SAFETY: the context made current in `new` is still current on this thread.
+        unsafe {
+            glClearColor(0.0, 0.0, 0.0, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        for (index, plane) in planes.into_iter().enumerate() {
+            let meta = plane.meta;
+            let texture = self.import(plane)?;
+            let (width, height) = (self.width as f32, self.height as f32);
+            let (fb_width, fb_height) = (meta.width as f32, meta.height as f32);
+            let blend = index > 0 && has_alpha(meta.fourcc);
+            // SAFETY: as above, and `texture` is a live texture of this context.
+            unsafe {
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glUniform4f(
+                    self.dst,
+                    meta.crtc_x as f32 / width * 2.0 - 1.0,
+                    meta.crtc_y as f32 / height * 2.0 - 1.0,
+                    (meta.crtc_x as f32 + meta.crtc_w as f32) / width * 2.0 - 1.0,
+                    (meta.crtc_y as f32 + meta.crtc_h as f32) / height * 2.0 - 1.0,
+                );
+                glUniform4f(
+                    self.src,
+                    meta.src_x as f32 / fb_width,
+                    meta.src_y as f32 / fb_height,
+                    (meta.src_x + meta.src_w) as f32 / fb_width,
+                    (meta.src_y + meta.src_h) as f32 / fb_height,
+                );
+                glUniform1f(self.opaque, if blend { 0.0 } else { 1.0 });
+                if blend {
+                    glEnable(GL_BLEND);
+                } else {
+                    glDisable(GL_BLEND);
+                }
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+        }
+
+        // Release buffers the compositor has stopped showing.
+        let (frame, display) = (self.frame, self.display);
+        self.imports.retain(|import| {
+            let keep = import.last_used + IMPORT_KEEP_FRAMES > frame;
+            if !keep {
+                // SAFETY: both handles belong to this import and are released once.
+                unsafe {
+                    glDeleteTextures(1, &import.texture);
+                    eglDestroyImage(display, import.image);
+                }
+            }
+            keep
+        });
+        // SAFETY: the context is current.
+        unsafe { glFlush() };
+        Ok(())
+    }
+
+    /// Draws a moving test pattern instead of the screen. Used to check the
+    /// encode path on machines where screen capture is not set up yet.
+    pub fn draw_test_pattern(&mut self, frame: u64) {
+        let bar_width = (self.width / 8).max(1);
+        let x = (frame * 8 % (self.width - bar_width).max(1) as u64) as i32;
+        // SAFETY: the context made current in `new` is still current.
+        unsafe {
+            glClearColor(0.1, 0.2, 0.4, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            // Scissor row 0 is the first memory row, which is the top of the video.
+            glScissor(x, 0, bar_width as i32, (self.height / 4) as i32);
+            glClearColor(1.0, 0.8, 0.0, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+            glFlush();
+        }
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        // SAFETY: the handles were created in `new` and are released once.
+        unsafe {
+            for import in &self.imports {
+                glDeleteTextures(1, &import.texture);
+                eglDestroyImage(self.display, import.image);
+            }
+            glDeleteFramebuffers(1, &self.framebuffer);
+            glDeleteTextures(1, &self.texture);
+            eglMakeCurrent(self.display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            eglDestroyContext(self.display, self.context);
+            eglTerminate(self.display);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_alpha;
+
+    #[test]
+    fn alpha_formats_are_recognised() {
+        assert!(has_alpha(u32::from_le_bytes(*b"AR24")));
+        assert!(has_alpha(u32::from_le_bytes(*b"AB30")));
+        assert!(has_alpha(u32::from_le_bytes(*b"RA24")));
+        assert!(!has_alpha(u32::from_le_bytes(*b"XR24")));
+        assert!(!has_alpha(u32::from_le_bytes(*b"XB30")));
+    }
+}

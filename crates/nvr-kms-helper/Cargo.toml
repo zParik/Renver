@@ -1,0 +1,8 @@
+[package]
+name = "nvr-kms-helper"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+drm = "0.15.0"
+nix = { version = "0.32.0", features = ["socket", "uio"] }

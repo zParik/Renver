@@ -1,0 +1,144 @@
+//! The few CUDA driver calls needed to copy an OpenGL texture into an encoder
+//! frame. The library is loaded at run time so the program still starts on
+//! machines without an NVIDIA driver.
+
+use std::ffi::c_void;
+
+use libloading::Library;
+
+type Handle = *mut c_void;
+
+const REGISTER_READ_ONLY: u32 = 1;
+const MEMORY_TYPE_DEVICE: u32 = 2;
+const MEMORY_TYPE_ARRAY: u32 = 3;
+
+/// Mirrors `CUDA_MEMCPY2D` from `cuda.h`.
+#[repr(C)]
+struct Memcpy2D {
+    src_x_in_bytes: usize,
+    src_y: usize,
+    src_memory_type: u32,
+    src_host: *const c_void,
+    src_device: u64,
+    src_array: Handle,
+    src_pitch: usize,
+    dst_x_in_bytes: usize,
+    dst_y: usize,
+    dst_memory_type: u32,
+    dst_host: *mut c_void,
+    dst_device: u64,
+    dst_array: Handle,
+    dst_pitch: usize,
+    width_in_bytes: usize,
+    height: usize,
+}
+
+pub struct Cuda {
+    _library: Library,
+    push: unsafe extern "C" fn(Handle) -> i32,
+    pop: unsafe extern "C" fn(*mut Handle) -> i32,
+    register_image: unsafe extern "C" fn(*mut Handle, u32, u32, u32) -> i32,
+    unregister: unsafe extern "C" fn(Handle) -> i32,
+    map: unsafe extern "C" fn(u32, *mut Handle, Handle) -> i32,
+    unmap: unsafe extern "C" fn(u32, *mut Handle, Handle) -> i32,
+    mapped_array: unsafe extern "C" fn(*mut Handle, Handle, u32, u32) -> i32,
+    memcpy_2d: unsafe extern "C" fn(*const Memcpy2D) -> i32,
+}
+
+fn check(code: i32, what: &str) -> Result<(), String> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("{what} failed (CUDA error {code})"))
+    }
+}
+
+impl Cuda {
+    pub fn load() -> Result<Self, String> {
+        // SAFETY: libcuda has no load-time side effects, and each symbol is
+        // given the signature documented in `cuda.h` / `cudaGL.h`.
+        unsafe {
+            let library = Library::new("libcuda.so.1").map_err(|e| format!("cannot load the NVIDIA CUDA library: {e}"))?;
+            macro_rules! symbol {
+                ($name:literal) => {
+                    *library.get($name).map_err(|e| format!("CUDA library is missing a function: {e}"))?
+                };
+            }
+            Ok(Self {
+                push: symbol!(b"cuCtxPushCurrent_v2\0"),
+                pop: symbol!(b"cuCtxPopCurrent_v2\0"),
+                register_image: symbol!(b"cuGraphicsGLRegisterImage\0"),
+                unregister: symbol!(b"cuGraphicsUnregisterResource\0"),
+                map: symbol!(b"cuGraphicsMapResources\0"),
+                unmap: symbol!(b"cuGraphicsUnmapResources\0"),
+                mapped_array: symbol!(b"cuGraphicsSubResourceGetMappedArray\0"),
+                memcpy_2d: symbol!(b"cuMemcpy2D_v2\0"),
+                _library: library,
+            })
+        }
+    }
+
+    /// Registers an OpenGL 2D texture for reading. The OpenGL context that owns
+    /// the texture must be current on the calling thread.
+    pub fn register_texture(&self, context: Handle, texture: u32, gl_target: u32) -> Result<Handle, String> {
+        let mut resource = std::ptr::null_mut();
+        // SAFETY: `context` is a live CUDA context and `resource` is a valid out pointer.
+        unsafe {
+            check((self.push)(context), "cuCtxPushCurrent")?;
+            let code = (self.register_image)(&mut resource, texture, gl_target, REGISTER_READ_ONLY);
+            (self.pop)(&mut std::ptr::null_mut());
+            check(code, "cuGraphicsGLRegisterImage")?;
+        }
+        Ok(resource)
+    }
+
+    pub fn unregister_texture(&self, context: Handle, resource: Handle) {
+        // SAFETY: `resource` came from `register_texture` and is released once.
+        unsafe {
+            if (self.push)(context) == 0 {
+                (self.unregister)(resource);
+                (self.pop)(&mut std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// Copies a registered texture into device memory at `dst`.
+    pub fn copy_texture(&self, context: Handle, resource: Handle, dst: u64, dst_pitch: usize, width_in_bytes: usize, height: usize) -> Result<(), String> {
+        let mut resource = resource;
+        // SAFETY: `resource` is registered, and the caller guarantees `dst`
+        // points at `dst_pitch * height` bytes of device memory.
+        unsafe {
+            check((self.push)(context), "cuCtxPushCurrent")?;
+            let result = (|| {
+                check((self.map)(1, &mut resource, std::ptr::null_mut()), "cuGraphicsMapResources")?;
+                let mut array = std::ptr::null_mut();
+                let mut result = check((self.mapped_array)(&mut array, resource, 0, 0), "cuGraphicsSubResourceGetMappedArray");
+                if result.is_ok() {
+                    let copy = Memcpy2D {
+                        src_x_in_bytes: 0,
+                        src_y: 0,
+                        src_memory_type: MEMORY_TYPE_ARRAY,
+                        src_host: std::ptr::null(),
+                        src_device: 0,
+                        src_array: array,
+                        src_pitch: 0,
+                        dst_x_in_bytes: 0,
+                        dst_y: 0,
+                        dst_memory_type: MEMORY_TYPE_DEVICE,
+                        dst_host: std::ptr::null_mut(),
+                        dst_device: dst,
+                        dst_array: std::ptr::null_mut(),
+                        dst_pitch,
+                        width_in_bytes,
+                        height,
+                    };
+                    result = check((self.memcpy_2d)(&copy), "cuMemcpy2D");
+                }
+                (self.unmap)(1, &mut resource, std::ptr::null_mut());
+                result
+            })();
+            (self.pop)(&mut std::ptr::null_mut());
+            result
+        }
+    }
+}

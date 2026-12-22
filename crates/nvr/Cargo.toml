@@ -1,0 +1,16 @@
+[package]
+name = "nvr"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2.192"
+libloading = "0.9.1"
+nvr-kms-helper = { version = "0.1.0", path = "../nvr-kms-helper" }
+pipewire = "0.10.1"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[build-dependencies]
+bindgen = "0.73.2"
+pkg-config = "0.3.34"
