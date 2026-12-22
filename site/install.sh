@@ -18,7 +18,7 @@ set -euo pipefail
 
 REPO="zParik/Renver"
 # The release to install when GitHub's API does not answer.
-FALLBACK_VERSION="0.1.1-alpha"
+FALLBACK_VERSION="0.1.2-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
 STEPS=5
 # The comment the installer writes above its line in a Hyprland config. The
@@ -46,7 +46,7 @@ Options:
                    uses and asks before it writes.
   --no-autostart   Leave the Hyprland config alone.
   --no-start       Do not start the daemon now.
-  --version X      Install release X, for example 0.1.1-alpha.
+  --version X      Install release X, for example 0.1.2-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
