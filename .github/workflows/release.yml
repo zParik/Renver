@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.1.2-alpha builds the programs and publishes them.
+# Pushing a tag such as v0.1.3-alpha builds the programs and publishes them.
 on:
   push:
     tags: ["v*"]
@@ -23,11 +23,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           pacman -S --noconfirm --needed github-cli >/dev/null
-          case "$GITHUB_REF_NAME" in
-            *-*) kind=--prerelease ;;
-            *) kind=--latest ;;
-          esac
-          gh release create "$GITHUB_REF_NAME" dist/* $kind \
+          gh release create "$GITHUB_REF_NAME" dist/* --latest \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Renver ${GITHUB_REF_NAME#v}" \
             --notes-file packaging/release-notes.txt

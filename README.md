@@ -18,7 +18,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.2-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.3-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -35,6 +35,20 @@ Works:
   See [What a clip shows](#what-a-clip-shows).
 - Separate audio tracks for the game, for everything else, and for the
   microphone.
+- A separate audio track for Discord, off by default. It was run with tone
+  players in place of the applications, in a PipeWire server that was
+  started for the test and had no sound card. One player ran from a program
+  file named `Discord`, one carried a game launcher's variable, and one did
+  neither. With `game`, `background` and `discord` on, a clip of about 14
+  seconds had three tracks. Each held the tone of its own player at -27 dB
+  and the other two tones below -128 dB. The numbers were the same when the
+  `Discord` player played through the PulseAudio interface, as the official
+  client does. With `discord` off, the tone of the `Discord` player was in
+  the `background` track at -27 dB. A second `Discord` player that carried a
+  launcher's variable was recorded in the `game` track. A player that
+  reported the program name `vesktop.bin`, and a process id that was not its
+  own, was recorded in the `discord` track. See
+  [The Discord track](#the-discord-track).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
@@ -76,6 +90,17 @@ Not measured or verified yet:
 - The controls of the settings panel inside a game. The panel has been
   opened over one fullscreen game and was drawn on top of it. Its mouse and
   key handling has been run in unit tests and by hand on a Hyprland desktop.
+- The Discord track with a real call. No sound of a real Discord client has
+  been recorded into it. One running client was looked at in the PipeWire
+  graph: the official one, version 1.0.176, as its own updater installs it.
+  Its voice stream reports the program name `Discord`, and the process that
+  the stream names runs a program file named `Discord`. Either of the two
+  puts a stream in the track.
+- The Discord track with Discord Canary, Discord PTB, the Flatpak of the
+  official client, Vesktop, Equibop, Legcord and WebCord. The names of
+  their program files were read from their packages. None of them was run.
+- The Discord chip of the settings panel on a display. It has been run in
+  unit tests and looked at in pictures that those tests paint.
 - Hotkeys with a classic `hyprland.conf`. Registration has been run against
   a Lua config only.
 - Registering the hotkeys again after `hyprctl reload`.
@@ -126,8 +151,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.2-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.2-alpha-x86_64-archlinux
+tar -xzf renver-0.1.3-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.3-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -250,16 +275,16 @@ can only be cut at a keyframe and Renver encodes one every 2 seconds.
 `nvr overlay` shows a panel on top of the game. Running `nvr overlay` again
 closes it, and so does Esc.
 
-| Setting       | What the panel offers                              |
-|---------------|----------------------------------------------------|
-| Record        | During games, or all the time                      |
-| Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds      |
-| Frame rate    | 30, 60, 120, 144 or 240                            |
-| Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5       |
-| Codec         | H.264, HEVC or AV1                                 |
-| Audio tracks  | `game`, `background` and `mic`, each on or off     |
-| Save clip key | Click it, then press the new combination           |
-| Panel key     | Click it, then press the new combination           |
+| Setting       | What the panel offers                                     |
+|---------------|-----------------------------------------------------------|
+| Record        | During games, or all the time                             |
+| Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds             |
+| Frame rate    | 30, 60, 120, 144 or 240                                   |
+| Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5              |
+| Codec         | H.264, HEVC or AV1                                        |
+| Audio tracks  | `game`, `background`, `mic` and `discord`, each on or off |
+| Save clip key | Click it, then press the new combination                  |
+| Panel key     | Click it, then press the new combination                  |
 
 The panel also shows whether the daemon is recording and for which game, and
 has a "Save clip" button that does what `nvr save` does.
@@ -322,6 +347,14 @@ A daemon started with `--always` records all the time whatever `record`
 says. The row then shows "All the time" next to "Set by --always" and
 cannot be changed. A daemon from a version without this setting does not
 report its mode, and the row then reads "Restart the daemon to change this".
+
+The Discord chip is there when the running daemon lists `discord` among the
+tracks it knows. A daemon from a version without the track does not list
+it, and rejects a config file that names it. This is the case after an
+update until the daemon is started again. The row then shows the other three
+chips with the line "Restart the daemon to record Discord on its own track"
+under them, and the panel writes no `discord` to `config.toml`. While no
+daemon runs, the chip is there.
 
 Comments in `config.toml`, and the keys the panel does not edit
 (`output_dir` and `monitor`), stay as they are.
@@ -401,7 +434,7 @@ The panel shows the same lines under the two hotkeys.
 
 ## Audio tracks
 
-A clip carries up to three audio tracks, so a video editor can mute or mix
+A clip carries up to four audio tracks, so a video editor can mute or mix
 them one by one.
 
 | Track        | Contents                                            |
@@ -409,9 +442,43 @@ them one by one.
 | `game`       | Sound of the running game only                      |
 | `background` | Every other application: voice chat, music, browser |
 | `mic`        | The default microphone                              |
+| `discord`    | Sound that a Discord client plays                   |
 
-The microphone is off unless you add it. Most video players play only the
-first track, so list the one you want to hear first.
+The microphone and the Discord track are off unless you add them. Most video
+players play only the first track, so list the one you want to hear first.
+
+### The Discord track
+
+`discord` holds what a Discord client plays: the voices of the other people
+in a call, and Discord's own sounds. Your own voice is not in it. The `mic`
+track records that. In the clip the track is named `Discord`.
+
+While `discord` is on, the sound of a Discord client is in that track and
+not in `background`, so no sound is in two tracks. While it is off, Discord
+is part of `background`.
+
+A stream is Discord's when the process that plays it runs a program file
+with one of these names. Upper and lower case do not matter.
+
+| Client                      | Program file              |
+|-----------------------------|---------------------------|
+| Discord, also as a Flatpak  | `Discord`                 |
+| Discord Canary              | `DiscordCanary`           |
+| Discord PTB                 | `DiscordPTB`              |
+| Discord development build   | `DiscordDevelopment`      |
+| Vesktop, also as a Flatpak  | `vesktop`, `vesktop.bin`  |
+| Equibop                     | `equibop`                 |
+| Legcord                     | `legcord`                 |
+| WebCord                     | `webcord`                 |
+
+What the track does not hold:
+
+- Discord in a browser tab. The browser plays it, and nothing tells it
+  apart from the browser's other sound, so it stays in `background`.
+- A client that a package starts with the system's Electron. Its program
+  file is named `electron`, and its sound stays in `background`.
+- A Discord client that a game launcher started. The game rule comes first,
+  and that sound is in the `game` track.
 
 ## Configuration
 
@@ -425,7 +492,7 @@ fps = 60                  # capped at the monitor's refresh rate
 bitrate_mbps = 20
 codec = "h264"            # h264, hevc or av1
 output_dir = "~/Videos/clips"   # each game gets a subfolder here
-audio_tracks = ["game", "background"]   # add "mic" to record the microphone
+audio_tracks = ["game", "background"]   # "mic" and "discord" can be added
 save_key = "ALT+F10"      # hotkey for nvr save, "" for none
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 # monitor = "HDMI-A-1"    # default: the largest active monitor

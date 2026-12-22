@@ -81,7 +81,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 14] = [
+const STOPS: [Stop; 15] = [
     Stop::Record,
     Stop::Length,
     Stop::Fps,
@@ -90,6 +90,7 @@ const STOPS: [Stop; 14] = [
     Stop::Track(Track::Game),
     Stop::Track(Track::Background),
     Stop::Track(Track::Mic),
+    Stop::Track(Track::Discord),
     Stop::Key(Action::Save),
     Stop::Key(Action::Overlay),
     Stop::Apply,
@@ -97,6 +98,11 @@ const STOPS: [Stop; 14] = [
     Stop::Save,
     Stop::Close,
 ];
+
+/// The tracks of a daemon that does not list the ones it knows.
+const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
+/// Shown in place of the Discord chip while the daemon does not know the track.
+const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
 
 /// What the panel asks of its owner after input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +133,9 @@ pub struct Info {
     pub bitrate_mbps: Option<u32>,
     pub codec: Option<String>,
     pub audio_tracks: Option<Vec<Track>>,
+    /// The tracks the daemon can record. A daemon from before the Discord
+    /// track does not say.
+    pub known_tracks: Option<Vec<Track>>,
     /// When the daemon records, by its config: one of `RECORD_MODES`.
     pub record: Option<String>,
     /// The daemon was started with `--always`, which overrides `record`.
@@ -151,6 +160,8 @@ impl Info {
                 Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
                 Some(("codec", value)) => info.codec = CODECS.contains(&value).then(|| value.to_string()),
                 Some(("audio_tracks", value)) => info.audio_tracks = value.split(',').filter(|name| !name.is_empty()).map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect(),
+                // A newer daemon may list tracks that this panel does not know.
+                Some(("known_tracks", value)) => info.known_tracks = Some(value.split(',').filter_map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect()),
                 Some(("record", value)) => info.record = RECORD_MODES.contains(&value).then(|| value.to_string()),
                 Some(("always", value)) => info.always = value == "true",
                 Some(("buffered", value)) => info.buffered = value.parse().ok(),
@@ -224,6 +235,7 @@ fn track_label(track: Track) -> &'static str {
         Track::Game => "Game",
         Track::Background => "Background",
         Track::Mic => "Mic",
+        Track::Discord => "Discord",
     }
 }
 
@@ -468,6 +480,14 @@ impl Panel {
         if self.lock().is_some() && self.focus == Some(Stop::Record) {
             self.focus = Some(Stop::Length);
         }
+        // A track that the daemon does not know leaves the panel's settings,
+        // so that no write names it.
+        if self.lacks_discord() {
+            self.config.audio_tracks.retain(|track| *track != Track::Discord);
+            if self.focus == Some(Stop::Track(Track::Discord)) {
+                self.focus = Some(Stop::Key(Action::Save));
+            }
+        }
         self.settle();
         self.rebuild();
     }
@@ -497,6 +517,25 @@ impl Panel {
             Daemon::Running(info) if info.record.is_none() => Some((false, "Restart the daemon to change this")),
             _ => None,
         }
+    }
+
+    /// True when the panel may turn `track` on. A daemon that does not know
+    /// a track does not read a config file that names it, on any later
+    /// reload, so the panel offers what the running daemon lists. A daemon
+    /// from before the list knows `OLD_TRACKS`, and so does one that has not
+    /// answered yet. While no daemon runs, the next one to read the file is
+    /// the program this panel is part of.
+    fn offers(&self, track: Track) -> bool {
+        match &self.daemon {
+            Daemon::Running(info) => info.known_tracks.as_deref().unwrap_or(&OLD_TRACKS).contains(&track),
+            Daemon::Unknown => OLD_TRACKS.contains(&track),
+            Daemon::NotRunning => true,
+        }
+    }
+
+    /// The running daemon is from before the Discord track.
+    fn lacks_discord(&self) -> bool {
+        matches!(self.daemon, Daemon::Running(_)) && !self.offers(Track::Discord)
     }
 
     /// True when taking the panel's mode would stop a recording: it is
@@ -798,13 +837,14 @@ impl Panel {
         sketch.choices(y, Stop::Codec, codecs.collect());
         y += ROW;
 
-        // Each track is on or off by itself, so each keeps its outline.
+        // Each track is on or off by itself, so each keeps its outline. The
+        // four of them end at the right margin.
         sketch.label(y, "Audio tracks");
         let mut x = COLUMN;
-        for track in Track::ALL {
+        for track in Track::ALL.into_iter().filter(|track| self.offers(*track)) {
             let (control, text) = (Control::Track(track), track_label(track));
             let mark = Mark::of(self.config.audio_tracks.contains(&track), running.audio_tracks.contains(&track));
-            let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, text) + 30.0, CONTROL);
+            let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, text) + 26.0, CONTROL);
             match (mark, sketch.hovers(control)) {
                 (Mark::On, hovered) => sketch.pill(rect, if hovered { PALE_PINK } else { PINK }),
                 (Mark::Staged, _) => sketch.ring(rect, 2.0, PINK),
@@ -816,7 +856,12 @@ impl Panel {
             sketch.scene.stops.push((Stop::Track(track), rect));
             x = rect.right() + 8.0;
         }
-        y += ROW;
+        y += CONTROL + 6.0;
+        if self.lacks_discord() {
+            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, GREY, DISCORD_HINT);
+            y += 18.0;
+        }
+        y += ROW - CONTROL - 6.0;
 
         for action in Action::ALL {
             let control = Control::Key(action);
@@ -1069,7 +1114,8 @@ impl Panel {
                 None => false,
             },
             Some(Stop::Track(track)) => {
-                if let Some(next) = Self::step_choice(&Track::ALL, &track, by) {
+                let offered: Vec<Track> = Track::ALL.into_iter().filter(|track| self.offers(*track)).collect();
+                if let Some(next) = Self::step_choice(&offered, &track, by) {
                     self.focus = Some(Stop::Track(next));
                 }
                 false
@@ -1085,6 +1131,7 @@ impl Panel {
         let shown = |stop: &Stop| match stop {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Record => self.lock().is_none(),
+            Stop::Track(track) => self.offers(*track),
             _ => true,
         };
         let stops: Vec<Stop> = STOPS.into_iter().filter(shown).collect();
@@ -1203,7 +1250,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1265,7 +1312,7 @@ mod tests {
         let panel = panel();
         let hits = &panel.scene.hits;
         for (index, (control, rect)) in hits.iter().enumerate() {
-            assert!(rect.x >= 0.0 && rect.right() <= WIDTH && rect.y >= 0.0 && rect.bottom() <= panel.scene.height, "{control:?} leaves the panel");
+            assert!(rect.x >= PAD && rect.right() <= WIDTH - PAD && rect.y >= 0.0 && rect.bottom() <= panel.scene.height, "{control:?} leaves the panel");
             for (other, there) in &hits[index + 1..] {
                 let apart = rect.right() <= there.x || there.right() <= rect.x || rect.bottom() <= there.y || there.bottom() <= rect.y;
                 assert!(apart, "{control:?} overlaps {other:?}");
@@ -1422,7 +1469,7 @@ mod tests {
         assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
         // A recording runs, so all of that is staged, and the two buttons
         // for staged settings sit between the hotkeys and "Save clip".
-        for _ in 0..5 {
+        for _ in 0..6 {
             panel.input(key(Key::Tab));
         }
         assert_eq!(panel.focus, Some(Stop::Apply));
@@ -1628,6 +1675,10 @@ mod tests {
         assert_eq!((info.fps, info.bitrate_mbps, info.codec.as_deref(), info.buffered), (Some(120), Some(35), Some("hevc"), Some(42)));
         assert_eq!(info.audio_tracks, Some(vec![Track::Mic, Track::Game]));
         assert_eq!(Info::parse("audio_tracks=").audio_tracks, Some(Vec::new()));
+        // The tracks the daemon knows. A name from a newer daemon is passed by.
+        assert_eq!(Info::parse("known_tracks=game,background,mic,discord").known_tracks, Some(Track::ALL.to_vec()));
+        assert_eq!(Info::parse("known_tracks=game,surround,mic").known_tracks, Some(vec![Track::Game, Track::Mic]));
+        assert_eq!(info.known_tracks, None);
         // An answer without them, or with ones that make no sense, says nothing.
         let old = Info::parse("state=idle\ncodec=vp9\naudio_tracks=desktop\nfps=fast");
         assert_eq!((old.fps, old.codec, old.audio_tracks, old.buffered), (None, None, None, None));
@@ -1833,6 +1884,112 @@ mod tests {
         assert!(!shown.iter().any(|text| text == "During games" || text == "All the time"), "{shown:?}");
         assert!(panel.scene.stop(Stop::Record).is_none() && panel.scene.hit_of(Control::Record(1)).is_none());
         assert_eq!((panel.staged, panel.to_write(Scope::All).merged_into("", Scope::All).unwrap().as_str()), (false, ""));
+    }
+
+    /// A recording daemon from before the Discord track: it lists no tracks.
+    fn recording_without_the_discord_track() -> Daemon {
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.known_tracks = None;
+        Daemon::Running(info)
+    }
+
+    #[test]
+    fn the_discord_chip_is_staged_like_the_other_tracks() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        assert_eq!(fills(&panel, Control::Track(Track::Discord)), [("ring", LINE)], "off until the user turns it on");
+        shot("discord-off", &mut panel, 1.0);
+        assert_eq!(click(&mut panel, Control::Track(Track::Discord)), [], "nothing is written while a buffer is at stake");
+        assert!(panel.staged);
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Background, Track::Discord]);
+        assert_eq!(fills(&panel, Control::Track(Track::Discord)), [("ring", PINK)]);
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("Applying restarts recording and clears the 42 s in the") && shown.contains("Apply and clear buffer") && shown.contains("Discard changes"), "{shown}");
+        // A write of another setting meanwhile leaves the track out.
+        assert_eq!(panel.to_write(Scope::InPlace).audio_tracks, [Track::Game, Track::Background]);
+        panel.input(Input::PointerLeave);
+        shot("discord-staged", &mut panel, 1.0);
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        assert_eq!(panel.to_write(Scope::All).merged_into("", Scope::All).unwrap(), "audio_tracks = [\"game\", \"background\", \"discord\"]\n");
+        // The microphone goes in front of it, as in `Track::ALL`.
+        click(&mut panel, Control::Track(Track::Mic));
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Background, Track::Mic, Track::Discord]);
+        click(&mut panel, Control::Discard);
+        assert_eq!((panel.staged, panel.config.audio_tracks.as_slice()), (false, [Track::Game, Track::Background].as_slice()));
+    }
+
+    #[test]
+    fn four_tracks_fit_in_one_row_at_every_size() {
+        let mut panel = panel();
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.audio_tracks = Some(Track::ALL.to_vec());
+        panel.config.audio_tracks = Track::ALL.to_vec();
+        panel.set_daemon(Daemon::Running(info));
+        let chips = Track::ALL.map(|track| panel.scene.hit_of(Control::Track(track)).unwrap());
+        assert!(chips[0].x == COLUMN && chips[3].right() <= WIDTH - PAD, "{chips:?}");
+        for pair in chips.windows(2) {
+            assert!(pair[0].y == pair[1].y && pair[0].right() + 8.0 <= pair[1].x + 0.01, "{pair:?}");
+        }
+        for (name, width, height) in [("discord-on", 1920.0, 1080.0), ("discord-on-small-screen", 800.0, 480.0)] {
+            panel.resize(width, height);
+            shot(name, &mut panel, 1.0);
+            let (fit, origin) = panel.placement();
+            assert!(origin.0 >= MARGIN && origin.1 + panel.scene.height * fit <= height - MARGIN + 1.0);
+        }
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_discord_track_gets_no_config_that_names_it() {
+        // The track is in the config file, and the daemon has not answered:
+        // the chip waits for a daemon that says it knows the track.
+        let mut panel = Panel::new(Config { audio_tracks: vec![Track::Game, Track::Discord], ..Config::default() });
+        panel.resize(1920.0, 1080.0);
+        let shown = texts(&panel);
+        assert!(panel.scene.hit_of(Control::Track(Track::Discord)).is_none() && !shown.iter().any(|text| text == DISCORD_HINT), "{shown:?}");
+        click(&mut panel, Control::Track(Track::Mic));
+        let height = panel.scene.height;
+        panel.set_daemon(recording_without_the_discord_track());
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Mic]);
+        let shown = texts(&panel);
+        assert!(shown.iter().any(|text| text == DISCORD_HINT) && !shown.iter().any(|text| text == "Discord"), "{shown:?}");
+        assert!(panel.scene.stop(Stop::Track(Track::Discord)).is_none() && panel.scene.hit_of(Control::Track(Track::Discord)).is_none());
+        assert!(COLUMN + panel.fonts.width(Face::Regular, 13.0, DISCORD_HINT) <= WIDTH - PAD);
+        // The other tracks are still the panel's to change, and applying
+        // them takes the track out of the file.
+        assert!(panel.staged && panel.scene.height > height);
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        assert_eq!(panel.to_write(Scope::All).merged_into("audio_tracks = [\"game\", \"discord\"]\n", Scope::All).unwrap(), "audio_tracks = [\"game\", \"mic\"]\n");
+        // The keyboard passes the missing chip by, in both directions.
+        panel.focus = Some(Stop::Track(Track::Mic));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Key(Action::Save)));
+        panel.input(key(Key::BackTab));
+        assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
+        // A daemon that lists its tracks without this one gets the same.
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.known_tracks = Some(OLD_TRACKS.to_vec());
+        panel.set_daemon(Daemon::Running(info));
+        assert!(panel.scene.hit_of(Control::Track(Track::Discord)).is_none() && texts(&panel).iter().any(|text| text == DISCORD_HINT));
+        // After its restart the daemon knows the track, and the chip is there.
+        panel.set_daemon(recording_with_defaults());
+        assert!(panel.scene.hit_of(Control::Track(Track::Discord)).is_some() && !texts(&panel).iter().any(|text| text == DISCORD_HINT));
+        // The daemon goes back to an old one while the chip has the focus.
+        panel.focus = Some(Stop::Track(Track::Discord));
+        panel.set_daemon(recording_without_the_discord_track());
+        assert_eq!(panel.focus, Some(Stop::Key(Action::Save)));
+        // While no daemon runs, the next one to start is this program.
+        panel.set_daemon(Daemon::NotRunning);
+        panel.discard();
+        assert_eq!(click(&mut panel, Control::Track(Track::Discord)), [Effect::Apply(Scope::All)]);
+        assert_eq!(panel.to_write(Scope::All).audio_tracks, [Track::Game, Track::Background, Track::Discord]);
+        let mut panel = self::panel();
+        panel.set_daemon(recording_without_the_discord_track());
+        for (name, width, height) in [("discord-old-daemon", 1920.0, 1080.0), ("discord-old-daemon-small-screen", 800.0, 480.0)] {
+            panel.resize(width, height);
+            shot(name, &mut panel, 1.0);
+        }
     }
 
     #[test]
@@ -2042,7 +2199,7 @@ mod tests {
         panel.set_daemon(Daemon::NotRunning);
         shot("daemon-not-running", &mut panel, 1.0);
 
-        let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running\nrecord=games");
+        let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running\nrecord=games\nknown_tracks=game,background,mic,discord");
         info.keys = [
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay".to_string(),

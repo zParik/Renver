@@ -17,10 +17,14 @@ pub enum Track {
     Background,
     /// The default microphone.
     Mic,
+    /// Sound that a Discord client plays: the other people in a call and
+    /// Discord's own sounds. While this track is off, that sound is part of
+    /// `Background`.
+    Discord,
 }
 
 impl Track {
-    pub const ALL: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
+    pub const ALL: [Track; 4] = [Track::Game, Track::Background, Track::Mic, Track::Discord];
 
     /// Name of the track in the config file.
     pub fn key(self) -> &'static str {
@@ -28,6 +32,7 @@ impl Track {
             Track::Game => "game",
             Track::Background => "background",
             Track::Mic => "mic",
+            Track::Discord => "discord",
         }
     }
 
@@ -37,6 +42,7 @@ impl Track {
             Track::Game => "Game",
             Track::Background => "Background",
             Track::Mic => "Microphone",
+            Track::Discord => "Discord",
         }
     }
 }
@@ -60,8 +66,8 @@ pub struct Config {
     pub output_dir: String,
     /// Monitor to record, for example `HDMI-A-1`. Largest active one when unset.
     pub monitor: Option<String>,
-    /// Audio tracks of a clip, in this order. Any of `game`, `background`
-    /// and `mic`. Empty for clips without sound.
+    /// Audio tracks of a clip, in this order. Any of `game`, `background`,
+    /// `mic` and `discord`. Empty for clips without sound.
     pub audio_tracks: Vec<Track>,
     /// Key combination that saves a clip, for example `ALT+F10`. Empty for none.
     pub save_key: String,
@@ -298,9 +304,23 @@ mod tests {
     }
 
     #[test]
+    fn the_discord_track_is_off_unless_the_file_names_it() {
+        assert!(!Config::default().audio_tracks.contains(&Track::Discord));
+        let config = Config::parse(r#"audio_tracks = ["discord", "game", "background"]"#).unwrap();
+        assert_eq!(config.audio_tracks, [Track::Discord, Track::Game, Track::Background]);
+        assert_eq!((Track::Discord.key(), Track::Discord.title()), ("discord", "Discord"));
+        let written = config.merged_into("", Scope::All).unwrap();
+        assert_eq!(written, "audio_tracks = [\"discord\", \"game\", \"background\"]\n");
+        assert_eq!(Config::parse(&written).unwrap(), config);
+    }
+
+    #[test]
     fn unknown_and_repeated_audio_tracks_are_rejected() {
         assert!(Config::parse(r#"audio_tracks = ["desktop"]"#).is_err());
         assert!(Config::parse(r#"audio_tracks = ["game", "mic", "game"]"#).is_err());
+        assert!(Config::parse(r#"audio_tracks = ["Discord"]"#).is_err());
+        assert!(Config::parse(r#"audio_tracks = ["discord-canary"]"#).is_err());
+        assert_eq!(Config::parse(r#"audio_tracks = ["discord", "mic", "discord"]"#).unwrap_err(), "audio_tracks lists discord twice");
     }
 
     #[test]

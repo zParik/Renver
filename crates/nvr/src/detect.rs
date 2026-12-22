@@ -1,6 +1,8 @@
 //! Game detection: a game counts as running when any of the user's processes
 //! was started by a game launcher. Launchers mark the games they start with
 //! environment variables.
+//!
+//! A Discord client is known by the name of its program file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,6 +59,27 @@ pub fn is_game_environment(environ: &[u8]) -> bool {
 /// True when process `pid` was started by a game launcher.
 pub fn is_game_process(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| is_game_environment(&environ))
+}
+
+/// Program files of Discord clients, in lower case: the official client as
+/// stable, Canary, PTB and development build, Vesktop under the two names
+/// its packages give it, then Equibop, Legcord and WebCord.
+const DISCORD_PROGRAMS: [&str; 9] = ["discord", "discordcanary", "discordptb", "discorddevelopment", "vesktop", "vesktop.bin", "equibop", "legcord", "webcord"];
+
+/// True when `program` is a Discord client. `program` is the path or the
+/// bare name of a program file, as `/proc/<pid>/exe` and the
+/// `application.process.binary` property of a PipeWire stream give it. The
+/// kernel adds " (deleted)" once an update has replaced the file of a
+/// running program.
+pub fn is_discord_program(program: &str) -> bool {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    DISCORD_PROGRAMS.iter().any(|client| name.eq_ignore_ascii_case(client))
+}
+
+/// True when process `pid` runs a Discord client.
+pub fn is_discord_process(pid: u32) -> bool {
+    fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|program| program.to_str().is_some_and(is_discord_program))
 }
 
 /// The two strings of a `"key"  "value"` line of a Valve data file.
@@ -227,6 +250,45 @@ mod tests {
         child.wait().unwrap();
         assert!(found);
         assert!(running.is_some());
+    }
+
+    #[test]
+    fn discord_clients_are_known_by_their_program_file() {
+        // The official client: from a package, from its own updater, as
+        // Canary and PTB, and inside its Flatpak.
+        assert!(is_discord_program("/opt/discord/Discord"));
+        assert!(is_discord_program("/usr/share/discord/Discord"));
+        assert!(is_discord_program("/home/someone/.config/discord/app-1.0.176/Discord"));
+        assert!(is_discord_program("/opt/discord-canary/DiscordCanary"));
+        assert!(is_discord_program("/home/someone/.config/discordcanary/app-0.0.812/DiscordCanary"));
+        assert!(is_discord_program("/opt/discord-ptb/DiscordPTB"));
+        assert!(is_discord_program("/app/discord/Discord"));
+        // Vesktop: from a package and inside its Flatpak.
+        assert!(is_discord_program("/opt/Vesktop/vesktop"));
+        assert!(is_discord_program("/usr/lib/vesktop/vesktop"));
+        assert!(is_discord_program("/app/bin/vesktop/vesktop.bin"));
+        // The bare name that a stream reports, and a file that an update
+        // replaced while the client ran.
+        assert!(is_discord_program("Discord"));
+        assert!(is_discord_program("vesktop.bin"));
+        assert!(is_discord_program("/home/someone/.config/discord/app-1.0.176/Discord (deleted)"));
+    }
+
+    #[test]
+    fn other_programs_are_not_discord_clients() {
+        // A browser with Discord in a tab, and a client that runs under a
+        // shared Electron.
+        assert!(!is_discord_program("/usr/bin/vivaldi-bin"));
+        assert!(!is_discord_program("/usr/lib/electron37/electron"));
+        // The folder does not count, only the file.
+        assert!(!is_discord_program("/opt/discord/chrome_crashpad_handler"));
+        assert!(!is_discord_program("/home/someone/discord/bot"));
+        assert!(!is_discord_program("/usr/bin/python3"));
+        for near in ["discord-bot", "Discordian", "notdiscord", "Discord.exe", "vesktop.sh", "Discord (copy)", "Discord/", ""] {
+            assert!(!is_discord_program(near), "{near}");
+        }
+        assert!(!is_discord_process(std::process::id()));
+        assert!(!is_discord_process(0));
     }
 
     /// A Steam folder with one library that holds one installed game.

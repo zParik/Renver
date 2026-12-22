@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-use config::Config;
+use config::{Config, Track};
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
 use window::Source;
@@ -328,6 +328,11 @@ impl Daemon {
                 let mut info = format!("state={state}\ngame={game}\nstatus={}\nsave={}\noverlay={}", self.status(), self.hotkeys.line(Action::Save), self.hotkeys.line(Action::Overlay));
                 let tracks: Vec<&str> = self.config.audio_tracks.iter().map(|track| track.key()).collect();
                 info += &format!("\nfps={}\nbitrate_mbps={}\ncodec={}\naudio_tracks={}", self.config.fps, self.config.bitrate_mbps, self.config.codec, tracks.join(","));
+                // `known_tracks` lists every track this daemon can record.
+                // The panel offers no track that is missing here, because
+                // this daemon would reject a config that names it.
+                let known: Vec<&str> = Track::ALL.iter().map(|track| track.key()).collect();
+                info += &format!("\nknown_tracks={}", known.join(","));
                 // `record` is the mode from the config; `always` says that
                 // `--always` overrides it for this run.
                 info += &format!("\nrecord={}\nalways={}", self.config.record, self.always);

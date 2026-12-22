@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "nvr"
-version = "0.1.2-alpha"
+version = "0.1.3-alpha"
 dependencies = [
  "bindgen 0.73.2",
  "fontdue",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "nvr-kms-helper"
-version = "0.1.2-alpha"
+version = "0.1.3-alpha"
 dependencies = [
  "drm",
  "nix",
