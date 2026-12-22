@@ -1,7 +1,10 @@
 [package]
 name = "nvr-kms-helper"
-version = "0.1.0"
+version = "0.1.0-alpha"
 edition = "2024"
+description = "Renver: the helper that reads screen buffers from KMS"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/zParik/Renver"
 
 [dependencies]
 drm = "0.15.0"

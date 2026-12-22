@@ -3,18 +3,40 @@
 //! environment variables.
 
 use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy)]
+enum Launcher {
+    Steam,
+    Heroic,
+    Lutris,
+}
 
 /// Environment variables that game launchers set for the games they start.
-const MARKERS: [&[u8]; 3] = [
-    b"SteamGameId=",     // Steam, including Proton
-    b"HEROIC_APP_NAME=", // Heroic (Epic, GOG, Amazon)
-    b"LUTRIS_GAME_UUID=", // Lutris
+const MARKERS: [(&[u8], Launcher); 3] = [
+    (b"SteamGameId=", Launcher::Steam),      // also set for Proton games
+    (b"HEROIC_APP_NAME=", Launcher::Heroic), // Epic, GOG and Amazon games
+    (b"LUTRIS_GAME_UUID=", Launcher::Lutris),
 ];
 
-/// True when a process environment block (`NAME=value` entries separated by
-/// NUL) carries a launcher marker with a non-empty value.
+fn entries(environ: &[u8]) -> impl Iterator<Item = &[u8]> {
+    environ.split(|byte| *byte == 0)
+}
+
+/// The launcher marker in a process environment block (`NAME=value` entries
+/// separated by NUL), with its value. A marker with an empty value is ignored.
+fn marker(environ: &[u8]) -> Option<(Launcher, &[u8])> {
+    entries(environ).find_map(|entry| {
+        MARKERS.iter().find_map(|(name, launcher)| match entry.strip_prefix(*name) {
+            Some(value) if !value.is_empty() => Some((*launcher, value)),
+            _ => None,
+        })
+    })
+}
+
+/// True when a process environment block carries a launcher marker.
 pub fn is_game_environment(environ: &[u8]) -> bool {
-    environ.split(|byte| *byte == 0).any(|entry| MARKERS.iter().any(|marker| entry.len() > marker.len() && entry.starts_with(marker)))
+    marker(environ).is_some()
 }
 
 /// True when process `pid` was started by a game launcher.
@@ -22,17 +44,86 @@ pub fn is_game_process(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| is_game_environment(&environ))
 }
 
-/// Process IDs of every running game process. Other users' processes are
-/// unreadable and therefore never match.
-pub fn game_processes() -> Vec<u32> {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return Vec::new();
+/// The two strings of a `"key"  "value"` line of a Valve data file.
+fn vdf_pair(line: &str) -> Option<(String, String)> {
+    let mut strings = Vec::new();
+    let mut chars = line.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut text = String::new();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        // A backslash keeps the next character as it is.
+                        '\\' => text.push(chars.next()?),
+                        other => text.push(other),
+                    }
+                }
+                strings.push(text);
+            }
+            c if c.is_whitespace() => {}
+            _ => return None,
+        }
+    }
+    let [key, value] = <[String; 2]>::try_from(strings).ok()?;
+    Some((key, value))
+}
+
+/// Every value stored under `key` in a Valve data file.
+fn vdf_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a {
+    text.lines().filter_map(vdf_pair).filter(move |(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, value)| value)
+}
+
+/// Folders where a Steam client keeps its data: the native one, then Flatpak.
+fn steam_roots() -> Vec<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    vec![home.join(".steam/steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")]
+}
+
+/// Title of the Steam app `app_id`, read from the manifest that Steam writes
+/// when it installs the app. Shortcuts to non-Steam games have no manifest.
+fn steam_title(app_id: &str, roots: &[PathBuf]) -> Option<String> {
+    // The id comes from another process and becomes part of a file name.
+    if app_id.is_empty() || !app_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    roots.iter().find_map(|root| {
+        let libraries = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).ok()?;
+        vdf_values(&libraries, "path").find_map(|library| {
+            let manifest = Path::new(&library).join(format!("steamapps/appmanifest_{app_id}.acf"));
+            vdf_values(&fs::read_to_string(manifest).ok()?, "name").next()
+        })
+    })
+}
+
+/// Name of the game that owns a process environment block, when it has one.
+/// Falls back to the launcher's own identifier when the title is unknown:
+/// Heroic gives only its app name, and Steam shortcuts have no manifest.
+fn game_name(environ: &[u8], steam_roots: &[PathBuf]) -> Option<String> {
+    let (launcher, value) = marker(environ)?;
+    let id = String::from_utf8_lossy(value).into_owned();
+    let title = match launcher {
+        Launcher::Steam => steam_title(&id, steam_roots),
+        // Lutris exports the title next to its marker.
+        Launcher::Lutris => entries(environ)
+            .find_map(|entry| entry.strip_prefix(b"GAME_NAME="))
+            .filter(|title| !title.is_empty())
+            .map(|title| String::from_utf8_lossy(title).into_owned()),
+        Launcher::Heroic => None,
     };
-    entries
+    Some(title.unwrap_or(id))
+}
+
+/// Name of a game that is running now. Other users' processes are unreadable
+/// and therefore never match.
+pub fn running_game() -> Option<String> {
+    let roots = steam_roots();
+    fs::read_dir("/proc")
+        .ok()?
         .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|pid| is_game_process(*pid))
-        .collect()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit())))
+        .find_map(|entry| game_name(&fs::read(entry.path().join("environ")).ok()?, &roots))
 }
 
 #[cfg(test)]
@@ -56,10 +147,70 @@ mod tests {
 
     #[test]
     fn finds_a_marked_child_process() {
-        let mut child = std::process::Command::new("sleep").arg("30").env("SteamGameId", "42").spawn().unwrap();
-        let found = game_processes().contains(&child.id());
+        let mut child = std::process::Command::new("sleep").arg("30").env("LUTRIS_GAME_UUID", "42").spawn().unwrap();
+        // Until the child has started `sleep`, it still shows the environment
+        // of this test process.
+        let mut found = false;
+        for _ in 0..200 {
+            found = is_game_process(child.id());
+            if found {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let running = running_game();
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(found);
+        assert!(running.is_some());
+    }
+
+    /// A Steam folder with one library that holds one installed game.
+    fn steam_fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nvr-test-{}-{name}", std::process::id()));
+        let library = root.join("library");
+        fs::create_dir_all(root.join("steamapps")).unwrap();
+        fs::create_dir_all(library.join("steamapps")).unwrap();
+        let folders = format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n", library.display());
+        fs::write(root.join("steamapps/libraryfolders.vdf"), folders).unwrap();
+        let manifest = "\"AppState\"\n{\n\t\"appid\"\t\t\"1030300\"\n\t\"name\"\t\t\"Hollow Knight: Silksong\"\n\t\"installdir\"\t\t\"Hollow Knight Silksong\"\n}\n";
+        fs::write(library.join("steamapps/appmanifest_1030300.acf"), manifest).unwrap();
+        root
+    }
+
+    #[test]
+    fn steam_games_are_named_by_their_manifest() {
+        let root = steam_fixture("named");
+        let roots = [PathBuf::from("/nonexistent"), root.clone()];
+        assert_eq!(game_name(b"A=1\0SteamGameId=1030300\0", &roots).as_deref(), Some("Hollow Knight: Silksong"));
+        // A shortcut to a non-Steam game has no manifest: the id is all there is.
+        assert_eq!(game_name(b"SteamGameId=16005442139034681344\0", &roots).as_deref(), Some("16005442139034681344"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn steam_ids_that_are_not_numbers_never_reach_the_file_system() {
+        let root = steam_fixture("traversal");
+        fs::write(root.join("library/steamapps/x.acf"), "\"name\"\t\"secret\"\n").unwrap();
+        assert_eq!(steam_title("1030300/../x", &[root.clone()]), None);
+        assert_eq!(steam_title("", &[root.clone()]), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lutris_and_heroic_games_are_named_from_their_environment() {
+        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0GAME_NAME=Celeste\0", &[]).as_deref(), Some("Celeste"));
+        assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0", &[]).as_deref(), Some("ab-12"));
+        assert_eq!(game_name(b"HEROIC_APP_NAME=Fortnite\0", &[]).as_deref(), Some("Fortnite"));
+        assert_eq!(game_name(b"HOME=/home/x\0", &[]), None);
+    }
+
+    #[test]
+    fn valve_data_lines_are_unescaped() {
+        assert_eq!(vdf_pair("\t\"name\"\t\t\"Say \\\"hi\\\"\""), Some(("name".to_string(), "Say \"hi\"".to_string())));
+        assert_eq!(vdf_pair("\t\"path\"\t\"C:\\\\Games\""), Some(("path".to_string(), "C:\\Games".to_string())));
+        assert_eq!(vdf_pair("\t\"0\""), None);
+        assert_eq!(vdf_pair("{"), None);
+        assert_eq!(vdf_pair("\"open"), None);
     }
 }

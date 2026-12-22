@@ -38,7 +38,8 @@ pub struct Config {
     pub bitrate_mbps: u32,
     /// Video codec: `h264`, `hevc` or `av1`.
     pub codec: String,
-    /// Folder that saved clips go to. A leading `~/` means the home folder.
+    /// Folder that holds the clips, one subfolder per game. A leading `~/`
+    /// means the home folder.
     pub output_dir: String,
     /// Monitor to record, for example `HDMI-A-1`. Largest active one when unset.
     pub monitor: Option<String>,
@@ -54,7 +55,7 @@ impl Default for Config {
             fps: 60,
             bitrate_mbps: 20,
             codec: "h264".to_string(),
-            output_dir: "~/Videos/nvr".to_string(),
+            output_dir: "~/Videos/clips".to_string(),
             monitor: None,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],

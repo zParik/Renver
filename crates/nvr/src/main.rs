@@ -26,13 +26,15 @@ use std::time::{Duration, Instant};
 use config::Config;
 use recorder::Recorder;
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr --version
 
   daemon     record while a game is running
   --always   record all the time, not only during games
   save       write the replay buffer to a clip
   status     show what the daemon is doing";
 
+/// Folder for clips saved while no game runs (`nvr daemon --always`).
+const DESKTOP_FOLDER: &str = "Desktop";
 /// How often to look for game processes.
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// How long recording continues after the last game process is gone.
@@ -43,8 +45,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(15);
 enum Event {
     /// A client sent a command line and waits for the reply on the stream.
     Command(String, UnixStream),
-    /// Result of a periodic scan: is a game running?
-    Scan(bool),
+    /// Result of a periodic scan: the name of a running game, if any.
+    Scan(Option<String>),
 }
 
 fn socket_path() -> PathBuf {
@@ -90,24 +92,32 @@ fn daemon(always: bool) -> Result<(), String> {
         });
     }
     std::thread::spawn(move || loop {
-        let _ = events.send(Event::Scan(always || !detect::game_processes().is_empty()));
+        let _ = events.send(Event::Scan(detect::running_game()));
         std::thread::sleep(SCAN_INTERVAL);
     });
 
     let mut recorder: Option<Recorder> = None;
     // Why the last attempt to record failed, while that game still runs.
     let mut failure: Option<String> = None;
+    // The game that clips are filed under. It outlives the game by
+    // `STOP_DELAY`, like the recording does.
+    let mut game: Option<String> = None;
     let mut last_game = Instant::now();
     let mut retry_at = Instant::now();
     for event in inbox {
         match event {
-            Event::Scan(game) => {
+            Event::Scan(running) => {
                 if recorder.as_ref().is_some_and(|r| !r.is_alive()) {
                     recorder.take().unwrap().stop();
                     retry_at = Instant::now() + RETRY_DELAY;
                 }
-                if game {
+                if running.is_some() {
+                    game = running;
                     last_game = Instant::now();
+                } else if last_game.elapsed() >= STOP_DELAY {
+                    game = None;
+                }
+                if always || game.is_some() {
                     if recorder.is_none() && Instant::now() >= retry_at {
                         match Recorder::start(&config) {
                             Ok(started) => {
@@ -128,8 +138,8 @@ fn daemon(always: bool) -> Result<(), String> {
                     }
                 } else {
                     failure = None;
-                    if recorder.is_some() && last_game.elapsed() >= STOP_DELAY {
-                        recorder.take().unwrap().stop();
+                    if let Some(recorder) = recorder.take() {
+                        recorder.stop();
                         eprintln!("nvr: game closed, recording stopped");
                     }
                 }
@@ -141,7 +151,7 @@ fn daemon(always: bool) -> Result<(), String> {
                 ("status", None) => {
                     let _ = writeln!(stream, "{}", idle_reason(&failure));
                 }
-                ("save", Some(recorder)) => recorder.save(move |result| match result {
+                ("save", Some(recorder)) => recorder.save(game.as_deref().unwrap_or(DESKTOP_FOLDER), move |result| match result {
                     Ok(path) => {
                         let _ = writeln!(stream, "saved {}", path.display());
                         notify(format!("Replay saved: {}", path.display()));
@@ -187,6 +197,10 @@ fn main() -> ExitCode {
         ["daemon", "--always"] => daemon(true),
         ["save"] => client("save"),
         ["status"] => client("status"),
+        ["--version"] => {
+            println!("nvr {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

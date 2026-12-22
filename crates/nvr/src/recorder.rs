@@ -130,12 +130,13 @@ impl Recorder {
         )
     }
 
-    /// Writes the current buffer to a new clip on a background thread and
-    /// passes the outcome to `done`.
-    pub fn save(&self, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+    /// Writes the current buffer to a new clip in the folder of `game`, on a
+    /// background thread, and passes the outcome to `done`. Missing folders
+    /// are created.
+    pub fn save(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
         let snapshot = self.shared.ring.lock().unwrap().snapshot();
         let streams = self.streams.clone();
-        let dir = self.output_dir.clone();
+        let dir = self.output_dir.join(folder_name(game));
         std::thread::spawn(move || {
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
@@ -164,6 +165,20 @@ fn spawn<T: Send + 'static>(threads: &mut Vec<JoinHandle<()>>, run: impl FnOnce(
     started.recv().unwrap_or_else(|_| Err("a capture thread crashed".to_string()))
 }
 
+/// Longest folder name that `folder_name` returns, in characters.
+const MAX_FOLDER_NAME: usize = 80;
+
+/// Turns a game name into a folder name that works on Linux and on drives
+/// formatted for Windows. The name can come from another process, so it must
+/// never be able to point outside the clip folder.
+pub fn folder_name(game: &str) -> String {
+    let kept: String = game.chars().filter(|c| !c.is_control() && !r#"/\:*?"<>|"#.contains(*c)).collect();
+    let words: Vec<&str> = kept.split_whitespace().collect();
+    let name: String = words.join(" ").trim_matches('.').trim().chars().take(MAX_FOLDER_NAME).collect();
+    let name = name.trim_end_matches([' ', '.']);
+    if name.is_empty() { "Unknown".to_string() } else { name.to_string() }
+}
+
 /// `Replay_2026-01-31_18-04-59.mp4` in `dir`, by local time.
 fn clip_path(dir: &Path) -> PathBuf {
     let mut text = [0u8; 64];
@@ -183,4 +198,32 @@ fn clip_path(dir: &Path) -> PathBuf {
         copy += 1;
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_name;
+
+    #[test]
+    fn game_names_become_plain_folder_names() {
+        assert_eq!(folder_name("Hollow Knight: Silksong"), "Hollow Knight Silksong");
+        assert_eq!(folder_name("Age of Empires II: Definitive Edition"), "Age of Empires II Definitive Edition");
+        assert_eq!(folder_name("  War   Thunder  "), "War Thunder");
+        assert_eq!(folder_name("Desktop"), "Desktop");
+    }
+
+    #[test]
+    fn folder_names_cannot_leave_the_clip_folder() {
+        assert_eq!(folder_name("../../etc"), "etc");
+        assert_eq!(folder_name(".."), "Unknown");
+        assert_eq!(folder_name("a/b\\c"), "abc");
+        assert_eq!(folder_name(""), "Unknown");
+        assert_eq!(folder_name("\u{0}\n"), "Unknown");
+        assert!(!folder_name(".hidden.").starts_with('.'));
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        assert_eq!(folder_name(&"x".repeat(500)).chars().count(), 80);
+    }
 }
