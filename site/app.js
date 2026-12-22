@@ -110,8 +110,8 @@ fetch("https://api.github.com/repos/zParik/Renver/releases?per_page=1", { header
 // scrolled off it and before the hero has left the screen. Nothing is
 // downloaded before that. With reduced motion or data saving it stays a still
 // picture until the button is pressed, and the same goes when the browser
-// refuses to autoplay. On any other screen it is a plain video with its own
-// controls and this leaves it alone.
+// refuses to autoplay. On any other screen a second copy of the video shows
+// instead, with its own controls, and this does nothing.
 
 const reel = document.getElementById("reel");
 if (reel) {
@@ -126,7 +126,6 @@ if (reel) {
   let queued = false;
 
   const dress = () => {
-    reel.controls = !layered.matches;
     // The video opens on a fade from black, so when it is about to play by
     // itself the still would only flash by.
     if (layered.matches && !held) {
@@ -171,6 +170,9 @@ if (reel) {
   });
   toggle.addEventListener("blur", queue);
   layered.addEventListener("change", () => {
+    if (!layered.matches) {
+      reel.pause();
+    }
     dress();
     queue();
   });

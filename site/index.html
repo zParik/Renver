@@ -46,6 +46,11 @@
       </p>
     </div>
 
+    <video class="reel-inline" muted loop playsinline controls preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
+      <source src="media/reel.webm" type='video/webm; codecs="av01.0.05M.08"'>
+      <source src="media/reel.mp4" type="video/mp4">
+    </video>
+
     <section class="buffer" id="buffer" aria-labelledby="buffer-title">
       <h2 class="visually-hidden" id="buffer-title">Replay buffer demo</h2>
       <p class="toast" id="toast" role="status" aria-live="polite"></p>
@@ -65,7 +70,7 @@
   </div>
 
   <div class="hero__reel">
-    <video id="reel" muted loop playsinline controls preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
+    <video id="reel" muted loop playsinline preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
       <source src="media/reel.webm" type='video/webm; codecs="av01.0.05M.08"'>
       <source src="media/reel.mp4" type="video/mp4">
     </video>
