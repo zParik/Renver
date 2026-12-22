@@ -1,18 +1,25 @@
 [package]
 name = "nvr"
-version = "0.1.0-alpha"
+version = "0.1.1-alpha"
 edition = "2024"
 description = "Renver: a replay buffer for Linux games"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zParik/Renver"
 
 [dependencies]
+fontdue = "0.9.5"
 libc = "0.2.192"
 libloading = "0.9.1"
 nvr-kms-helper = { path = "../nvr-kms-helper" }
 pipewire = "0.10.1"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 toml = "1.2.3"
+toml_edit = "0.25.22"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+xkbcommon = "0.9.0"
 
 [build-dependencies]
 bindgen = "0.73.2"

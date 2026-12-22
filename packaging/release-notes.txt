@@ -1,32 +1,39 @@
-First public build of Renver, an instant-replay recorder for Linux games.
+Renver 0.1.1-alpha adds a settings panel, and hotkeys that the daemon registers by itself.
 
 ```
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
 ```
 
-## What is in it
+## New
 
-- A replay buffer of 5 seconds to 5 minutes, held in RAM and written to an MP4 by `nvr save`.
-- Capture from KMS and encoding with NVENC. Frames stay on the GPU.
-- Recording that starts and stops with games launched by Steam, Heroic or Lutris.
-- Separate audio tracks for the game, for other applications, and for the microphone.
-- Clips filed in `~/Videos/clips/<game>/`.
+- A settings panel, opened with ALT+Z or `nvr overlay`. It sets the buffer length, frame rate, bitrate, codec, audio tracks and both hotkeys, and has a Save clip button.
+- On Hyprland the daemon registers the save key (ALT+F10) and the panel key (ALT+Z) when it starts, and removes them when it stops. A key that your Hyprland config already binds is left alone. On other desktops `nvr status` prints the command to bind by hand.
+- Buffer length and hotkeys apply at once and keep the buffer. Frame rate, bitrate, codec and audio tracks restart recording, so the panel holds them back, says how many seconds of buffer would be lost, and applies them when you press "Apply and clear buffer".
+- `nvr reload` applies a hand-edited config file to the running daemon.
+- Two config keys, `save_key` and `overlay_key`.
+
+## Changed
+
+- The programs need one more package, `libxkbcommon`.
+- The daemon removes its socket and its hotkeys when it is stopped with Ctrl+C or `kill`.
 
 ## Limits
 
 - NVIDIA GPUs only.
 - Run on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
+- The panel needs a compositor with wlr-layer-shell, which GNOME does not have. It has been run on Hyprland only, and not on top of a fullscreen game.
+- Hotkey registration has been run against a Lua Hyprland config only, not a classic `hyprland.conf`.
 - The frame-rate cost inside a game has not been measured.
 - The archive is built on Arch Linux against Arch's FFmpeg and PipeWire. On other distributions, build from source.
 
 ## Install
 
 ```sh
-sudo pacman -S --needed ffmpeg pipewire libglvnd libnotify
-tar -xzf renver-0.1.0-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.0-alpha-x86_64-archlinux
+sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
+tar -xzf renver-0.1.1-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.1-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
 
-The README in the archive covers key bindings, configuration and the reason for the `setcap` step.
+The README in the archive covers the panel, key bindings, configuration and the reason for the `setcap` step.

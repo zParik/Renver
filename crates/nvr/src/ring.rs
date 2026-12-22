@@ -41,6 +41,12 @@ impl Ring {
         }
     }
 
+    /// Changes the length of the buffer. A shorter one takes effect with the
+    /// next video packet; a longer one fills up as recording goes on.
+    pub fn set_window(&mut self, window_secs: u32) {
+        self.window_us = window_secs as i64 * 1_000_000;
+    }
+
     pub fn push_video(&mut self, packet: Packet) {
         let newest = packet.time_us;
         if packet.key {
@@ -128,6 +134,24 @@ mod tests {
         let span = video.last().unwrap().time_us - video[0].time_us;
         assert!(span >= 5_000_000, "span {span}");
         assert!(span < 6_000_000, "span {span}");
+    }
+
+    #[test]
+    fn a_shorter_window_takes_effect_with_the_next_packet() {
+        let mut ring = Ring::new(30, 0);
+        fill(&mut ring, 20);
+        ring.set_window(5);
+        ring.push_video(packet(20_000_000, true));
+        let video = ring.snapshot().video;
+        let span = video.last().unwrap().time_us - video[0].time_us;
+        assert!((5_000_000..6_000_000).contains(&span), "span {span}");
+        // A longer window keeps what is there and grows from it.
+        ring.set_window(30);
+        for frame in 201..400 {
+            ring.push_video(packet(frame * 100_000, frame % 10 == 0));
+        }
+        let video = ring.snapshot().video;
+        assert_eq!(video[0].time_us, 15_000_000);
     }
 
     #[test]

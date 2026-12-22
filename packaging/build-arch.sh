@@ -4,7 +4,7 @@
 # locally:  docker run --rm -v "$PWD":/src -w /src archlinux:base-devel packaging/build-arch.sh
 set -eu
 
-pacman -Syu --noconfirm --needed rust clang ffmpeg pipewire libglvnd git >/dev/null
+pacman -Syu --noconfirm --needed rust clang ffmpeg pipewire libglvnd libxkbcommon git >/dev/null
 
 cargo build --release --locked
 cargo test --release --locked
@@ -13,7 +13,7 @@ version=$(./target/release/nvr --version | cut -d' ' -f2)
 name="renver-$version-x86_64-archlinux"
 rm -rf dist
 mkdir -p "dist/$name"
-cp target/release/nvr target/release/nvr-kms-helper README.md LICENSE "dist/$name/"
+cp target/release/nvr target/release/nvr-kms-helper README.md LICENSE crates/nvr/assets/Archivo-OFL.txt "dist/$name/"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 rm -rf "dist/$name"

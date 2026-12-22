@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, Value};
+
+use crate::keys::Combo;
 
 /// One audio track of a clip.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -17,6 +20,17 @@ pub enum Track {
 }
 
 impl Track {
+    pub const ALL: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
+
+    /// Name of the track in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Track::Game => "game",
+            Track::Background => "background",
+            Track::Mic => "mic",
+        }
+    }
+
     /// Name of the track inside a clip.
     pub fn title(self) -> &'static str {
         match self {
@@ -46,6 +60,22 @@ pub struct Config {
     /// Audio tracks of a clip, in this order. Any of `game`, `background`
     /// and `mic`. Empty for clips without sound.
     pub audio_tracks: Vec<Track>,
+    /// Key combination that saves a clip, for example `ALT+F10`. Empty for none.
+    pub save_key: String,
+    /// Key combination that opens the settings panel. Empty for none.
+    pub overlay_key: String,
+}
+
+pub const CODECS: [&str; 3] = ["h264", "hevc", "av1"];
+
+/// Which of the panel's settings a write to the config file covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The settings a running recording takes as it goes: the buffer length
+    /// and the two hotkeys. Every other key of the file is left alone.
+    InPlace,
+    /// Every setting the panel edits.
+    All,
 }
 
 impl Default for Config {
@@ -59,6 +89,8 @@ impl Default for Config {
             monitor: None,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
+            save_key: "ALT+F10".to_string(),
+            overlay_key: "ALT+Z".to_string(),
         }
     }
 }
@@ -97,15 +129,116 @@ impl Config {
         if !(1..=300).contains(&config.bitrate_mbps) {
             return Err(format!("bitrate_mbps must be between 1 and 300, not {}", config.bitrate_mbps));
         }
-        if !["h264", "hevc", "av1"].contains(&config.codec.as_str()) {
+        if !CODECS.contains(&config.codec.as_str()) {
             return Err(format!("codec must be h264, hevc or av1, not {}", config.codec));
         }
         for (index, track) in config.audio_tracks.iter().enumerate() {
             if config.audio_tracks[..index].contains(track) {
-                return Err(format!("audio_tracks lists {} twice", track.title().to_lowercase()));
+                return Err(format!("audio_tracks lists {} twice", track.key()));
             }
         }
+        let save = Combo::parse(&config.save_key).map_err(|e| format!("save_key: {e}"))?;
+        let overlay = Combo::parse(&config.overlay_key).map_err(|e| format!("overlay_key: {e}"))?;
+        if save.is_some() && save == overlay {
+            return Err(format!("save_key and overlay_key are both {}", config.save_key));
+        }
         Ok(config)
+    }
+
+    /// The combination that saves a clip, if one is set.
+    pub fn save_key(&self) -> Option<Combo> {
+        Combo::parse(&self.save_key).ok().flatten()
+    }
+
+    /// The combination that opens the settings panel, if one is set.
+    pub fn overlay_key(&self) -> Option<Combo> {
+        Combo::parse(&self.overlay_key).ok().flatten()
+    }
+
+    /// True when a recording that runs with `self` has to start again to run
+    /// with `new`. The buffer length and the output folder change in place.
+    pub fn needs_restart(&self, new: &Config) -> bool {
+        (self.fps, self.bitrate_mbps, &self.codec, &self.monitor, &self.audio_tracks) != (new.fps, new.bitrate_mbps, &new.codec, &new.monitor, &new.audio_tracks)
+    }
+
+    /// `self` with the settings that `needs_restart` looks at taken from
+    /// `other`: what `self` asks for that a recording running with `other`
+    /// can take without starting again.
+    pub fn with_recording_of(mut self, other: &Config) -> Config {
+        (self.fps, self.bitrate_mbps) = (other.fps, other.bitrate_mbps);
+        (self.codec, self.monitor, self.audio_tracks) = (other.codec.clone(), other.monitor.clone(), other.audio_tracks.clone());
+        self
+    }
+
+    /// The settings the panel edits, as config-file keys with their values
+    /// and the narrowest scope that covers them.
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 7] {
+        [
+            ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
+            ("fps", Value::from(self.fps as i64), Scope::All),
+            ("bitrate_mbps", Value::from(self.bitrate_mbps as i64), Scope::All),
+            ("codec", Value::from(self.codec.as_str()), Scope::All),
+            ("audio_tracks", Value::Array(self.audio_tracks.iter().map(|track| track.key()).collect()), Scope::All),
+            ("save_key", Value::from(self.save_key.as_str()), Scope::InPlace),
+            ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
+        ]
+    }
+
+    /// Returns the config file `text` with the panel's settings in `scope`
+    /// changed to those of `self`. Comments, order and every other key stay
+    /// as they are, and a key the file leaves out is added only once it
+    /// differs from the default.
+    pub fn merged_into(&self, text: &str, scope: Scope) -> Result<String, String> {
+        let old = Self::parse(text)?;
+        let mut document: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+        for ((key, new, covered_by), (_, was, _)) in self.panel_values().into_iter().zip(old.panel_values()) {
+            if (scope == Scope::InPlace && covered_by == Scope::All) || new.to_string() == was.to_string() {
+                continue;
+            }
+            match document.get_mut(key).and_then(Item::as_value_mut) {
+                Some(value) => {
+                    let decor = value.decor().clone();
+                    *value = new;
+                    *value.decor_mut() = decor;
+                }
+                None => document[key] = Item::Value(new),
+            }
+        }
+        let merged = document.to_string();
+        let mut expected = old;
+        (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
+        if scope == Scope::All {
+            (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
+            (expected.codec, expected.audio_tracks) = (self.codec.clone(), self.audio_tracks.clone());
+        }
+        match Self::parse(&merged) {
+            Ok(written) if written == expected => Ok(merged),
+            Ok(_) => Err("the settings did not survive being written".to_string()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes the panel's settings in `scope` into the config file, creating
+    /// it when it is missing. A symlinked config file stays a symlink.
+    pub fn save(&self, scope: Scope) -> Result<(), String> {
+        let path = Self::path();
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(failed(e)),
+        };
+        let merged = self.merged_into(&text, scope).map_err(|e| format!("{}: {e}", path.display()))?;
+        if merged == text {
+            return Ok(());
+        }
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(failed)?;
+        }
+        // Written beside the file and renamed, so a reader never sees half of it.
+        let partial = path.with_extension("toml.partial");
+        std::fs::write(&partial, merged).and_then(|()| std::fs::rename(&partial, &path)).map_err(failed)
     }
 
     pub fn output_dir(&self) -> PathBuf {
@@ -151,5 +284,109 @@ mod tests {
     fn unknown_keys_and_codecs_are_rejected() {
         assert!(Config::parse("duraton_secs = 30").is_err());
         assert!(Config::parse("codec = \"vp9\"").is_err());
+    }
+
+    #[test]
+    fn hotkeys_default_to_alt_f10_and_alt_z_and_may_be_empty() {
+        let config = Config::default();
+        assert_eq!(config.save_key().unwrap().to_string(), "ALT+F10");
+        assert_eq!(config.overlay_key().unwrap().to_string(), "ALT+Z");
+        let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
+        assert_eq!(config.save_key(), None);
+        assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
+    }
+
+    #[test]
+    fn bad_and_duplicate_hotkeys_are_rejected() {
+        assert!(Config::parse("save_key = \"ALT+NoSuchKey\"").unwrap_err().starts_with("save_key: "));
+        assert!(Config::parse("overlay_key = \"HYPER+Z\"").unwrap_err().starts_with("overlay_key: "));
+        assert!(Config::parse("save_key = \"ALT+Z\"").is_err());
+        assert!(Config::parse("save_key = \"\"\noverlay_key = \"\"").is_ok());
+    }
+
+    #[test]
+    fn only_encoder_and_capture_settings_need_a_restart() {
+        let base = Config::default();
+        let same = |change: fn(&mut Config)| {
+            let mut new = Config::default();
+            change(&mut new);
+            !base.needs_restart(&new)
+        };
+        assert!(same(|_| {}));
+        assert!(same(|c| c.duration_secs = 30));
+        assert!(same(|c| c.output_dir = "/tmp/clips".to_string()));
+        assert!(same(|c| c.save_key = "CTRL+F9".to_string()));
+        assert!(same(|c| c.overlay_key = String::new()));
+        assert!(!same(|c| c.fps = 30));
+        assert!(!same(|c| c.bitrate_mbps = 50));
+        assert!(!same(|c| c.codec = "hevc".to_string()));
+        assert!(!same(|c| c.monitor = Some("DP-1".to_string())));
+        assert!(!same(|c| c.audio_tracks.push(Track::Mic)));
+    }
+
+    #[test]
+    fn written_settings_read_back_the_same() {
+        let config = Config {
+            duration_secs: 45,
+            fps: 144,
+            bitrate_mbps: 35,
+            codec: "hevc".to_string(),
+            audio_tracks: vec![Track::Mic, Track::Game],
+            save_key: "CTRL+SHIFT+F9".to_string(),
+            overlay_key: String::new(),
+            ..Config::default()
+        };
+        let text = config.merged_into("", Scope::All).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), config);
+        // Nothing changes when the same settings are written again.
+        assert_eq!(config.merged_into(&text, Scope::All).unwrap(), text);
+    }
+
+    #[test]
+    fn writing_keeps_comments_order_and_keys_the_panel_does_not_edit() {
+        let text = "# My settings\nduration_secs = 120 # two minutes\n\n# where clips go\noutput_dir = \"/mnt/clips\"\nmonitor = \"DP-1\"\naudio_tracks = [\"game\"]\n";
+        let mut config = Config::parse(text).unwrap();
+        config.duration_secs = 30;
+        config.audio_tracks.push(Track::Mic);
+        config.overlay_key = "SUPER+F2".to_string();
+        let expected = "# My settings\nduration_secs = 30 # two minutes\n\n# where clips go\noutput_dir = \"/mnt/clips\"\nmonitor = \"DP-1\"\naudio_tracks = [\"game\", \"mic\"]\noverlay_key = \"SUPER+F2\"\n";
+        assert_eq!(config.merged_into(text, Scope::All).unwrap(), expected);
+    }
+
+    #[test]
+    fn writing_leaves_default_values_out_of_the_file() {
+        let mut config = Config::default();
+        assert_eq!(config.merged_into("", Scope::All).unwrap(), "");
+        config.fps = 30;
+        assert_eq!(config.merged_into("", Scope::All).unwrap(), "fps = 30\n");
+    }
+
+    #[test]
+    fn an_in_place_write_leaves_the_recording_settings_of_the_file_alone() {
+        let text = "fps = 120 # set by hand\nduration_secs = 120\ncodec = \"hevc\"\n";
+        let config = Config { duration_secs: 30, fps: 60, bitrate_mbps: 50, audio_tracks: vec![Track::Mic], overlay_key: "SUPER+F2".to_string(), ..Config::default() };
+        let written = config.merged_into(text, Scope::InPlace).unwrap();
+        assert_eq!(written, "fps = 120 # set by hand\nduration_secs = 30\ncodec = \"hevc\"\noverlay_key = \"SUPER+F2\"\n");
+        // The same settings written in full change the other keys too.
+        let all = Config::parse(&config.merged_into(text, Scope::All).unwrap()).unwrap();
+        assert_eq!((all.fps, all.bitrate_mbps, all.codec.as_str(), all.audio_tracks), (60, 50, "h264", vec![Track::Mic]));
+    }
+
+    #[test]
+    fn taking_the_recording_settings_of_a_running_config_needs_no_restart() {
+        let running = Config::default();
+        let asked = Config { duration_secs: 30, fps: 144, bitrate_mbps: 50, codec: "av1".to_string(), monitor: Some("DP-1".to_string()), audio_tracks: vec![Track::Mic], save_key: "CTRL+F9".to_string(), ..Config::default() };
+        assert!(running.needs_restart(&asked));
+        let held = asked.clone().with_recording_of(&running);
+        assert!(!running.needs_restart(&held));
+        // What changes in place is taken as asked.
+        assert_eq!((held.duration_secs, held.save_key.as_str()), (30, "CTRL+F9"));
+        assert_eq!(asked.with_recording_of(&running).with_recording_of(&held), held);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_not_overwritten() {
+        assert!(Config::default().merged_into("duration_secs = ", Scope::All).is_err());
+        assert!(Config::default().merged_into("duraton_secs = 30", Scope::InPlace).is_err());
     }
 }

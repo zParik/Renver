@@ -1,0 +1,1656 @@
+//! The settings panel itself: what it shows, where each control sits, and
+//! what input does to the settings. Nothing here touches the display, the
+//! config file or the daemon, so all of it runs in tests.
+
+use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
+use super::surface::{Damage, Frame, Input, Key, KeyPress};
+use crate::config::{CODECS, Config, Scope, Track};
+use crate::hotkeys::Action;
+use crate::keys::{Combo, Mods};
+
+/// Width of the panel in its own units. One unit is one logical pixel unless
+/// the screen is too small for the panel.
+pub const WIDTH: f32 = 540.0;
+/// Space between the panel's edge and its content.
+const PAD: f32 = 36.0;
+/// Left edge of the controls, to the right of their labels.
+const COLUMN: f32 = PAD + 148.0;
+/// Height of a control.
+const CONTROL: f32 = 32.0;
+/// Distance from one row of controls to the next.
+const ROW: f32 = 46.0;
+/// Corner radius of the panel.
+const CORNER: f32 = 28.0;
+/// Least space between the panel and the edge of the screen.
+const MARGIN: f32 = 16.0;
+/// How dark the game behind the panel gets, from 0 to 1.
+const DIM: f32 = 0.6;
+/// Diameter of the slider's knob.
+const KNOB: f32 = 20.0;
+/// Where the middle of the knob sits at the shortest length, and how far it
+/// travels from there. The knob stays between the margins at both ends.
+const KNOB_START: f32 = PAD + KNOB / 2.0;
+const KNOB_TRAVEL: f32 = WIDTH - 2.0 * PAD - KNOB;
+
+pub const MIN_SECS: u32 = 5;
+pub const MAX_SECS: u32 = 300;
+pub const STEP_SECS: u32 = 5;
+const MAX_BITRATE: u32 = 300;
+/// Frame rates offered. The one in the config file is added when it is not
+/// among them.
+const FPS_CHOICES: [u32; 5] = [30, 60, 120, 144, 240];
+
+/// Something the pointer can press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Close,
+    /// The buffer length slider.
+    Length,
+    Fps(u32),
+    /// Bitrate down (-1) or up (1).
+    Bitrate(i32),
+    /// Index into `CODECS`.
+    Codec(usize),
+    Track(Track),
+    Key(Action),
+    /// Apply the staged settings: recording starts over.
+    Apply,
+    /// Drop the staged settings.
+    Discard,
+    Save,
+}
+
+/// A place the keyboard focus rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    Length,
+    Fps,
+    Bitrate,
+    Codec,
+    Track(Track),
+    Key(Action),
+    Apply,
+    Discard,
+    Save,
+    Close,
+}
+
+/// The order Tab walks through. The two stops for staged settings are
+/// skipped while nothing is staged.
+const STOPS: [Stop; 13] = [
+    Stop::Length,
+    Stop::Fps,
+    Stop::Bitrate,
+    Stop::Codec,
+    Stop::Track(Track::Game),
+    Stop::Track(Track::Background),
+    Stop::Track(Track::Mic),
+    Stop::Key(Action::Save),
+    Stop::Key(Action::Overlay),
+    Stop::Apply,
+    Stop::Discard,
+    Stop::Save,
+    Stop::Close,
+];
+
+/// What the panel asks of its owner after input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Write the settings in the scope and have the daemon apply them.
+    /// `Scope::InPlace` never stops a recording. `Scope::All` is asked for
+    /// only while there is no buffer to lose.
+    Apply(Scope),
+    /// The same, once the user stops changing the value.
+    ApplySoon(Scope),
+    /// The user confirmed the staged settings: write them all and have the
+    /// daemon start recording over.
+    Restart,
+    SaveClip,
+    Close,
+}
+
+/// What the daemon said when asked for `info`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Info {
+    pub recording: bool,
+    pub game: String,
+    pub status: String,
+    /// The status line of each hotkey, in the order of `Action::ALL`.
+    pub keys: [String; 2],
+    /// The settings the daemon records with.
+    pub fps: Option<u32>,
+    pub bitrate_mbps: Option<u32>,
+    pub codec: Option<String>,
+    pub audio_tracks: Option<Vec<Track>>,
+    /// Seconds in the replay buffer, while there is one.
+    pub buffered: Option<u32>,
+}
+
+impl Info {
+    pub fn parse(reply: &str) -> Self {
+        let mut info = Self::default();
+        for line in reply.lines() {
+            match line.split_once('=') {
+                Some(("state", value)) => info.recording = value == "recording",
+                Some(("game", value)) => info.game = value.to_string(),
+                Some(("status", value)) => info.status = value.to_string(),
+                Some(("save", value)) => info.keys[0] = value.to_string(),
+                Some(("overlay", value)) => info.keys[1] = value.to_string(),
+                Some(("fps", value)) => info.fps = value.parse().ok(),
+                Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
+                Some(("codec", value)) => info.codec = CODECS.contains(&value).then(|| value.to_string()),
+                Some(("audio_tracks", value)) => info.audio_tracks = value.split(',').filter(|name| !name.is_empty()).map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect(),
+                Some(("buffered", value)) => info.buffered = value.parse().ok(),
+                _ => {}
+            }
+        }
+        info
+    }
+}
+
+/// What is known about the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Daemon {
+    /// Not asked yet.
+    Unknown,
+    NotRunning,
+    Running(Info),
+}
+
+/// `text` with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+/// `150` as `2 min 30 s`.
+pub fn length_text(secs: u32) -> String {
+    match (secs / 60, secs % 60) {
+        (0, secs) => format!("{secs} s"),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, secs) => format!("{minutes} min {secs} s"),
+    }
+}
+
+/// Memory that a full buffer takes: bitrate times length.
+fn memory_text(config: &Config) -> String {
+    let megabytes = (config.bitrate_mbps * config.duration_secs).div_ceil(8);
+    if megabytes < 1000 { format!("{megabytes} MB") } else { format!("{:.1} GB", megabytes as f32 / 1000.0) }
+}
+
+fn fps_choices(current: u32) -> Vec<u32> {
+    let mut choices = FPS_CHOICES.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    choices
+}
+
+fn codec_label(codec: &str) -> &'static str {
+    match codec {
+        "h264" => "H.264",
+        "hevc" => "HEVC",
+        _ => "AV1",
+    }
+}
+
+fn track_label(track: Track) -> &'static str {
+    match track {
+        Track::Game => "Game",
+        Track::Background => "Background",
+        Track::Mic => "Mic",
+    }
+}
+
+/// The next bitrate up or down: 1, then every multiple of 5 up to 300.
+fn stepped_bitrate(bitrate: u32, direction: i32) -> u32 {
+    if direction > 0 { ((bitrate / 5 + 1) * 5).min(MAX_BITRATE) } else { (bitrate.saturating_sub(1) / 5 * 5).max(1) }
+}
+
+/// Turns `track` on or off. A list in the usual order stays in it; a list the
+/// user ordered by hand gets a new track at its end.
+fn toggle_track(tracks: &mut Vec<Track>, track: Track) {
+    if let Some(at) = tracks.iter().position(|other| *other == track) {
+        tracks.remove(at);
+        return;
+    }
+    let rank = |track: &Track| Track::ALL.iter().position(|other| other == track);
+    let usual = tracks.is_sorted_by_key(rank);
+    tracks.push(track);
+    if usual {
+        tracks.sort_by_key(rank);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    /// A filled, fully rounded bar.
+    Pill { rect: Rect, color: Color },
+    /// The outline of one.
+    Ring { rect: Rect, thickness: f32, color: Color },
+    Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
+}
+
+/// Everything the panel shows, in panel units from its top left corner.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Scene {
+    pub height: f32,
+    items: Vec<Item>,
+    hits: Vec<(Control, Rect)>,
+    stops: Vec<(Stop, Rect)>,
+}
+
+impl Scene {
+    /// The control at a point of the panel.
+    pub fn hit(&self, x: f32, y: f32) -> Option<Control> {
+        self.hits.iter().find(|(_, rect)| rect.contains(x, y)).map(|(control, _)| *control)
+    }
+
+    #[cfg(test)]
+    fn hit_of(&self, control: Control) -> Option<Rect> {
+        self.hits.iter().find(|(other, _)| *other == control).map(|(_, rect)| *rect)
+    }
+
+    fn stop(&self, stop: Stop) -> Option<Rect> {
+        self.stops.iter().find(|(other, _)| *other == stop).map(|(_, rect)| *rect)
+    }
+}
+
+/// Collects a scene while it is laid out.
+struct Sketch<'a> {
+    fonts: &'a Fonts,
+    scene: Scene,
+    hover: Option<Control>,
+}
+
+impl Sketch<'_> {
+    fn pill(&mut self, rect: Rect, color: Color) {
+        self.scene.items.push(Item::Pill { rect, color });
+    }
+
+    fn ring(&mut self, rect: Rect, thickness: f32, color: Color) {
+        self.scene.items.push(Item::Ring { rect, thickness, color });
+    }
+
+    /// Text starting at `x`, centred on the height `middle`. Returns its width.
+    fn text(&mut self, face: Face, size: f32, x: f32, middle: f32, color: Color, text: &str) -> f32 {
+        let baseline = middle + self.fonts.cap_height(face, size) / 2.0;
+        self.scene.items.push(Item::Text { face, size, x, baseline, color, text: text.to_string() });
+        self.fonts.width(face, size, text)
+    }
+
+    /// Text ending at `right`. Returns its width.
+    fn text_ending(&mut self, face: Face, size: f32, right: f32, middle: f32, color: Color, text: &str) -> f32 {
+        let width = self.fonts.width(face, size, text);
+        self.text(face, size, right - width, middle, color, text)
+    }
+
+    fn centered(&mut self, face: Face, size: f32, rect: Rect, color: Color, text: &str) {
+        let width = self.fonts.width(face, size, text);
+        self.text(face, size, rect.x + (rect.w - width) / 2.0, rect.middle(), color, text);
+    }
+
+    fn label(&mut self, y: f32, text: &str) {
+        self.text(Face::SemiBold, 15.0, PAD, y + CONTROL / 2.0, WHITE, text);
+    }
+
+    fn hovers(&self, control: Control) -> bool {
+        self.hover == Some(control)
+    }
+
+    fn control(&mut self, control: Control, rect: Rect) {
+        self.scene.hits.push((control, rect));
+    }
+
+    /// A row of choices of which one is taken: the taken one is a filled
+    /// pill, the others are bare text. While the taken one is staged it is a
+    /// pink outline, and the one that still runs keeps a deep pink fill.
+    fn choices(&mut self, y: f32, stop: Stop, choices: Vec<(Control, String, Mark)>) {
+        let mut x = COLUMN;
+        for (control, text, mark) in choices {
+            let rect = Rect::new(x, y, self.fonts.width(Face::SemiBold, 14.0, &text) + 28.0, CONTROL);
+            match mark {
+                Mark::On => self.pill(rect, PINK),
+                Mark::Staged => self.ring(rect, 2.0, PINK),
+                Mark::Leaving => self.pill(rect, DEEP_PINK),
+                Mark::Off if self.hovers(control) => self.ring(rect, 1.0, WHITE),
+                Mark::Off => {}
+            }
+            self.centered(Face::SemiBold, 14.0, rect, mark.ink(WHITE), &text);
+            self.control(control, rect);
+            x = rect.right() + 4.0;
+        }
+        self.scene.stops.push((stop, Rect::new(COLUMN, y, x - 4.0 - COLUMN, CONTROL)));
+    }
+}
+
+/// How a choice or a toggle stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Off,
+    /// Chosen, and what the daemon records with.
+    On,
+    /// Chosen in the panel, not applied yet.
+    Staged,
+    /// What the daemon records with until the staged choice is applied.
+    Leaving,
+}
+
+impl Mark {
+    /// The mark of a choice that is `chosen` in the panel and `running` in
+    /// the daemon.
+    fn of(chosen: bool, running: bool) -> Self {
+        match (chosen, running) {
+            (true, true) => Mark::On,
+            (true, false) => Mark::Staged,
+            (false, true) => Mark::Leaving,
+            (false, false) => Mark::Off,
+        }
+    }
+
+    /// The colour of its text; `off` is the colour for `Mark::Off`.
+    fn ink(self, off: Color) -> Color {
+        match self {
+            Mark::Off => off,
+            Mark::On => BLACK,
+            Mark::Staged => PALE_PINK,
+            Mark::Leaving => WHITE,
+        }
+    }
+}
+
+pub struct Panel {
+    /// The settings as the panel shows them. Staged ones are in here and
+    /// nowhere else until the user applies them.
+    pub config: Config,
+    /// The settings that restart recording, as they are in effect: what the
+    /// daemon last reported, else what the config file held.
+    applied: Config,
+    /// Settings that restart recording were changed and wait for the user to
+    /// apply or discard them.
+    staged: bool,
+    fonts: Fonts,
+    scene: Scene,
+    /// Size of the surface in logical pixels.
+    surface: (f32, f32),
+    hover: Option<Control>,
+    focus: Option<Stop>,
+    /// The pointer holds the slider.
+    drag: bool,
+    /// The hotkey that waits for the user to press its new keys.
+    capture: Option<Action>,
+    daemon: Daemon,
+    /// What the last action led to, and whether that is a problem.
+    note: Option<(String, bool)>,
+    /// The scene changed since `take_stale` was last asked.
+    stale: bool,
+    /// Size of the last frame painted and where the panel sat in it.
+    painted: Option<(usize, usize, Damage)>,
+}
+
+impl Panel {
+    pub fn new(config: Config) -> Self {
+        let mut panel = Self {
+            applied: config.clone(),
+            staged: false,
+            config,
+            fonts: Fonts::new(),
+            scene: Scene::default(),
+            surface: (0.0, 0.0),
+            hover: None,
+            focus: None,
+            drag: false,
+            capture: None,
+            daemon: Daemon::Unknown,
+            note: None,
+            stale: true,
+            painted: None,
+        };
+        panel.rebuild();
+        panel
+    }
+
+    /// True once since the picture last changed.
+    pub fn take_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
+    }
+
+    /// True while a hotkey waits for its new keys.
+    pub fn captures_keys(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.surface = (width, height);
+        self.stale = true;
+    }
+
+    pub fn set_daemon(&mut self, daemon: Daemon) {
+        if let Daemon::Running(info) = &daemon {
+            let applied = &mut self.applied;
+            (applied.fps, applied.bitrate_mbps) = (info.fps.unwrap_or(applied.fps), info.bitrate_mbps.unwrap_or(applied.bitrate_mbps));
+            (applied.codec, applied.audio_tracks) = (info.codec.clone().unwrap_or(applied.codec.clone()), info.audio_tracks.clone().unwrap_or(applied.audio_tracks.clone()));
+        }
+        self.daemon = daemon;
+        self.settle();
+        self.rebuild();
+    }
+
+    /// The settings that restart recording differ from those in effect.
+    fn differs(&self) -> bool {
+        self.config.clone().with_recording_of(&self.applied) != self.config
+    }
+
+    /// Nothing is staged once the panel shows what is in effect.
+    fn settle(&mut self) {
+        if self.staged && !self.differs() {
+            self.staged = false;
+            if matches!(self.focus, Some(Stop::Apply | Stop::Discard)) {
+                self.focus = Some(Stop::Save);
+            }
+        }
+    }
+
+    /// True when a change to a setting that restarts recording has to wait
+    /// for the user's word: a recording runs, or the daemon has not said yet
+    /// whether one does.
+    fn guards(&self) -> bool {
+        match &self.daemon {
+            Daemon::Unknown => true,
+            Daemon::NotRunning => false,
+            Daemon::Running(info) => info.recording,
+        }
+    }
+
+    /// Called after a setting that restarts recording changed in the panel.
+    /// It is staged when a buffer is at stake, and applied otherwise.
+    fn changed_recording(&mut self, soon: bool, effects: &mut Vec<Effect>) {
+        if self.staged || self.guards() {
+            self.staged = true;
+            self.note = None;
+            self.settle();
+        } else {
+            effects.push(if soon { Effect::ApplySoon(Scope::All) } else { Effect::Apply(Scope::All) });
+        }
+    }
+
+    /// Holds back settings that were on their way to the daemon without a
+    /// warning, because a recording has started since. True when it did.
+    pub fn hold(&mut self) -> bool {
+        self.staged = self.staged || (self.guards() && self.differs());
+        self.rebuild();
+        self.staged
+    }
+
+    /// Records that `config` has been written and handed to the daemon.
+    pub fn mark_applied(&mut self, config: &Config) {
+        self.applied = self.applied.clone().with_recording_of(config);
+        self.settle();
+        self.rebuild();
+    }
+
+    /// Drops the staged settings: the controls show what is in effect.
+    fn discard(&mut self) {
+        self.config = self.config.clone().with_recording_of(&self.applied);
+        self.note = None;
+        self.settle();
+    }
+
+    /// The settings a write of `scope` should hold. An in-place write never
+    /// carries the settings that restart recording.
+    pub fn to_write(&self, scope: Scope) -> Config {
+        match scope {
+            Scope::All => self.config.clone(),
+            Scope::InPlace => self.config.clone().with_recording_of(&self.applied),
+        }
+    }
+
+    /// What applying the staged settings costs, in words.
+    fn warning(&self) -> String {
+        match &self.daemon {
+            Daemon::Running(Info { recording: true, buffered: Some(secs), .. }) => {
+                format!("Applying restarts recording and clears the {} in the buffer. Save a clip first to keep it.", length_text(*secs))
+            }
+            Daemon::Running(Info { recording: true, .. }) | Daemon::Unknown => "Applying restarts recording and clears the buffer. Save a clip first to keep it.".to_string(),
+            _ => "These settings are not applied yet. Nothing is recording, so no buffer is lost.".to_string(),
+        }
+    }
+
+    pub fn set_note(&mut self, text: &str, problem: bool) {
+        self.note = Some((capitalized(text), problem));
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
+        let scene = self.compose();
+        self.stale |= scene != self.scene;
+        self.scene = scene;
+    }
+
+    fn recording(&self) -> bool {
+        matches!(&self.daemon, Daemon::Running(info) if info.recording)
+    }
+
+    fn key(&self, action: Action) -> Option<Combo> {
+        match action {
+            Action::Save => self.config.save_key(),
+            Action::Overlay => self.config.overlay_key(),
+        }
+    }
+
+    fn set_key(&mut self, action: Action, combo: Option<&Combo>) {
+        let text = combo.map(Combo::to_string).unwrap_or_default();
+        match action {
+            Action::Save => self.config.save_key = text,
+            Action::Overlay => self.config.overlay_key = text,
+        }
+    }
+
+    /// The headline, the game, the detail below them, and whether the
+    /// recording light is on.
+    fn status(&self) -> (&'static str, String, String, bool) {
+        match &self.daemon {
+            Daemon::Unknown => ("Idle", String::new(), String::new(), false),
+            Daemon::NotRunning => ("Daemon not running", String::new(), "Start it with: nvr daemon. Settings are saved now and apply when it starts.".to_string(), false),
+            Daemon::Running(info) => {
+                let detail = capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status));
+                (if info.recording { "Recording" } else { "Idle" }, info.game.clone(), detail, info.recording)
+            }
+        }
+    }
+
+    /// What the daemon says about a hotkey, and whether that is a problem.
+    fn key_note(&self, action: Action) -> Option<(String, bool)> {
+        let Daemon::Running(info) = &self.daemon else { return None };
+        // `save key ALT+F10: registered with Hyprland`
+        let (_, state) = info.keys[action as usize].split_once(": ")?;
+        (state != "not set").then(|| (capitalized(state), !state.starts_with("registered")))
+    }
+
+    fn compose(&self) -> Scene {
+        let fonts = &self.fonts;
+        let mut sketch = Sketch { fonts, scene: Scene::default(), hover: self.hover };
+        let right = WIDTH - PAD;
+        let wide = WIDTH - 2.0 * PAD;
+        let mut y = 30.0;
+
+        sketch.text(Face::Wordmark, 34.0, PAD, y + 18.0, WHITE, "Renver");
+        let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
+        sketch.ring(close, 1.0, if sketch.hovers(Control::Close) { WHITE } else { LINE });
+        sketch.centered(Face::SemiBold, 14.0, close, WHITE, "Close");
+        sketch.control(Control::Close, close);
+        sketch.scene.stops.push((Stop::Close, close));
+        y += 36.0 + 18.0;
+
+        let (headline, game, detail, lit) = self.status();
+        let light = Rect::new(PAD, y + 5.0, 10.0, 10.0);
+        if lit {
+            sketch.pill(light, PINK);
+        } else {
+            sketch.ring(light, 2.0, WHITE);
+        }
+        let after = PAD + 20.0 + sketch.text(Face::SemiBold, 15.0, PAD + 20.0, y + 10.0, WHITE, headline) + 10.0;
+        if let Some(game) = fonts.wrap(Face::Regular, 15.0, &game, right - after, 1).first() {
+            sketch.text(Face::Regular, 15.0, after, y + 10.0, PALE_PINK, game);
+        }
+        y += 20.0 + 8.0;
+        // Two lines are kept free, so the controls below do not move when
+        // the detail grows or shrinks.
+        for (line, text) in fonts.wrap(Face::Regular, 13.0, &detail, wide, 2).iter().enumerate() {
+            sketch.text(Face::Regular, 13.0, PAD, y + 9.0 + 19.0 * line as f32, GREY, text);
+        }
+        y += 38.0 + 14.0;
+        sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
+        y += 1.0 + 24.0;
+
+        sketch.text(Face::SemiBold, 15.0, PAD, y + 11.0, WHITE, "Buffer length");
+        let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(self.config.duration_secs));
+        sketch.text_ending(Face::Regular, 13.0, right - length - 12.0, y + 11.0, GREY, &format!("about {} of memory", memory_text(&self.config)));
+        y += 22.0 + 10.0;
+        let slider = Rect::new(PAD, y, wide, 28.0);
+        let track = Rect::new(PAD, y + 11.0, wide, 6.0);
+        let share = (self.config.duration_secs - MIN_SECS) as f32 / (MAX_SECS - MIN_SECS) as f32;
+        let centre = KNOB_START + share * KNOB_TRAVEL;
+        let knob = Rect::new(centre - KNOB / 2.0, y + 4.0, KNOB, KNOB);
+        sketch.pill(track, LINE);
+        sketch.pill(Rect::new(track.x, track.y, centre - track.x, track.h), DEEP_PINK);
+        sketch.pill(knob, PINK);
+        if self.drag || sketch.hovers(Control::Length) {
+            sketch.ring(knob.grown(3.0), 2.0, WHITE);
+        }
+        sketch.control(Control::Length, slider);
+        sketch.scene.stops.push((Stop::Length, slider));
+        y += 28.0 + 4.0;
+        sketch.text(Face::Regular, 13.0, PAD, y + 8.0, GREY, &length_text(MIN_SECS));
+        sketch.text_ending(Face::Regular, 13.0, right, y + 8.0, GREY, &length_text(MAX_SECS));
+        y += 16.0 + 22.0;
+
+        sketch.label(y, "Frame rate");
+        let running = &self.applied;
+        let fps = fps_choices(self.config.fps).into_iter().map(|fps| (Control::Fps(fps), fps.to_string(), Mark::of(fps == self.config.fps, fps == running.fps)));
+        sketch.choices(y, Stop::Fps, fps.collect());
+        y += ROW;
+
+        sketch.label(y, "Bitrate");
+        let amount = Rect::new(COLUMN + CONTROL, y, 104.0, CONTROL);
+        for (direction, x, limit) in [(-1, COLUMN, 1), (1, amount.right(), MAX_BITRATE)] {
+            let (control, rect) = (Control::Bitrate(direction), Rect::new(x, y, CONTROL, CONTROL));
+            let ink = if self.config.bitrate_mbps == limit { LINE } else { WHITE };
+            sketch.ring(rect, 1.0, if sketch.hovers(control) && ink == WHITE { WHITE } else { LINE });
+            let (centre, middle) = (rect.x + rect.w / 2.0, rect.middle());
+            sketch.pill(Rect::new(centre - 5.5, middle - 1.0, 11.0, 2.0), ink);
+            if direction > 0 {
+                sketch.pill(Rect::new(centre - 1.0, middle - 5.5, 2.0, 11.0), ink);
+            }
+            sketch.control(control, rect);
+        }
+        let bitrate_staged = self.config.bitrate_mbps != running.bitrate_mbps;
+        sketch.centered(Face::SemiBold, 14.0, amount, if bitrate_staged { PALE_PINK } else { WHITE }, &format!("{} Mbit/s", self.config.bitrate_mbps));
+        if bitrate_staged {
+            sketch.text(Face::Regular, 13.0, amount.right() + CONTROL + 12.0, amount.middle(), GREY, &format!("now {}", running.bitrate_mbps));
+        }
+        sketch.scene.stops.push((Stop::Bitrate, Rect::new(COLUMN, y, 2.0 * CONTROL + amount.w, CONTROL)));
+        y += ROW;
+
+        sketch.label(y, "Codec");
+        let codecs = CODECS.iter().enumerate().map(|(index, codec)| (Control::Codec(index), codec_label(codec).to_string(), Mark::of(*codec == self.config.codec, *codec == running.codec)));
+        sketch.choices(y, Stop::Codec, codecs.collect());
+        y += ROW;
+
+        // Each track is on or off by itself, so each keeps its outline.
+        sketch.label(y, "Audio tracks");
+        let mut x = COLUMN;
+        for track in Track::ALL {
+            let (control, text) = (Control::Track(track), track_label(track));
+            let mark = Mark::of(self.config.audio_tracks.contains(&track), running.audio_tracks.contains(&track));
+            let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, text) + 30.0, CONTROL);
+            match (mark, sketch.hovers(control)) {
+                (Mark::On, hovered) => sketch.pill(rect, if hovered { PALE_PINK } else { PINK }),
+                (Mark::Staged, _) => sketch.ring(rect, 2.0, PINK),
+                (Mark::Leaving, _) => sketch.pill(rect, DEEP_PINK),
+                (Mark::Off, hovered) => sketch.ring(rect, 1.0, if hovered { WHITE } else { LINE }),
+            }
+            sketch.centered(Face::SemiBold, 14.0, rect, mark.ink(GREY), text);
+            sketch.control(control, rect);
+            sketch.scene.stops.push((Stop::Track(track), rect));
+            x = rect.right() + 8.0;
+        }
+        y += ROW;
+
+        for action in Action::ALL {
+            let control = Control::Key(action);
+            sketch.label(y, if action == Action::Save { "Save clip key" } else { "Panel key" });
+            let waiting = self.capture == Some(action);
+            let (text, ink) = match self.key(action) {
+                _ if waiting => ("Press the new keys".to_string(), PALE_PINK),
+                Some(combo) => (combo.spaced(), WHITE),
+                None => ("None".to_string(), GREY),
+            };
+            let rect = Rect::new(COLUMN, y, (fonts.width(Face::SemiBold, 14.0, &text) + 32.0).max(120.0), CONTROL);
+            match waiting {
+                true => sketch.ring(rect, 2.0, PALE_PINK),
+                false => sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE }),
+            }
+            sketch.centered(Face::SemiBold, 14.0, rect, ink, &text);
+            sketch.control(control, rect);
+            sketch.scene.stops.push((Stop::Key(action), rect));
+            y += CONTROL + 6.0;
+            let note = match waiting {
+                true => Some(("Esc cancels. Backspace removes the key.".to_string(), false)),
+                false => self.key_note(action),
+            };
+            if let Some((note, problem)) = note {
+                for line in fonts.wrap(Face::Regular, 13.0, &note, right - COLUMN, 3) {
+                    sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, &line);
+                    y += 18.0;
+                }
+            }
+            y += ROW - CONTROL - 6.0;
+        }
+
+        y += 10.0;
+        sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
+        y += 1.0 + 22.0;
+
+        // Staged settings: what applying them costs, and the two ways out.
+        if self.staged {
+            let clears = self.guards();
+            for line in fonts.wrap(Face::Regular, 14.0, &self.warning(), wide, 3) {
+                sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { PALE_PINK } else { WHITE }, &line);
+                y += 20.0;
+            }
+            y += 10.0;
+            let label = if clears { "Apply and clear buffer" } else { "Apply" };
+            let apply = Rect::new(PAD, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
+            sketch.pill(apply, DEEP_PINK);
+            if sketch.hovers(Control::Apply) {
+                sketch.ring(apply, 2.0, PALE_PINK);
+            }
+            sketch.centered(Face::SemiBold, 14.0, apply, WHITE, label);
+            sketch.control(Control::Apply, apply);
+            sketch.scene.stops.push((Stop::Apply, apply));
+            let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, "Discard changes") + 36.0, CONTROL + 4.0);
+            sketch.ring(discard, 1.0, if sketch.hovers(Control::Discard) { WHITE } else { LINE });
+            sketch.centered(Face::SemiBold, 14.0, discard, WHITE, "Discard changes");
+            sketch.control(Control::Discard, discard);
+            sketch.scene.stops.push((Stop::Discard, discard));
+            y += apply.h + 22.0;
+        }
+
+        let save = Rect::new(PAD, y, 128.0, 44.0);
+        let (fill, ink) = match (self.recording(), sketch.hovers(Control::Save)) {
+            (false, _) => (LINE, GREY),
+            (true, true) => (PALE_PINK, BLACK),
+            (true, false) => (PINK, BLACK),
+        };
+        sketch.pill(save, fill);
+        sketch.centered(Face::SemiBold, 15.0, save, ink, "Save clip");
+        sketch.control(Control::Save, save);
+        sketch.scene.stops.push((Stop::Save, save));
+        let (note, ink) = match &self.note {
+            Some((note, true)) => (note.as_str(), PALE_PINK),
+            Some((note, false)) => (note.as_str(), WHITE),
+            None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
+            None => ("Esc closes this panel.", GREY),
+        };
+        let lines = fonts.wrap(Face::Regular, 13.0, note, right - save.right() - 18.0, 2);
+        for (line, text) in lines.iter().enumerate() {
+            let middle = save.middle() + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
+            sketch.text(Face::Regular, 13.0, save.right() + 18.0, middle, ink, text);
+        }
+        y += save.h + 30.0;
+
+        if let Some(rect) = self.focus.and_then(|stop| sketch.scene.stop(stop)) {
+            sketch.ring(rect.grown(4.0), 2.0, PALE_PINK);
+        }
+        sketch.scene.height = y;
+        sketch.scene
+    }
+
+    /// How much the panel is shrunk to fit the surface, and where its top
+    /// left corner sits, in logical pixels.
+    fn placement(&self) -> (f32, (f32, f32)) {
+        let (width, height) = self.surface;
+        let fit = ((width - 2.0 * MARGIN) / WIDTH).min((height - 2.0 * MARGIN) / self.scene.height).clamp(0.25, 1.0);
+        (fit, (((width - WIDTH * fit) / 2.0).round(), ((height - self.scene.height * fit) / 2.0).round()))
+    }
+
+    /// A point of the surface in panel units.
+    fn to_panel(&self, x: f32, y: f32) -> (f32, f32) {
+        let (fit, origin) = self.placement();
+        ((x - origin.0) / fit, (y - origin.1) / fit)
+    }
+
+    /// Draws the frame. Returns the part that can differ from the frame
+    /// before, or `None` when that is all of it.
+    pub fn paint(&mut self, frame: &mut Frame) -> Option<Damage> {
+        let (fit, origin) = self.placement();
+        let scale = frame.scale * fit;
+        let corner = (origin.0 * frame.scale, origin.1 * frame.scale);
+        let mut canvas = Canvas::new(frame.pixels, frame.width, frame.height);
+        canvas.clear(BLACK, DIM);
+        canvas.place(scale, corner);
+        let body = Rect::new(0.0, 0.0, WIDTH, self.scene.height);
+        canvas.pill(body, CORNER, BLACK);
+        canvas.ring(body, CORNER, 1.0, LINE);
+        for item in &self.scene.items {
+            match item {
+                Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
+                Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
+                Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
+            }
+        }
+        // The focus ring reaches a little past the body.
+        let here = Damage {
+            x: (corner.0 - 8.0 * scale).floor() as i32,
+            y: (corner.1 - 8.0 * scale).floor() as i32,
+            width: ((WIDTH + 16.0) * scale).ceil() as i32 + 1,
+            height: ((self.scene.height + 16.0) * scale).ceil() as i32 + 1,
+        };
+        let before = self.painted.replace((frame.width, frame.height, here));
+        match before {
+            Some((width, height, there)) if (width, height) == (frame.width, frame.height) => {
+                let (x, y) = (here.x.min(there.x), here.y.min(there.y));
+                let (right, bottom) = ((here.x + here.width).max(there.x + there.width), (here.y + here.height).max(there.y + there.height));
+                Some(Damage { x, y, width: right - x, height: bottom - y })
+            }
+            _ => None,
+        }
+    }
+
+    fn set_length(&mut self, secs: i64) -> bool {
+        let secs = secs.clamp(MIN_SECS as i64, MAX_SECS as i64) as u32;
+        let changed = secs != self.config.duration_secs;
+        self.config.duration_secs = secs;
+        changed
+    }
+
+    /// Moves the slider to the panel position `x`.
+    fn set_length_at(&mut self, x: f32) -> bool {
+        let share = ((x - KNOB_START) / KNOB_TRAVEL).clamp(0.0, 1.0);
+        let steps = (share * ((MAX_SECS - MIN_SECS) / STEP_SECS) as f32).round() as u32;
+        self.set_length((MIN_SECS + steps * STEP_SECS) as i64)
+    }
+
+    fn step_length(&mut self, steps: i32) -> bool {
+        self.set_length(self.config.duration_secs as i64 + steps as i64 * STEP_SECS as i64)
+    }
+
+    fn step_bitrate(&mut self, direction: i32) -> bool {
+        let bitrate = stepped_bitrate(self.config.bitrate_mbps, direction);
+        let changed = bitrate != self.config.bitrate_mbps;
+        self.config.bitrate_mbps = bitrate;
+        changed
+    }
+
+    /// Moves along a row of choices by `by`, staying inside it.
+    fn step_choice<T: PartialEq + Clone>(choices: &[T], current: &T, by: i32) -> Option<T> {
+        let at = choices.iter().position(|choice| choice == current)? as i32;
+        let next = (at + by).clamp(0, choices.len() as i32 - 1);
+        (next != at).then(|| choices[next as usize].clone())
+    }
+
+    fn press(&mut self, control: Control, x: f32, effects: &mut Vec<Effect>) {
+        match control {
+            Control::Close => effects.push(Effect::Close),
+            Control::Length => {
+                self.drag = true;
+                if self.set_length_at(x) {
+                    effects.push(Effect::ApplySoon(Scope::InPlace));
+                }
+            }
+            Control::Fps(fps) => {
+                if fps != self.config.fps {
+                    self.config.fps = fps;
+                    self.changed_recording(false, effects);
+                }
+            }
+            Control::Bitrate(direction) => {
+                if self.step_bitrate(direction) {
+                    self.changed_recording(true, effects);
+                }
+            }
+            Control::Codec(index) => {
+                if CODECS[index] != self.config.codec {
+                    self.config.codec = CODECS[index].to_string();
+                    self.changed_recording(false, effects);
+                }
+            }
+            Control::Track(track) => {
+                toggle_track(&mut self.config.audio_tracks, track);
+                self.changed_recording(false, effects);
+            }
+            Control::Apply => effects.push(Effect::Restart),
+            Control::Discard => self.discard(),
+            Control::Key(action) => {
+                self.capture = Some(action);
+                self.note = None;
+            }
+            Control::Save => effects.push(Effect::SaveClip),
+        }
+    }
+
+    /// Left and right arrows on the focused stop.
+    fn adjust(&mut self, by: i32, effects: &mut Vec<Effect>) {
+        if self.focus == Some(Stop::Length) {
+            if self.step_length(by) {
+                effects.push(Effect::ApplySoon(Scope::InPlace));
+            }
+            return;
+        }
+        let changed = match self.focus {
+            Some(Stop::Bitrate) => self.step_bitrate(by),
+            Some(Stop::Fps) => match Self::step_choice(&fps_choices(self.config.fps), &self.config.fps, by) {
+                Some(fps) => {
+                    self.config.fps = fps;
+                    true
+                }
+                None => false,
+            },
+            Some(Stop::Codec) => match Self::step_choice(&CODECS, &self.config.codec.as_str(), by) {
+                Some(codec) => {
+                    self.config.codec = codec.to_string();
+                    true
+                }
+                None => false,
+            },
+            Some(Stop::Track(track)) => {
+                if let Some(next) = Self::step_choice(&Track::ALL, &track, by) {
+                    self.focus = Some(Stop::Track(next));
+                }
+                false
+            }
+            _ => false,
+        };
+        if changed {
+            self.changed_recording(true, effects);
+        }
+    }
+
+    fn move_focus(&mut self, by: i32) {
+        let stops: Vec<Stop> = STOPS.into_iter().filter(|stop| self.staged || !matches!(stop, Stop::Apply | Stop::Discard)).collect();
+        let count = stops.len() as i32;
+        let next = match self.focus.and_then(|stop| stops.iter().position(|other| *other == stop)) {
+            Some(at) => (at as i32 + by).rem_euclid(count),
+            None if by > 0 => 0,
+            None => count - 1,
+        };
+        self.focus = Some(stops[next as usize]);
+    }
+
+    /// A key press while a hotkey waits for its new keys.
+    fn capture_key(&mut self, action: Action, press: KeyPress, effects: &mut Vec<Effect>) {
+        let bare = press.mods == Mods::default();
+        let other = Action::ALL[1 - action as usize];
+        let combo = match press.key {
+            Key::Escape if bare => {
+                self.capture = None;
+                return;
+            }
+            Key::Backspace | Key::Delete if bare => None,
+            _ => match Combo::new(press.mods, &press.name) {
+                Err(_) => return self.note = Some(("That key cannot be a hotkey.".to_string(), true)),
+                Ok(combo) if combo.blocks_typing() => return self.note = Some(("Add CTRL, ALT or SUPER, or use a function key.".to_string(), true)),
+                Ok(combo) if self.key(other).as_ref() == Some(&combo) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
+                Ok(combo) => Some(combo),
+            },
+        };
+        self.capture = None;
+        self.note = None;
+        if combo != self.key(action) {
+            self.set_key(action, combo.as_ref());
+            effects.push(Effect::Apply(Scope::InPlace));
+        }
+    }
+
+    fn key_press(&mut self, press: KeyPress, effects: &mut Vec<Effect>) {
+        if let Some(action) = self.capture {
+            return self.capture_key(action, press, effects);
+        }
+        match press.key {
+            Key::Escape => effects.push(Effect::Close),
+            Key::Tab | Key::Down => self.move_focus(1),
+            Key::BackTab | Key::Up => self.move_focus(-1),
+            Key::Left => self.adjust(-1, effects),
+            Key::Right => self.adjust(1, effects),
+            Key::Home | Key::End if self.focus == Some(Stop::Length) => {
+                if self.set_length(if press.key == Key::Home { MIN_SECS } else { MAX_SECS } as i64) {
+                    effects.push(Effect::ApplySoon(Scope::InPlace));
+                }
+            }
+            Key::Enter | Key::Space => match self.focus {
+                Some(Stop::Track(track)) => self.press(Control::Track(track), 0.0, effects),
+                Some(Stop::Key(action)) => self.press(Control::Key(action), 0.0, effects),
+                Some(Stop::Apply) => effects.push(Effect::Restart),
+                Some(Stop::Discard) => self.discard(),
+                Some(Stop::Save) => effects.push(Effect::SaveClip),
+                Some(Stop::Close) => effects.push(Effect::Close),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Takes one piece of input and says what follows from it.
+    pub fn input(&mut self, input: Input) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match input {
+            Input::PointerMove { x, y } => {
+                let (x, y) = self.to_panel(x, y);
+                if self.drag && self.set_length_at(x) {
+                    effects.push(Effect::ApplySoon(Scope::InPlace));
+                }
+                self.hover = if self.drag { Some(Control::Length) } else { self.scene.hit(x, y) };
+            }
+            Input::PointerLeave => self.hover = None,
+            Input::Press { x, y } => {
+                let (x, y) = self.to_panel(x, y);
+                // The pointer takes over from the keyboard.
+                self.focus = None;
+                self.capture = None;
+                self.hover = self.scene.hit(x, y);
+                match self.hover {
+                    Some(control) => self.press(control, x, &mut effects),
+                    // A press on the dimmed game around the panel closes it.
+                    None if !Rect::new(0.0, 0.0, WIDTH, self.scene.height).contains(x, y) => effects.push(Effect::Close),
+                    None => {}
+                }
+            }
+            Input::Release { x, y } => {
+                if std::mem::take(&mut self.drag) {
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+                let (x, y) = self.to_panel(x, y);
+                self.hover = self.scene.hit(x, y);
+            }
+            Input::Scroll { x, y, steps } => {
+                let (x, y) = self.to_panel(x, y);
+                match self.scene.hit(x, y) {
+                    Some(Control::Length) if self.step_length(steps) => effects.push(Effect::ApplySoon(Scope::InPlace)),
+                    Some(Control::Bitrate(_)) if (0..steps.abs()).fold(false, |changed, _| self.step_bitrate(steps.signum()) || changed) => self.changed_recording(true, &mut effects),
+                    _ => {}
+                }
+            }
+            Input::Key(press) => self.key_press(press, &mut effects),
+        }
+        self.rebuild();
+        effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running(recording: bool) -> Daemon {
+        Daemon::Running(Info::parse(&format!(
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland",
+            if recording { "recording" } else { "idle" }
+        )))
+    }
+
+    fn panel() -> Panel {
+        let mut panel = Panel::new(Config::default());
+        panel.resize(1920.0, 1080.0);
+        panel.set_daemon(running(true));
+        panel
+    }
+
+    /// The surface position of the middle of a control.
+    fn middle(panel: &Panel, control: Control) -> (f32, f32) {
+        let rect = panel.scene.hits.iter().find(|(other, _)| *other == control).unwrap_or_else(|| panic!("{control:?} is not shown")).1;
+        let (fit, origin) = panel.placement();
+        (origin.0 + (rect.x + rect.w / 2.0) * fit, origin.1 + rect.middle() * fit)
+    }
+
+    fn click(panel: &mut Panel, control: Control) -> Vec<Effect> {
+        let (x, y) = middle(panel, control);
+        let mut effects = panel.input(Input::Press { x, y });
+        effects.extend(panel.input(Input::Release { x, y }));
+        effects
+    }
+
+    fn key(key: Key) -> Input {
+        chord(key, Mods::default(), "")
+    }
+
+    fn chord(key: Key, mods: Mods, name: &str) -> Input {
+        Input::Key(KeyPress { key, mods, name: name.to_string() })
+    }
+
+    const ALT: Mods = Mods { ctrl: false, alt: true, shift: false, logo: false };
+
+    #[test]
+    fn every_control_is_there_and_answers_at_its_middle() {
+        let panel = panel();
+        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save];
+        expected.extend(FPS_CHOICES.map(Control::Fps));
+        expected.extend([0, 1, 2].map(Control::Codec));
+        expected.extend(Track::ALL.map(Control::Track));
+        expected.extend(Action::ALL.map(Control::Key));
+        for control in &expected {
+            let (x, y) = middle(&panel, *control);
+            let (x, y) = panel.to_panel(x, y);
+            assert_eq!(panel.scene.hit(x, y), Some(*control));
+        }
+        assert_eq!(panel.scene.hits.len(), expected.len());
+        for stop in STOPS {
+            let staged_only = matches!(stop, Stop::Apply | Stop::Discard);
+            assert_eq!(panel.scene.stop(stop).is_some(), !staged_only, "{stop:?} and its place for the focus ring");
+        }
+    }
+
+    #[test]
+    fn controls_stay_inside_the_panel_and_do_not_overlap() {
+        let panel = panel();
+        let hits = &panel.scene.hits;
+        for (index, (control, rect)) in hits.iter().enumerate() {
+            assert!(rect.x >= 0.0 && rect.right() <= WIDTH && rect.y >= 0.0 && rect.bottom() <= panel.scene.height, "{control:?} leaves the panel");
+            for (other, there) in &hits[index + 1..] {
+                let apart = rect.right() <= there.x || there.right() <= rect.x || rect.bottom() <= there.y || there.bottom() <= rect.y;
+                assert!(apart, "{control:?} overlaps {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_stays_between_the_margins() {
+        let mut panel = panel();
+        panel.set_note("saved /home/someone/Videos/clips/Hollow Knight Silksong/Replay_2026-12-22_18-04-59.mp4", false);
+        let mut info = Info::parse("state=idle\nstatus=cannot record: the capture helper is missing CAP_SYS_ADMIN, run: sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper and then start the daemon again");
+        info.keys = [
+            "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
+            "overlay key ALT+Z: not registered, your Hyprland config already binds ALT+Z".to_string(),
+        ];
+        panel.set_daemon(Daemon::Running(info));
+        let mut texts = 0;
+        for item in &panel.scene.items {
+            if let Item::Text { face, size, x, text, .. } = item {
+                let right = x + panel.fonts.width(*face, *size, text);
+                assert!(*x >= PAD - 0.5 && right <= WIDTH - PAD + 0.5, "{text:?} spans {x} to {right}");
+                texts += 1;
+            }
+        }
+        assert!(texts > 20);
+    }
+
+    #[test]
+    fn the_slider_covers_five_seconds_through_five_minutes_in_steps_of_five() {
+        let mut panel = panel();
+        let (fit, origin) = panel.placement();
+        assert_eq!(fit, 1.0);
+        let (_, y) = middle(&panel, Control::Length);
+        let at = |share: f32| origin.0 + KNOB_START + share * KNOB_TRAVEL;
+        assert_eq!(panel.input(Input::Press { x: at(0.0), y }), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.duration_secs, 5);
+        // Dragging goes on outside the slider, and past its ends.
+        assert_eq!(panel.input(Input::PointerMove { x: at(0.5), y: y + 200.0 }), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.duration_secs, 155);
+        panel.input(Input::PointerMove { x: at(2.0), y });
+        assert_eq!(panel.config.duration_secs, 300);
+        panel.input(Input::PointerMove { x: at(0.26), y });
+        assert_eq!(panel.config.duration_secs % 5, 0);
+        // Letting go writes the setting at once.
+        assert_eq!(panel.input(Input::Release { x: at(0.26), y }), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.input(Input::PointerMove { x: at(0.9), y }), []);
+        assert_eq!(panel.config.duration_secs, 80);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_slider_and_the_bitrate() {
+        let mut panel = panel();
+        let (x, y) = middle(&panel, Control::Length);
+        panel.config.duration_secs = 30;
+        assert_eq!(panel.input(Input::Scroll { x, y, steps: 2 }), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.duration_secs, 40);
+        panel.input(Input::Scroll { x, y, steps: -100 });
+        assert_eq!(panel.config.duration_secs, 5);
+        assert_eq!(panel.input(Input::Scroll { x, y, steps: -1 }), []);
+        let (x, y) = middle(&panel, Control::Bitrate(1));
+        panel.input(Input::Scroll { x, y, steps: -2 });
+        assert_eq!(panel.config.bitrate_mbps, 10);
+    }
+
+    #[test]
+    fn clicks_change_frame_rate_codec_bitrate_and_tracks() {
+        // Nothing records, so there is no buffer to lose and no need to ask.
+        let mut panel = panel();
+        panel.set_daemon(running(false));
+        assert_eq!(click(&mut panel, Control::Fps(144)), [Effect::Apply(Scope::All)]);
+        assert_eq!(panel.config.fps, 144);
+        assert_eq!(click(&mut panel, Control::Fps(144)), []);
+        assert_eq!(click(&mut panel, Control::Codec(1)), [Effect::Apply(Scope::All)]);
+        assert_eq!(panel.config.codec, "hevc");
+        assert_eq!(click(&mut panel, Control::Bitrate(1)), [Effect::ApplySoon(Scope::All)]);
+        assert_eq!(panel.config.bitrate_mbps, 25);
+        assert_eq!(click(&mut panel, Control::Track(Track::Mic)), [Effect::Apply(Scope::All)]);
+        assert!(!panel.staged && panel.scene.stop(Stop::Apply).is_none());
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Background, Track::Mic]);
+        click(&mut panel, Control::Track(Track::Game));
+        assert_eq!(panel.config.audio_tracks, [Track::Background, Track::Mic]);
+        click(&mut panel, Control::Track(Track::Game));
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Background, Track::Mic]);
+        assert_eq!(click(&mut panel, Control::Save), [Effect::SaveClip]);
+        assert_eq!(click(&mut panel, Control::Close), [Effect::Close]);
+    }
+
+    #[test]
+    fn a_hand_ordered_track_list_keeps_its_order() {
+        let mut tracks = vec![Track::Mic, Track::Game];
+        toggle_track(&mut tracks, Track::Background);
+        assert_eq!(tracks, [Track::Mic, Track::Game, Track::Background]);
+    }
+
+    #[test]
+    fn bitrate_steps_through_one_and_the_multiples_of_five() {
+        assert_eq!(stepped_bitrate(1, 1), 5);
+        assert_eq!(stepped_bitrate(20, 1), 25);
+        assert_eq!(stepped_bitrate(22, 1), 25);
+        assert_eq!(stepped_bitrate(300, 1), 300);
+        assert_eq!(stepped_bitrate(22, -1), 20);
+        assert_eq!(stepped_bitrate(20, -1), 15);
+        assert_eq!(stepped_bitrate(5, -1), 1);
+        assert_eq!(stepped_bitrate(1, -1), 1);
+    }
+
+    #[test]
+    fn a_frame_rate_from_the_config_file_joins_the_choices() {
+        assert_eq!(fps_choices(60), FPS_CHOICES);
+        assert_eq!(fps_choices(75), [30, 60, 75, 120, 144, 240]);
+    }
+
+    #[test]
+    fn a_press_outside_the_panel_closes_it_and_one_on_its_ground_does_not() {
+        let mut panel = panel();
+        assert_eq!(panel.input(Input::Press { x: 20.0, y: 20.0 }), [Effect::Close]);
+        let (_, origin) = panel.placement();
+        assert_eq!(panel.input(Input::Press { x: origin.0 + 8.0, y: origin.1 + 40.0 }), []);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_and_changes_every_setting() {
+        let mut panel = panel();
+        assert_eq!(panel.input(key(Key::Tab)), []);
+        assert_eq!(panel.focus, Some(Stop::Length));
+        assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.duration_secs, 295);
+        panel.input(key(Key::Home));
+        assert_eq!(panel.config.duration_secs, 5);
+        panel.input(key(Key::Tab));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.fps, 120);
+        panel.input(key(Key::Down));
+        panel.input(key(Key::Left));
+        assert_eq!(panel.config.bitrate_mbps, 15);
+        panel.input(key(Key::Tab));
+        panel.input(key(Key::Right));
+        panel.input(key(Key::Right));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.codec, "av1");
+        panel.input(key(Key::Tab));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.focus, Some(Stop::Track(Track::Background)));
+        assert_eq!(panel.input(key(Key::Space)), []);
+        assert_eq!(panel.config.audio_tracks, [Track::Game]);
+        panel.input(key(Key::BackTab));
+        assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
+        // A recording runs, so all of that is staged, and the two buttons
+        // for staged settings sit between the hotkeys and "Save clip".
+        for _ in 0..5 {
+            panel.input(key(Key::Tab));
+        }
+        assert_eq!(panel.focus, Some(Stop::Apply));
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Discard));
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Save));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::SaveClip]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Close]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Length), "the focus wraps around");
+        assert_eq!(panel.input(key(Key::Escape)), [Effect::Close]);
+    }
+
+    #[test]
+    fn a_hotkey_is_set_by_clicking_it_and_pressing_the_new_keys() {
+        let mut panel = panel();
+        assert_eq!(click(&mut panel, Control::Key(Action::Save)), []);
+        assert!(panel.captures_keys());
+        // A letter alone would swallow typing, and ALT+Z is the other hotkey.
+        assert_eq!(panel.input(chord(Key::Other, Mods::default(), "k")), []);
+        assert_eq!(panel.input(chord(Key::Other, ALT, "z")), []);
+        assert!(panel.captures_keys());
+        assert_eq!(panel.note.as_ref().unwrap().0, "ALT+Z is already the overlay key.");
+        assert_eq!(panel.input(chord(Key::Other, Mods { ctrl: true, ..ALT }, "F9")), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.config.save_key, "CTRL+ALT+F9");
+        assert!(!panel.captures_keys() && panel.note.is_none());
+        // Escape here means "leave the key as it is", not "close".
+        panel.input(key(Key::Tab));
+        panel.focus = Some(Stop::Key(Action::Overlay));
+        panel.input(key(Key::Enter));
+        assert!(panel.captures_keys());
+        assert_eq!(panel.input(chord(Key::Escape, Mods::default(), "Escape")), []);
+        assert_eq!(panel.config.overlay_key, "ALT+Z");
+        // Backspace removes the key.
+        panel.input(key(Key::Enter));
+        assert_eq!(panel.input(chord(Key::Backspace, Mods::default(), "BackSpace")), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.config.overlay_key, "");
+        assert_eq!(panel.config.overlay_key(), None);
+    }
+
+    #[test]
+    fn a_small_screen_shrinks_the_panel_and_clicks_still_land() {
+        let mut panel = panel();
+        panel.resize(800.0, 480.0);
+        let (fit, origin) = panel.placement();
+        assert!(fit < 1.0 && origin.1 >= MARGIN - 1.0, "fit {fit}, origin {origin:?}");
+        assert!(origin.1 + panel.scene.height * fit <= 480.0 - MARGIN + 1.0);
+        assert_eq!(click(&mut panel, Control::Fps(30)), []);
+        assert_eq!(panel.config.fps, 30);
+    }
+
+    #[test]
+    fn the_status_names_the_game_and_the_daemon() {
+        let mut panel = panel();
+        assert_eq!(panel.status(), ("Recording", "Hollow Knight Silksong".to_string(), "HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB".to_string(), true));
+        panel.set_daemon(Daemon::Running(Info::parse("state=idle\ngame=\nstatus=not recording, no game is running")));
+        assert_eq!(panel.status(), ("Idle", String::new(), "Not recording, no game is running".to_string(), false));
+        panel.set_daemon(Daemon::NotRunning);
+        assert_eq!(panel.status().0, "Daemon not running");
+    }
+
+    #[test]
+    fn a_hotkey_the_compositor_did_not_take_gets_its_reason_shown() {
+        let mut panel = panel();
+        assert_eq!(panel.key_note(Action::Save), Some(("Registered with Hyprland".to_string(), false)));
+        let before = panel.scene.height;
+        let mut info = Info::parse("state=idle\nsave=save key: not set");
+        info.keys[1] = "overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string();
+        panel.set_daemon(Daemon::Running(info));
+        assert_eq!(panel.key_note(Action::Save), None);
+        assert_eq!(panel.key_note(Action::Overlay), Some(("Not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string(), true)));
+        assert!(panel.scene.height > before - 18.0);
+        assert!(panel.take_stale());
+        assert!(!panel.take_stale());
+    }
+
+    #[test]
+    fn lengths_and_memory_read_as_a_person_would_say_them() {
+        assert_eq!(length_text(5), "5 s");
+        assert_eq!(length_text(60), "1 min");
+        assert_eq!(length_text(150), "2 min 30 s");
+        assert_eq!(memory_text(&Config::default()), "750 MB");
+        assert_eq!(memory_text(&Config { bitrate_mbps: 50, ..Config::default() }), "1.9 GB");
+    }
+
+    /// Paints the panel at `scale` over a stand-in for a game.
+    fn painted(panel: &mut Panel, scale: f32) -> (usize, usize, Vec<u32>, Option<Damage>) {
+        let (width, height) = ((panel.surface.0 * scale) as usize, (panel.surface.1 * scale) as usize);
+        let mut pixels = vec![0u32; width * height];
+        let damage = panel.paint(&mut Frame { pixels: &mut pixels, width, height, scale });
+        (width, height, pixels, damage)
+    }
+
+    /// Writes a painted frame as a PPM picture into the folder named by
+    /// `NVR_PANEL_SHOTS`, for looking at the panel without a display.
+    fn shot(name: &str, panel: &mut Panel, scale: f32) {
+        let Some(folder) = std::env::var_os("NVR_PANEL_SHOTS") else { return };
+        let (width, height, pixels, _) = painted(panel, scale);
+        let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
+        for (index, pixel) in pixels.iter().enumerate() {
+            // The game: a slow gradient, seen through what the panel leaves.
+            let (x, y) = (index % width, index / width);
+            let game = [90 + 120 * x / width, 110 + 60 * y / height, 150 - 70 * x / width];
+            let rest = 255 - (pixel >> 24) as usize;
+            data.extend([16, 8, 0].iter().zip(game).map(|(shift, under)| ((pixel >> shift & 0xff) as usize + under * rest / 255) as u8));
+        }
+        std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), data).unwrap();
+    }
+
+    #[test]
+    fn the_panel_paints_its_colours_over_a_dimmed_game() {
+        let mut panel = panel();
+        let (width, _, pixels, damage) = painted(&mut panel, 1.0);
+        assert_eq!(damage, None, "the first frame is new all over");
+        let at = |x: f32, y: f32| pixels[y as usize * width + x as usize];
+        assert_eq!(at(5.0, 5.0), 0x9903_0303, "the game is dimmed, not hidden");
+        let (_, origin) = panel.placement();
+        assert_eq!(at(origin.0 + 12.0, origin.1 + 60.0), 0xff05_0505, "the panel is black");
+        let (x, y) = middle(&panel, Control::Save);
+        assert_eq!(at(x - 55.0, y), 0xffff_2e88, "the save button is pink while recording");
+        let (x, y) = middle(&panel, Control::Fps(60));
+        assert_eq!(at(x - 14.0, y - 10.0), 0xffff_2e88, "the chosen frame rate is a pink pill");
+        let (x, y) = middle(&panel, Control::Fps(30));
+        assert_eq!(at(x - 14.0, y - 10.0), 0xff05_0505, "the others are bare text");
+        // A second frame only differs where the panel is.
+        let damage = painted(&mut panel, 1.0).3.unwrap();
+        assert!(damage.x > 600 && damage.width < 700 && damage.y > 0, "{damage:?}");
+        shot("recording", &mut panel, 1.0);
+        shot("recording-at-2x", &mut panel, 2.0);
+    }
+
+    /// A daemon that records with the default settings and holds 42 s.
+    fn recording_with_defaults() -> Daemon {
+        let Daemon::Running(mut info) = running(true) else { unreachable!() };
+        let more = Info::parse("fps=60\nbitrate_mbps=20\ncodec=h264\naudio_tracks=game,background\nbuffered=42");
+        (info.fps, info.bitrate_mbps, info.codec, info.audio_tracks, info.buffered) = (more.fps, more.bitrate_mbps, more.codec, more.audio_tracks, more.buffered);
+        Daemon::Running(info)
+    }
+
+    fn texts(panel: &Panel) -> Vec<String> {
+        panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn info_carries_the_running_settings_and_the_buffer() {
+        let info = Info::parse("state=recording\nfps=120\nbitrate_mbps=35\ncodec=hevc\naudio_tracks=mic,game\nbuffered=42");
+        assert_eq!((info.fps, info.bitrate_mbps, info.codec.as_deref(), info.buffered), (Some(120), Some(35), Some("hevc"), Some(42)));
+        assert_eq!(info.audio_tracks, Some(vec![Track::Mic, Track::Game]));
+        assert_eq!(Info::parse("audio_tracks=").audio_tracks, Some(Vec::new()));
+        // An answer without them, or with ones that make no sense, says nothing.
+        let old = Info::parse("state=idle\ncodec=vp9\naudio_tracks=desktop\nfps=fast");
+        assert_eq!((old.fps, old.codec, old.audio_tracks, old.buffered), (None, None, None, None));
+    }
+
+    #[test]
+    fn settings_that_restart_recording_are_staged_while_a_buffer_is_at_stake() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        let height = panel.scene.height;
+        for control in [Control::Fps(144), Control::Codec(1), Control::Bitrate(1), Control::Track(Track::Mic)] {
+            assert_eq!(click(&mut panel, control), [], "{control:?} must not write or reload anything");
+        }
+        let (x, y) = middle(&panel, Control::Bitrate(1));
+        assert_eq!(panel.input(Input::Scroll { x, y, steps: 1 }), []);
+        panel.focus = Some(Stop::Fps);
+        assert_eq!(panel.input(key(Key::Right)), []);
+        assert!(panel.staged);
+        // The controls show the staged choice.
+        assert_eq!((panel.config.fps, panel.config.codec.as_str(), panel.config.bitrate_mbps), (240, "hevc", 30));
+        assert_eq!(panel.config.audio_tracks, [Track::Game, Track::Background, Track::Mic]);
+        // The warning names what is lost, and the two buttons are there to
+        // press and to reach with Tab.
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("Applying restarts recording and clears the 42 s in the"), "{shown}");
+        assert!(shown.contains("Apply and clear buffer") && shown.contains("Discard changes") && shown.contains("now 20"), "{shown}");
+        assert!(panel.scene.height > height);
+        for (control, stop) in [(Control::Apply, Stop::Apply), (Control::Discard, Stop::Discard)] {
+            let (x, y) = middle(&panel, control);
+            let (x, y) = panel.to_panel(x, y);
+            assert_eq!(panel.scene.hit(x, y), Some(control));
+            assert!(panel.scene.stop(stop).is_some());
+        }
+        // The amount follows the buffer as it grows.
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        info.buffered = Some(95);
+        panel.set_daemon(Daemon::Running(info));
+        assert!(texts(&panel).join(" ").contains("clears the 1 min 35 s in the"));
+        assert!(panel.staged);
+        // "Save clip" still works, so the buffer can be kept first.
+        assert_eq!(click(&mut panel, Control::Save), [Effect::SaveClip]);
+        assert!(panel.staged);
+    }
+
+    #[test]
+    fn a_choice_is_marked_as_running_staged_or_on_its_way_out() {
+        assert_eq!([Mark::of(true, true), Mark::of(true, false), Mark::of(false, true), Mark::of(false, false)], [Mark::On, Mark::Staged, Mark::Leaving, Mark::Off]);
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        let fills = |panel: &Panel, control: Control| {
+            let rect = panel.scene.hits.iter().find(|(other, _)| *other == control).unwrap().1;
+            panel.scene.items.iter().filter_map(|item| match item {
+                Item::Pill { rect: there, color } if *there == rect => Some(("pill", *color)),
+                Item::Ring { rect: there, color, .. } if *there == rect => Some(("ring", *color)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(fills(&panel, Control::Fps(60)), [("pill", PINK)]);
+        click(&mut panel, Control::Fps(144));
+        panel.input(Input::PointerLeave);
+        assert_eq!(fills(&panel, Control::Fps(60)), [("pill", DEEP_PINK)], "what still runs");
+        assert_eq!(fills(&panel, Control::Fps(144)), [("ring", PINK)], "what is staged");
+        click(&mut panel, Control::Track(Track::Game));
+        click(&mut panel, Control::Track(Track::Mic));
+        panel.input(Input::PointerLeave);
+        assert_eq!(fills(&panel, Control::Track(Track::Game)), [("pill", DEEP_PINK)]);
+        assert_eq!(fills(&panel, Control::Track(Track::Mic)), [("ring", PINK)]);
+        assert_eq!(fills(&panel, Control::Track(Track::Background)), [("pill", PINK)]);
+    }
+
+    #[test]
+    fn discarding_returns_the_controls_to_what_runs() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Fps(144));
+        click(&mut panel, Control::Track(Track::Mic));
+        // The buffer length is not staged and survives the discard.
+        panel.config.duration_secs = 30;
+        assert_eq!(click(&mut panel, Control::Discard), []);
+        assert!(!panel.staged);
+        assert_eq!(panel.config, Config { duration_secs: 30, ..Config::default() });
+        assert!(panel.scene.stop(Stop::Apply).is_none() && panel.scene.hit_of(Control::Discard).is_none());
+        // With the keyboard, and the focus does not stay on a button that is gone.
+        click(&mut panel, Control::Codec(2));
+        panel.focus = Some(Stop::Discard);
+        assert_eq!(panel.input(key(Key::Enter)), []);
+        assert_eq!((panel.config.codec.as_str(), panel.staged, panel.focus), ("h264", false, Some(Stop::Save)));
+        // Setting a staged control back by hand is the same as discarding.
+        click(&mut panel, Control::Fps(30));
+        assert!(panel.staged);
+        click(&mut panel, Control::Fps(60));
+        assert!(!panel.staged);
+    }
+
+    #[test]
+    fn applying_asks_for_the_restart_and_keeps_the_stage_until_it_is_done() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Fps(144));
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        assert_eq!(panel.to_write(Scope::All).fps, 144);
+        // Still staged: the daemon has not answered. A failed reload leaves it so.
+        assert!(panel.staged);
+        panel.set_note("the daemon answered: no", true);
+        panel.set_daemon(recording_with_defaults());
+        assert!(panel.staged && panel.config.fps == 144);
+        // Done: nothing is staged, and the pill is plain again.
+        let applied = panel.to_write(Scope::All);
+        panel.mark_applied(&applied);
+        assert!(!panel.staged && panel.config.fps == 144 && panel.scene.stop(Stop::Apply).is_none());
+        // The same with the keyboard.
+        click(&mut panel, Control::Codec(1));
+        panel.focus = Some(Stop::Apply);
+        assert_eq!(panel.input(key(Key::Space)), [Effect::Restart]);
+        // The daemon reporting the new settings also ends the stage.
+        let Daemon::Running(mut info) = recording_with_defaults() else { unreachable!() };
+        (info.fps, info.codec) = (Some(144), Some("hevc".to_string()));
+        panel.set_daemon(Daemon::Running(info));
+        assert!(!panel.staged);
+        assert_eq!(panel.focus, Some(Stop::Save));
+    }
+
+    #[test]
+    fn an_in_place_change_while_settings_are_staged_writes_only_itself() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Fps(144));
+        click(&mut panel, Control::Bitrate(1));
+        click(&mut panel, Control::Track(Track::Mic));
+        panel.focus = Some(Stop::Length);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
+        click(&mut panel, Control::Key(Action::Save));
+        assert_eq!(panel.input(chord(Key::Other, Mods { ctrl: true, ..ALT }, "F9")), [Effect::Apply(Scope::InPlace)]);
+        // What goes to the file holds the new length and key and the running
+        // frame rate, bitrate and tracks. The stage is untouched.
+        let written = panel.to_write(Scope::InPlace);
+        assert_eq!(written, Config { duration_secs: 295, save_key: "CTRL+ALT+F9".to_string(), ..Config::default() });
+        assert!(panel.staged);
+        assert_eq!((panel.config.fps, panel.config.bitrate_mbps, panel.config.audio_tracks.len()), (144, 25, 3));
+        // Written into a file, the keys of the staged settings do not appear.
+        let text = written.merged_into("", Scope::InPlace).unwrap();
+        assert_eq!(text, "duration_secs = 295\nsave_key = \"CTRL+ALT+F9\"\n");
+    }
+
+    #[test]
+    fn closing_with_staged_settings_applies_nothing() {
+        for close in [Input::Key(KeyPress { key: Key::Escape, mods: Mods::default(), name: "Escape".to_string() }), Input::Press { x: 20.0, y: 20.0 }] {
+            let mut panel = panel();
+            panel.set_daemon(recording_with_defaults());
+            click(&mut panel, Control::Fps(144));
+            assert_eq!(panel.input(close), [Effect::Close]);
+        }
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Codec(2));
+        assert_eq!(click(&mut panel, Control::Close), [Effect::Close]);
+        // All that closing can still write is what changes in place.
+        assert_eq!(panel.to_write(Scope::InPlace), Config::default());
+    }
+
+    #[test]
+    fn without_a_buffer_nothing_is_staged_and_a_late_recording_holds_the_change() {
+        for daemon in [Daemon::NotRunning, running(false)] {
+            let mut panel = panel();
+            panel.set_daemon(daemon);
+            assert_eq!(click(&mut panel, Control::Fps(144)), [Effect::Apply(Scope::All)]);
+            assert!(!panel.staged && !panel.hold());
+            // A recording started before the change went out: it is held.
+            panel.set_daemon(recording_with_defaults());
+            assert!(panel.hold() && panel.staged);
+            assert_eq!(panel.to_write(Scope::InPlace).fps, 60);
+        }
+        // Before the daemon has answered at all, the change waits.
+        let mut panel = Panel::new(Config::default());
+        panel.resize(1920.0, 1080.0);
+        assert_eq!(click(&mut panel, Control::Fps(144)), []);
+        assert!(panel.staged);
+        // Staged while recording, then the game closed: still not applied
+        // by itself, and the words say that nothing is lost now.
+        panel.set_daemon(running(false));
+        assert!(panel.staged);
+        let shown = texts(&panel).join(" ");
+        assert!(shown.contains("not applied yet") && !shown.contains("Apply and clear buffer"), "{shown}");
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+    }
+
+    #[test]
+    fn the_staged_state_paints() {
+        let mut panel = panel();
+        panel.set_daemon(recording_with_defaults());
+        click(&mut panel, Control::Fps(144));
+        click(&mut panel, Control::Bitrate(1));
+        click(&mut panel, Control::Codec(1));
+        click(&mut panel, Control::Track(Track::Game));
+        click(&mut panel, Control::Track(Track::Mic));
+        panel.input(Input::PointerLeave);
+        shot("staged-settings", &mut panel, 1.0);
+        panel.resize(800.0, 480.0);
+        shot("staged-settings-small-screen", &mut panel, 1.0);
+        let (fit, origin) = panel.placement();
+        assert!(origin.1 + panel.scene.height * fit <= 480.0 - MARGIN + 1.0);
+    }
+
+    #[test]
+    fn the_other_states_paint_too() {
+        let mut panel = panel();
+        panel.set_daemon(Daemon::NotRunning);
+        shot("daemon-not-running", &mut panel, 1.0);
+
+        let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running");
+        info.keys = [
+            "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
+            "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay".to_string(),
+        ];
+        panel.set_daemon(Daemon::Running(info));
+        panel.config = Config { duration_secs: 45, fps: 75, bitrate_mbps: 1, codec: "av1".to_string(), audio_tracks: vec![Track::Mic], ..Config::default() };
+        panel.applied = panel.config.clone();
+        panel.rebuild();
+        shot("idle-on-another-desktop", &mut panel, 1.0);
+
+        let mut panel = self::panel();
+        click(&mut panel, Control::Key(Action::Overlay));
+        panel.input(chord(Key::Other, ALT, "F10"));
+        shot("waiting-for-keys", &mut panel, 1.0);
+
+        let mut panel = self::panel();
+        panel.config.save_key = String::new();
+        panel.set_note("saved /home/someone/Videos/clips/Hollow Knight Silksong/Replay_2026-12-22_18-04-59.mp4", false);
+        for _ in 0..3 {
+            panel.input(key(Key::Tab));
+        }
+        let (x, y) = middle(&panel, Control::Track(Track::Mic));
+        panel.input(Input::PointerMove { x, y });
+        shot("keyboard-focus-and-hover", &mut panel, 1.0);
+
+        panel.resize(800.0, 480.0);
+        shot("small-screen", &mut panel, 1.0);
+        let (width, height, pixels, _) = painted(&mut panel, 1.0);
+        assert_eq!((width, height), (800, 480));
+        assert!(pixels.contains(&0xffff_2e88));
+    }
+}

@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.1.0-alpha builds the programs and publishes them.
+# Pushing a tag such as v0.1.1-alpha builds the programs and publishes them.
 on:
   push:
     tags: ["v*"]

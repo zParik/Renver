@@ -114,20 +114,30 @@ impl Recorder {
         }
     }
 
+    /// Applies the settings that do not need a new session: the buffer
+    /// length and the output folder.
+    pub fn retune(&mut self, config: &Config) {
+        self.shared.ring.lock().unwrap().set_window(config.duration_secs);
+        self.window_secs = config.duration_secs;
+        self.output_dir = config.output_dir();
+    }
+
     /// False once capture has failed and the session should be discarded.
     pub fn is_alive(&self) -> bool {
         !self.shared.stop.load(Ordering::Relaxed)
     }
 
     pub fn status(&self) -> String {
-        let ring = self.shared.ring.lock().unwrap();
-        format!(
-            "recording {}, buffered {:.0} of {} s, {} MiB",
-            self.streams.video.description,
-            ring.buffered_secs().min(self.window_secs as f64),
-            self.window_secs,
-            ring.bytes() / (1024 * 1024),
-        )
+        let buffered = self.buffered_secs();
+        let megabytes = self.shared.ring.lock().unwrap().bytes() / (1024 * 1024);
+        format!("recording {}, buffered {buffered} of {} s, {megabytes} MiB", self.streams.video.description, self.window_secs)
+    }
+
+    /// Seconds of video that a clip saved now would hold: what is lost when
+    /// the recording starts over.
+    pub fn buffered_secs(&self) -> u32 {
+        let held = self.shared.ring.lock().unwrap().buffered_secs();
+        held.min(self.window_secs as f64).round() as u32
     }
 
     /// Writes the current buffer to a new clip in the folder of `game`, on a

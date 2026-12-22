@@ -1,0 +1,322 @@
+//! Drawing for the settings panel: pills, rings and text, into a buffer of
+//! 32-bit pixels with premultiplied alpha.
+
+use std::collections::HashMap;
+
+use fontdue::{Font, FontSettings, Metrics};
+
+/// A colour as 0xRRGGBB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub u32);
+
+pub const BLACK: Color = Color(0x050505);
+pub const PINK: Color = Color(0xff2e88);
+pub const DEEP_PINK: Color = Color(0xa80f55);
+pub const PALE_PINK: Color = Color(0xffc2dd);
+pub const WHITE: Color = Color(0xf7f7f8);
+pub const GREY: Color = Color(0xa0a0a8);
+/// Hairlines and the outlines of controls that are off.
+pub const LINE: Color = Color(0x2c2c31);
+
+/// A rectangle in panel units.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn middle(self) -> f32 {
+        self.y + self.h / 2.0
+    }
+
+    pub fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    /// The rectangle grown by `by` on every side; shrunk when negative.
+    pub fn grown(self, by: f32) -> Self {
+        Self::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by)
+    }
+}
+
+/// The cuts of Archivo that ship inside the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    Regular,
+    SemiBold,
+    /// Semi-condensed extra bold, for the wordmark.
+    Wordmark,
+}
+
+pub struct Fonts {
+    faces: [Font; 3],
+    /// Height of a capital letter as a share of the font size, per face.
+    caps: [f32; 3],
+    /// Rendered glyphs by face, character and pixel size.
+    glyphs: HashMap<(Face, char, u32), (Metrics, Vec<u8>)>,
+}
+
+impl Fonts {
+    pub fn new() -> Self {
+        let load = |bytes: &[u8]| Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
+        let faces = [
+            load(include_bytes!("../../assets/Archivo-Regular.ttf")),
+            load(include_bytes!("../../assets/Archivo-SemiBold.ttf")),
+            load(include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf")),
+        ];
+        let caps = [0, 1, 2].map(|face: usize| faces[face].metrics('H', 1000.0).height as f32 / 1000.0);
+        Self { faces, caps, glyphs: HashMap::new() }
+    }
+
+    /// Width of `text` set at `size`.
+    pub fn width(&self, face: Face, size: f32, text: &str) -> f32 {
+        let font = &self.faces[face as usize];
+        text.chars().map(|character| font.metrics(character, size).advance_width).sum()
+    }
+
+    /// Height of a capital letter at `size`.
+    pub fn cap_height(&self, face: Face, size: f32) -> f32 {
+        self.caps[face as usize] * size
+    }
+
+    /// Breaks `text` at spaces into at most `lines` lines no wider than
+    /// `width`. What does not fit is cut, and the last line then ends in
+    /// three dots.
+    pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut words = text.split_whitespace();
+        while let Some(word) = words.next() {
+            let fits = out.last().is_some_and(|line| self.width(face, size, &format!("{line} {word}")) <= width);
+            let full = out.len() >= lines;
+            match out.last_mut() {
+                Some(line) if fits => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                Some(line) if full => {
+                    // Out of lines: `word` and the rest are dropped.
+                    line.push_str(" …");
+                    words.by_ref().for_each(drop);
+                }
+                _ => out.push(word.to_string()),
+            }
+        }
+        for line in &mut out {
+            // A single word longer than the line, or a line the dots pushed over.
+            if self.width(face, size, line) > width {
+                let mut kept: Vec<char> = line.trim_end_matches('…').trim_end().chars().collect();
+                while !kept.is_empty() && self.width(face, size, &kept.iter().chain(['…'].iter()).collect::<String>()) > width {
+                    kept.pop();
+                }
+                *line = kept.iter().collect::<String>().trim_end().to_string() + "…";
+            }
+        }
+        out
+    }
+
+    fn glyph(&mut self, face: Face, character: char, pixels: f32) -> &(Metrics, Vec<u8>) {
+        let font = &self.faces[face as usize];
+        self.glyphs.entry((face, character, pixels.to_bits())).or_insert_with(|| font.rasterize(character, pixels))
+    }
+}
+
+/// A pixel buffer to draw the panel into. Shapes are given in panel units and
+/// placed by `scale` and `origin`.
+pub struct Canvas<'a> {
+    pixels: &'a mut [u32],
+    width: usize,
+    height: usize,
+    /// Buffer pixels per panel unit.
+    scale: f32,
+    /// Buffer position of the panel's top left corner.
+    origin: (f32, f32),
+}
+
+/// Lays `color`, seen through `alpha` of 255, over the pixel.
+#[inline]
+fn blend(pixel: &mut u32, color: Color, alpha: u32) {
+    if alpha >= 255 {
+        *pixel = 0xff00_0000 | color.0;
+        return;
+    }
+    let (under, rest) = (*pixel, 255 - alpha);
+    let mix = |shift: u32, source: u32| ((source * alpha + (under >> shift & 0xff) * rest + 127) / 255) << shift;
+    *pixel = mix(24, 255) | mix(16, color.0 >> 16 & 0xff) | mix(8, color.0 >> 8 & 0xff) | mix(0, color.0 & 0xff);
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(pixels: &'a mut [u32], width: usize, height: usize) -> Self {
+        assert_eq!(pixels.len(), width * height);
+        Self { pixels, width, height, scale: 1.0, origin: (0.0, 0.0) }
+    }
+
+    /// Places the panel: `scale` buffer pixels per unit, top left at `origin`.
+    pub fn place(&mut self, scale: f32, origin: (f32, f32)) {
+        (self.scale, self.origin) = (scale, origin);
+    }
+
+    /// Replaces every pixel with `color` at `alpha` of 1.
+    pub fn clear(&mut self, color: Color, alpha: f32) {
+        let mut pixel = 0;
+        blend(&mut pixel, color, (alpha * 255.0).round() as u32);
+        self.pixels.fill(pixel);
+    }
+
+    /// A filled rectangle with rounded corners. A radius of half the height
+    /// or more gives a pill.
+    pub fn pill(&mut self, rect: Rect, radius: f32, color: Color) {
+        self.shape(rect, radius, None, color);
+    }
+
+    /// The outline of a pill, `thickness` wide, inside `rect`.
+    pub fn ring(&mut self, rect: Rect, radius: f32, thickness: f32, color: Color) {
+        self.shape(rect, radius, Some(thickness), color);
+    }
+
+    fn shape(&mut self, rect: Rect, radius: f32, thickness: Option<f32>, color: Color) {
+        let scale = self.scale;
+        let (w, h) = (rect.w * scale, rect.h * scale);
+        let (left, top) = (rect.x * scale + self.origin.0, rect.y * scale + self.origin.1);
+        let radius = (radius * scale).min(w / 2.0).min(h / 2.0).max(0.0);
+        let thickness = thickness.map(|t| t * scale);
+        let (center_x, center_y) = (left + w / 2.0, top + h / 2.0);
+        // The straight part: the rectangle with the corner radius taken off.
+        let (inner_x, inner_y) = (w / 2.0 - radius, h / 2.0 - radius);
+        let columns = (left.floor().max(0.0) as usize)..((left + w).ceil().clamp(0.0, self.width as f32) as usize);
+        let rows = (top.floor().max(0.0) as usize)..((top + h).ceil().clamp(0.0, self.height as f32) as usize);
+        for y in rows {
+            let off_y = (y as f32 + 0.5 - center_y).abs() - inner_y;
+            let row = &mut self.pixels[y * self.width..(y + 1) * self.width];
+            for x in columns.clone() {
+                let off_x = (x as f32 + 0.5 - center_x).abs() - inner_x;
+                // Distance from the pixel centre to the edge, negative inside.
+                let outside = (off_x.max(0.0).powi(2) + off_y.max(0.0).powi(2)).sqrt();
+                let distance = outside + off_x.max(off_y).min(0.0) - radius;
+                let mut cover = (0.5 - distance).clamp(0.0, 1.0);
+                if let Some(thickness) = thickness {
+                    cover *= (0.5 + distance + thickness).clamp(0.0, 1.0);
+                }
+                if cover > 0.0 {
+                    blend(&mut row[x], color, (cover * 255.0).round() as u32);
+                }
+            }
+        }
+    }
+
+    /// Text with its left end at `x` and its baseline at `baseline`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(&mut self, fonts: &mut Fonts, face: Face, size: f32, x: f32, baseline: f32, color: Color, text: &str) {
+        let pixels = size * self.scale;
+        let mut pen = x * self.scale + self.origin.0;
+        let base = (baseline * self.scale + self.origin.1).round() as i64;
+        for character in text.chars() {
+            let (metrics, cover) = fonts.glyph(face, character, pixels);
+            let left = pen.round() as i64 + metrics.xmin as i64;
+            let top = base - metrics.ymin as i64 - metrics.height as i64;
+            for row in 0..metrics.height {
+                let y = top + row as i64;
+                if y < 0 || y >= self.height as i64 {
+                    continue;
+                }
+                for column in 0..metrics.width {
+                    let x = left + column as i64;
+                    if x >= 0 && x < self.width as i64 {
+                        blend(&mut self.pixels[y as usize * self.width + x as usize], color, cover[row * metrics.width + column] as u32);
+                    }
+                }
+            }
+            pen += metrics.advance_width;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pill_is_solid_inside_and_leaves_its_corners_out() {
+        let mut pixels = vec![0u32; 40 * 20];
+        let mut canvas = Canvas::new(&mut pixels, 40, 20);
+        canvas.pill(Rect::new(0.0, 0.0, 40.0, 20.0), 10.0, PINK);
+        assert_eq!(pixels[10 * 40 + 20], 0xffff2e88);
+        assert_eq!(pixels[0], 0, "the corner is outside the rounding");
+        assert_eq!(pixels[10 * 40 + 1], 0xffff2e88, "the middle row is solid one pixel in from its left end");
+        assert!(pixels[10 * 40] >> 24 > 0xf0, "and its first pixel is nearly so");
+    }
+
+    #[test]
+    fn a_ring_is_hollow() {
+        let mut pixels = vec![0u32; 40 * 20];
+        let mut canvas = Canvas::new(&mut pixels, 40, 20);
+        canvas.ring(Rect::new(0.0, 0.0, 40.0, 20.0), 10.0, 2.0, WHITE);
+        assert_eq!(pixels[10 * 40 + 20], 0);
+        assert_eq!(pixels[20], 0xfff7f7f8, "top edge");
+        assert_eq!(pixels[19 * 40 + 20], 0xfff7f7f8, "bottom edge");
+    }
+
+    #[test]
+    fn scale_and_origin_place_the_shape() {
+        let mut pixels = vec![0u32; 40 * 40];
+        let mut canvas = Canvas::new(&mut pixels, 40, 40);
+        canvas.place(2.0, (10.0, 20.0));
+        canvas.pill(Rect::new(0.0, 0.0, 10.0, 5.0), 0.0, WHITE);
+        assert_eq!(pixels[20 * 40 + 10], 0xfff7f7f8);
+        assert_eq!(pixels[29 * 40 + 29], 0xfff7f7f8);
+        assert_eq!(pixels[19 * 40 + 10], 0);
+        assert_eq!(pixels[30 * 40 + 29], 0);
+    }
+
+    #[test]
+    fn half_covered_pixels_are_blended_with_premultiplied_alpha() {
+        let mut pixel = 0;
+        blend(&mut pixel, Color(0xffffff), 128);
+        assert_eq!(pixel, 0x80808080);
+        blend(&mut pixel, Color(0x000000), 255);
+        assert_eq!(pixel, 0xff000000);
+    }
+
+    #[test]
+    fn text_has_width_and_leaves_ink() {
+        let mut fonts = Fonts::new();
+        let width = fonts.width(Face::SemiBold, 16.0, "Renver");
+        assert!((35.0..70.0).contains(&width), "width {width}");
+        assert_eq!(fonts.width(Face::SemiBold, 32.0, "Renver"), 2.0 * width);
+        let cap = fonts.cap_height(Face::Regular, 100.0);
+        assert!((60.0..80.0).contains(&cap), "cap height {cap}");
+        let mut pixels = vec![0u32; 100 * 30];
+        Canvas::new(&mut pixels, 100, 30).text(&mut fonts, Face::SemiBold, 16.0, 2.0, 20.0, WHITE, "Renver");
+        assert!(pixels.contains(&0xfff7f7f8));
+        assert!(pixels[25 * 100..].iter().all(|pixel| *pixel == 0), "nothing far below the baseline");
+    }
+
+    #[test]
+    fn long_text_wraps_at_spaces_and_is_cut_with_dots() {
+        let fonts = Fonts::new();
+        let text = "not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save";
+        let lines = fonts.wrap(Face::Regular, 13.0, text, 300.0, 2);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.join(" "), text);
+        assert!(lines.iter().all(|line| fonts.width(Face::Regular, 13.0, line) <= 300.0));
+        let cut = fonts.wrap(Face::Regular, 13.0, text, 300.0, 1);
+        assert_eq!(cut.len(), 1);
+        assert!(cut[0].ends_with('…') && fonts.width(Face::Regular, 13.0, &cut[0]) <= 300.0, "{cut:?}");
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "short", 300.0, 2), ["short"]);
+        assert!(fonts.wrap(Face::Regular, 13.0, "", 300.0, 2).is_empty());
+    }
+}
