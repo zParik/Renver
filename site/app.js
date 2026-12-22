@@ -105,21 +105,25 @@ fetch("https://api.github.com/repos/zParik/Renver/releases?per_page=1", { header
   .catch(() => {});
 
 
-// The gameplay reel. On a screen with room for it the reel is pinned behind
-// the hero picture and plays only while it shows: after the picture has
-// scrolled off it and before the hero has left the screen. Nothing is
-// downloaded before that. With reduced motion or data saving it stays a still
-// picture until the button is pressed, and the same goes when the browser
-// refuses to autoplay. On any other screen a second copy of the video shows
-// instead, with its own controls, and this does nothing.
+// The gameplay reel. The page holds two copies of the video and shows one.
+// On a screen with room for it, that is the copy pinned behind the hero
+// picture, which shows after the picture has scrolled off it and until the
+// hero has left the screen. On any other screen it is the copy behind the
+// buffer demo. Either one plays only while it shows, and nothing is downloaded
+// before that. With reduced motion or data saving it stays a still picture
+// until the button is pressed, and the same goes when the browser refuses to
+// autoplay.
 
-const reel = document.getElementById("reel");
-if (reel) {
+const pinned = document.getElementById("reel");
+const inline = document.getElementById("reel-inline");
+if (pinned && inline) {
   const hero = document.querySelector(".hero");
   const stage = hero.querySelector(".hero__stage");
   const picture = hero.querySelector(".hero__media");
+  const copy = hero.querySelector(".hero__copy");
+  const bar = hero.querySelector(".buffer__bar");
   const toggle = document.getElementById("reel-toggle");
-  const poster = reel.getAttribute("poster");
+  const poster = pinned.getAttribute("poster");
   // The same condition as the layered hero in style.css.
   const layered = matchMedia("(min-width: 56rem) and (min-height: 40rem)");
   let held = matchMedia("(prefers-reduced-motion: reduce)").matches || Boolean(navigator.connection?.saveData);
@@ -128,31 +132,41 @@ if (reel) {
   const dress = () => {
     // The video opens on a fade from black, so when it is about to play by
     // itself the still would only flash by.
-    if (layered.matches && !held) {
-      reel.removeAttribute("poster");
-    } else {
-      reel.setAttribute("poster", poster);
+    for (const video of [pinned, inline]) {
+      if (held) {
+        video.setAttribute("poster", poster);
+      } else {
+        video.removeAttribute("poster");
+      }
     }
     toggle.setAttribute("aria-label", held ? "Play video" : "Pause video");
     toggle.classList.toggle("is-held", held);
   };
+  const showing = () => {
+    if (layered.matches) {
+      return picture.getBoundingClientRect().bottom < innerHeight * 0.92 && hero.getBoundingClientRect().bottom > innerHeight * 0.08;
+    }
+    const box = inline.getBoundingClientRect();
+    return Math.min(box.bottom, innerHeight) - Math.max(box.top, 0) > box.height * 0.4;
+  };
   const update = () => {
     queued = false;
-    const showing = layered.matches && picture.getBoundingClientRect().bottom < innerHeight * 0.92 && hero.getBoundingClientRect().bottom > innerHeight * 0.08;
-    hero.classList.toggle("is-reel", showing || document.activeElement === toggle);
-    if (!layered.matches) {
-      return;
+    const [video, other] = layered.matches ? [pinned, inline] : [inline, pinned];
+    const shown = showing();
+    hero.classList.toggle("is-reel", shown || document.activeElement === toggle);
+    if (!other.paused) {
+      other.pause();
     }
-    const wanted = showing && !held;
-    if (wanted && reel.paused) {
-      reel.play().catch((error) => {
+    const wanted = shown && !held;
+    if (wanted && video.paused) {
+      video.play().catch((error) => {
         if (error.name === "NotAllowedError") {
           held = true;
           dress();
         }
       });
-    } else if (!wanted && !reel.paused) {
-      reel.pause();
+    } else if (!wanted && !video.paused) {
+      video.pause();
     }
   };
   const queue = () => {
@@ -169,17 +183,16 @@ if (reel) {
     update();
   });
   toggle.addEventListener("blur", queue);
-  layered.addEventListener("change", () => {
-    if (!layered.matches) {
-      reel.pause();
-    }
-    dress();
-    queue();
-  });
+  layered.addEventListener("change", queue);
   addEventListener("scroll", queue, { passive: true });
   addEventListener("resize", queue);
-  new ResizeObserver(() => {
+  // style.css sizes the layers from the stage's height, and from how far the
+  // bottom of the buffer bar is below the text block.
+  const measure = new ResizeObserver(() => {
     hero.style.setProperty("--stage", `${stage.offsetHeight}px`);
+    hero.style.setProperty("--reel", `${bar.getBoundingClientRect().bottom - copy.getBoundingClientRect().bottom}px`);
     queue();
-  }).observe(stage);
+  });
+  measure.observe(stage);
+  measure.observe(bar.parentElement);
 }

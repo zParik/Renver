@@ -223,9 +223,9 @@ kbd {
 /* Hero */
 
 /* The stage holds everything you read. The picture sits behind it. The
-   gameplay video is in the page twice and only one copy ever shows: by
-   default a plain video with its own controls, between the buttons and the
-   bar. Neither copy loads before it plays. */
+   gameplay video is in the page twice and only one copy ever shows. The
+   script runs both, so without it there is no video. Neither copy loads
+   before it plays. */
 
 .hero {
   position: relative;
@@ -253,36 +253,99 @@ kbd {
   grid-area: 2 / 1;
 }
 
-/* No wider than the text column and no taller than 70% of the screen. */
-.reel-inline {
-  grid-area: 3 / 1;
-  display: block;
-  width: min(100%, 46rem, 124svh);
-  height: auto;
-  aspect-ratio: 16 / 9;
-  margin-bottom: 0.5rem;
-  border-radius: 1.1rem;
-  background: var(--black);
-}
-
 .hero__stage > .buffer {
   grid-area: 4 / 1;
-}
-
-/* --stage is the stage's height, set by the script. */
-.hero__media {
-  position: absolute;
-  inset: 0 0 auto;
   z-index: 1;
-  height: var(--stage, 100svh);
 }
 
-.hero__reel {
+/* By default the video sits between the buttons and the buffer demo, edge
+   to edge. It starts just under the buttons, in the bottom padding of the
+   text block, which is 1.75rem at least, and ends at the bottom of the
+   buffer bar, so only the bar lies on it. --reel is the distance from the
+   text block to the bottom of the bar; the script measures it. */
+
+.reel-inline {
   display: none;
 }
 
+.js .hero__stage {
+  --deck: clamp(7rem, 36vw, 15rem);
+  grid-template-rows: auto 1fr var(--deck) auto;
+}
+
+.js .reel-inline,
+.js .hero__stage::after {
+  position: absolute;
+  top: -1.75rem;
+  left: calc(-1 * var(--gutter));
+  z-index: 0;
+  grid-area: 3 / 1 / 5 / 2;
+  width: calc(100% + 2 * var(--gutter));
+  height: calc(var(--reel, var(--deck)) + 1.75rem);
+}
+
+.js .reel-inline {
+  display: block;
+  object-fit: cover;
+}
+
+/* The video comes in from black under the buttons and goes out to black
+   behind the bar. */
+.js .hero__stage::after {
+  content: "";
+  background: linear-gradient(180deg, var(--black) 0, rgb(5 5 5 / 0) 2.5rem, rgb(5 5 5 / 0) calc(100% - 5rem), var(--black) 100%);
+  pointer-events: none;
+}
+
+/* Pause and play for the video, which has no controls of its own. It shows
+   while the video shows, and is solid because the footage behind it can be
+   any colour. */
 .reel__toggle {
   display: none;
+}
+
+.js .reel__toggle {
+  grid-area: 3 / 1;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  align-self: start;
+  justify-self: end;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-top: 0.75rem;
+  padding: 0;
+  border: 2px solid var(--white);
+  border-radius: 50%;
+  background: var(--black);
+  color: var(--white);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.2s var(--ease-out), visibility 0.2s, background-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
+}
+
+.js .is-reel .reel__toggle {
+  opacity: 1;
+  visibility: visible;
+}
+
+.js .reel__toggle:hover {
+  background: var(--white);
+  color: var(--black);
+}
+
+.reel__toggle svg {
+  fill: currentColor;
+}
+
+.reel__toggle .reel__play,
+.reel__toggle.is-held .reel__pause {
+  display: none;
+}
+
+.reel__toggle.is-held .reel__play {
+  display: inline;
 }
 
 /* On a screen with room for it the other copy plays instead, as a third
@@ -292,8 +355,12 @@ kbd {
    watch the reel before the page moves on. app.js tests the same condition. */
 
 @media (min-width: 56rem) and (min-height: 40rem) {
-  .reel-inline {
+  .js .reel-inline {
     display: none;
+  }
+
+  .js .hero__stage::after {
+    content: none;
   }
 
   .js .hero {
@@ -302,6 +369,7 @@ kbd {
 
   /* If the stage is taller than the screen it pins by its bottom edge. */
   .js .hero__stage {
+    grid-template-rows: auto 1fr auto auto;
     position: sticky;
     top: min(0px, calc(100svh - var(--stage, 100svh)));
   }
@@ -346,50 +414,10 @@ kbd {
       linear-gradient(90deg, rgb(5 5 5 / 0.52) 0, rgb(5 5 5 / 0.52) calc(var(--gutter) + 46rem), rgb(5 5 5 / 0) calc(var(--gutter) + 72rem));
   }
 
-  /* Pause and play for the pinned reel, which has no controls of its own.
-     It appears with the reel, in the gap above the headline, and is solid
-     because the footage behind it can be any colour. */
+  /* The button moves to the gap above the headline. */
   .js .reel__toggle {
     grid-area: 2 / 1;
-    z-index: 1;
-    display: grid;
-    place-items: center;
-    align-self: start;
-    justify-self: end;
-    width: 2.75rem;
-    height: 2.75rem;
-    padding: 0;
-    border: 2px solid var(--white);
-    border-radius: 50%;
-    background: var(--black);
-    color: var(--white);
-    cursor: pointer;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 0.2s var(--ease-out), visibility 0.2s, background-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
-  }
-
-  .js .is-reel .reel__toggle {
-    opacity: 1;
-    visibility: visible;
-  }
-
-  .js .reel__toggle:hover {
-    background: var(--white);
-    color: var(--black);
-  }
-
-  .reel__toggle svg {
-    fill: currentColor;
-  }
-
-  .reel__toggle .reel__play,
-  .reel__toggle.is-held .reel__pause {
-    display: none;
-  }
-
-  .reel__toggle.is-held .reel__play {
-    display: inline;
+    margin-top: 0;
   }
 }
 
