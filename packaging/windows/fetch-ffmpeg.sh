@@ -15,6 +15,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -fsSL --retry 3 -o "$work/ffmpeg.zip" "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$release/$name.zip"
 echo "$sum  $work/ffmpeg.zip" | sha256sum -c - >/dev/null
-unzip -q "$work/ffmpeg.zip" -d "$work"
+# Git Bash on GitHub's Windows runner has no unzip but has 7z. It runs in the
+# folder, so that no path argument is there for Git Bash to rewrite.
+if command -v unzip >/dev/null; then
+    unzip -q "$work/ffmpeg.zip" -d "$work"
+else
+    (cd "$work" && 7z x -bso0 -bsp0 ffmpeg.zip)
+fi
 mkdir -p "$1"
 cp -R "$work/$name/." "$1/"
