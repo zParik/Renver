@@ -63,6 +63,11 @@ pub enum Face {
     Wordmark,
 }
 
+/// Added to every space, as a share of the font size. Archivo's own space is
+/// so narrow that at the panel's sizes, where letters start on whole pixels,
+/// words run together.
+const WIDER_SPACE: f32 = 0.08;
+
 pub struct Fonts {
     faces: [Font; 3],
     /// Height of a capital letter as a share of the font size, per face.
@@ -83,10 +88,15 @@ impl Fonts {
         Self { faces, caps, glyphs: HashMap::new() }
     }
 
+    /// How far `character` moves the pen at `size`.
+    fn advance(&self, face: Face, size: f32, character: char) -> f32 {
+        let wider = if character == ' ' { WIDER_SPACE * size } else { 0.0 };
+        self.faces[face as usize].metrics(character, size).advance_width + wider
+    }
+
     /// Width of `text` set at `size`.
     pub fn width(&self, face: Face, size: f32, text: &str) -> f32 {
-        let font = &self.faces[face as usize];
-        text.chars().map(|character| font.metrics(character, size).advance_width).sum()
+        text.chars().map(|character| self.advance(face, size, character)).sum()
     }
 
     /// Height of a capital letter at `size`.
@@ -98,8 +108,7 @@ impl Fonts {
     /// `width`. What does not fit is cut, and the last line then ends in
     /// three dots.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
-        let font = &self.faces[face as usize];
-        let advance = |character: char| font.metrics(character, size).advance_width;
+        let advance = |character: char| self.advance(face, size, character);
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
         // Width of the last line, added to as the line grows.
@@ -317,6 +326,7 @@ impl<'a> Canvas<'a> {
         let mut pen = x * self.scale + self.origin.0;
         let base = (baseline * self.scale + self.origin.1).round() as i64;
         for character in text.chars() {
+            let advance = fonts.advance(face, pixels, character);
             let (metrics, cover) = fonts.glyph(face, character, pixels);
             let left = pen.round() as i64 + metrics.xmin as i64;
             let top = base - metrics.ymin as i64 - metrics.height as i64;
@@ -332,7 +342,7 @@ impl<'a> Canvas<'a> {
                     }
                 }
             }
-            pen += metrics.advance_width;
+            pen += advance;
         }
     }
 }

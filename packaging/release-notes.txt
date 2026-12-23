@@ -4,6 +4,7 @@ Renver 0.1.7-alpha can capture a window by itself whenever it opens, for games t
 
 - "Detect next time" in the settings panel, beside "Capture until it closes". Open the panel while you are in a window and press it. Renver then captures that program's window whenever it opens, starting with the next time. "Stop detecting" ends that. This needs Hyprland.
 - A game that Renver detects goes before such a window, so a browser on the list does not keep a game from being recorded.
+- The words in the settings panel no longer run together. The first build of 0.1.7-alpha, from earlier on 2026-12-23, lacks this. If you have that one, run the installer again.
 
 New in 0.1.6-alpha: Minecraft from Prism Launcher is detected, any window can be captured until it closes, and the panel has a "Report a bug" button.
 
