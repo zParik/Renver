@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use nvr_windows::{child, processes};
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessIoPriority};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::JobObjects::IsProcessInJob;
-use windows::Win32::System::Threading::{GetPriorityClass, IDLE_PRIORITY_CLASS};
+use windows::Win32::System::Threading::{GetPriorityClass, IDLE_PRIORITY_CLASS, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::core::Owned;
 
 /// Set for the copy of this program that has to be killed.
 const VICTIM: &str = "RENVER_TEST_VICTIM";
@@ -62,16 +63,22 @@ fn an_encode_ends_with_a_killed_renver() {
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
-    let before = encoders();
     let mut victim = Command::new(std::env::current_exe().unwrap());
     victim.args(["--ignored", "--exact", "an_encode_ends_with_a_killed_renver"]).env(VICTIM, "1").stdout(Stdio::null());
     let mut victim = victim.spawn().unwrap();
     std::thread::sleep(Duration::from_secs(3));
-    let during = encoders();
+    let encode = processes::list().into_iter().find(|process| process.parent == victim.id() && process.exe.to_lowercase().ends_with("ffmpeg.exe"));
+    let encode = encode.expect("the victim has started no encode").pid;
+    // Asks this very process whether it has ended. A list of processes also
+    // has the encodes of other tests, and can name one that has ended.
+    // SAFETY: the process is closed when dropped.
+    let encode: Owned<HANDLE> = unsafe { Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, encode).unwrap()) };
+    // SAFETY: the process is open.
+    let ended = |millis| unsafe { WaitForSingleObject(*encode, millis) } == WAIT_OBJECT_0;
+    assert!(!ended(0), "the encode ended by itself");
     victim.kill().unwrap();
     victim.wait().unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!((during, encoders()), (before + 1, before));
+    assert!(ended(10_000), "the encode outlives Renver by ten seconds");
 }
 
 fn video(path: &Path) {

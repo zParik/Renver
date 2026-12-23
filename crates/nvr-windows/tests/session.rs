@@ -247,7 +247,8 @@ fn a_chosen_program_is_recorded_whatever_the_config_says() {
     notes.wait(0, 1, IDLE);
     // Two more looks.
     std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(notes.count("state "), 1, "{:#?}", notes.all());
+    assert_eq!(notes.count(IDLE), 1, "{:#?}", notes.all());
+    assert!(notes.all().iter().all(|note| !note.contains(": Recording")), "{:#?}", notes.all());
 
     session.send(Event::RecordUntilClosed(exe.clone()));
     notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
