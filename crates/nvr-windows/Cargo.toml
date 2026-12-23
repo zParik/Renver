@@ -27,6 +27,7 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_ToolHelp",
@@ -44,6 +45,7 @@ windows = { version = "0.101.0", features = [
 windows-core = "0.101.0"
 libc = "0.2.192"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 toml = "1.2.3"
 toml_edit = "0.25.22"
 

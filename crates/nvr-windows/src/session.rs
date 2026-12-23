@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
+use crate::detectable::{self, List};
 use crate::games::{Game, Libraries, game_of, is_tool, plain, stem};
 use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
@@ -43,6 +44,9 @@ pub enum Event {
     Quit,
     /// Record the program with this path now, whatever the config says.
     RecordUntilClosed(PathBuf),
+    /// End what `RecordUntilClosed` started and look for games again. Does
+    /// nothing without it.
+    StopCapturing,
     /// Add the program with this path to the config.
     AlwaysRecord(PathBuf),
 }
@@ -122,6 +126,14 @@ impl Follow {
             return Step::Keep;
         }
         self.start(now, game, true)
+    }
+
+    /// The player no longer wants the program they chose.
+    pub fn release(&mut self) -> Step {
+        match self.current.take_if(|current| current.by_hand) {
+            Some(_) => Step::Stop,
+            None => Step::Keep,
+        }
     }
 
     fn start(&mut self, now: Instant, game: Game, by_hand: bool) -> Step {
@@ -235,11 +247,11 @@ fn game_in(process: &Process, windows: &[Window], find: &mut impl FnMut(&str, &s
     own.map(|window| window.class.as_str()).chain([""]).find_map(|class| find(&process.exe, class))
 }
 
-/// The games that have a window, the one in front first. Cloaked windows do
-/// not count: suspended apps have them too.
+/// The games that show a window, the one in front first. Suspended apps have
+/// cloaked windows, and a minimised one has no picture to record yet.
 fn in_front(processes: &[Process], windows: &[Window], mut find: impl FnMut(&str, &str) -> Option<Game>) -> Vec<Game> {
     let owner = |window: &Window| processes.iter().find(|process| process.pid == window.pid);
-    windows.iter().filter(|window| window.view != View::Cloaked).filter_map(|window| find(&owner(window)?.exe, &window.class)).collect()
+    windows.iter().filter(|window| window.view == View::Shown).filter_map(|window| find(&owner(window)?.exe, &window.class)).collect()
 }
 
 /// The processes of `game`. `held` are those it had before: while a game in
@@ -284,6 +296,8 @@ enum Note {
     SaveEnded,
     /// From a running recorder.
     Tell(String),
+    /// Discord's list, stored or new.
+    Listed(List),
 }
 
 /// Reports the end of a save when dropped, so that a crash counts as one.
@@ -309,8 +323,10 @@ struct Session {
     settings: Settings,
     libraries: Libraries,
     libraries_at: Option<Instant>,
+    /// Discord's list, as soon as there is one.
+    list: Option<List>,
     /// What `game_of` said about a program and a window class, until the
-    /// libraries or the config change.
+    /// libraries, the list or the config change.
     known: HashMap<(String, String), Option<Game>>,
     follow: Follow,
     attempts: Attempts,
@@ -327,15 +343,18 @@ struct Session {
     /// What the player was last told.
     state: String,
     save_key: Option<Option<Combo>>,
+    /// Whether a game is followed. Read by the thread that keeps the list.
+    busy: Arc<AtomicBool>,
 }
 
 /// Records until `Event::Quit`, or until nobody can send one.
 pub fn run(events: Receiver<Event>, ui: Arc<dyn Ui>) {
-    run_with(&Config::path(), events, ui);
+    run_with(&Config::path(), log::path().parent().map(Path::to_path_buf), events, ui);
 }
 
-/// The same with a config file of the caller's choice.
-pub fn run_with(config: &Path, events: Receiver<Event>, ui: Arc<dyn Ui>) {
+/// The same with a config file of the caller's choice. Discord's list is kept
+/// in the folder `lists`, and not used without one.
+pub fn run_with(config: &Path, lists: Option<PathBuf>, events: Receiver<Event>, ui: Arc<dyn Ui>) {
     let (sender, notes) = mpsc::channel();
     // One queue for all, so that nothing has to be asked again and again.
     let forward = sender.clone();
@@ -348,24 +367,11 @@ pub fn run_with(config: &Path, events: Receiver<Event>, ui: Arc<dyn Ui>) {
         let _ = forward.send(Note::From(Event::Quit));
     });
 
-    let mut session = Session {
-        ui,
-        notes: sender,
-        settings: Settings::new(config.to_path_buf()),
-        libraries: Libraries::default(),
-        libraries_at: None,
-        known: HashMap::new(),
-        follow: Follow::default(),
-        attempts: Attempts::default(),
-        stage: Stage::Idle,
-        round: 0,
-        held: Vec::new(),
-        refused: Vec::new(),
-        named_ignored: false,
-        saves: 0,
-        state: String::new(),
-        save_key: None,
-    };
+    let mut session = Session::new(config, sender, ui);
+    if let Some(dir) = lists {
+        let notes = session.notes.clone();
+        detectable::keep_fresh(dir, session.busy.clone(), move |list| drop(notes.send(Note::Listed(list))));
+    }
     session.read_settings();
     let mut next_look = Instant::now();
     loop {
@@ -383,16 +389,44 @@ pub fn run_with(config: &Path, events: Receiver<Event>, ui: Arc<dyn Ui>) {
 }
 
 impl Session {
+    fn new(config: &Path, notes: Sender<Note>, ui: Arc<dyn Ui>) -> Self {
+        Self {
+            ui,
+            notes,
+            settings: Settings::new(config.to_path_buf()),
+            libraries: Libraries::default(),
+            libraries_at: None,
+            list: None,
+            known: HashMap::new(),
+            follow: Follow::default(),
+            attempts: Attempts::default(),
+            stage: Stage::Idle,
+            round: 0,
+            held: Vec::new(),
+            refused: Vec::new(),
+            named_ignored: false,
+            saves: 0,
+            state: String::new(),
+            save_key: None,
+            busy: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
     fn take(&mut self, note: Note) {
         match note {
             Note::From(Event::Save) => self.save(),
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
+            Note::From(Event::StopCapturing) => self.stop_capturing(),
             Note::From(Event::AlwaysRecord(exe)) => self.always_record(&exe.to_string_lossy()),
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
             Note::SaveEnded => self.saves -= 1,
             Note::Tell(text) => self.ui.tell(&text),
+            Note::Listed(list) => {
+                self.list = Some(list);
+                self.known.clear();
+            }
         }
     }
 
@@ -421,8 +455,8 @@ impl Session {
 
     /// Calls `with` with a `game_of` that remembers.
     fn finding<T>(&mut self, with: impl FnOnce(&mut dyn FnMut(&str, &str) -> Option<Game>) -> T) -> T {
-        let (known, libraries, config) = (&mut self.known, &self.libraries, &self.settings.config);
-        with(&mut |exe, class| known.entry((exe.to_string(), class.to_string())).or_insert_with(|| game_of(exe, class, libraries, config)).clone())
+        let (known, libraries, list, config) = (&mut self.known, &self.libraries, self.list.as_ref(), &self.settings.config);
+        with(&mut |exe, class| known.entry((exe.to_string(), class.to_string())).or_insert_with(|| game_of(exe, class, libraries, list, config)).clone())
     }
 
     /// Looks at the config file and at what runs.
@@ -442,9 +476,17 @@ impl Session {
         self.follow = follow;
         let step = self.follow.scan(Instant::now(), &running);
         self.apply(step, &processes, &windows);
+        self.reach(&windows);
+    }
+
+    /// Tells the player when Windows does not let Renver record the game. What
+    /// a closed game leaves behind may be guarded too, but has no window.
+    fn reach(&mut self, windows: &[Window]) {
         match self.follow.game() {
             Some(game) if self.held.is_empty() && !self.refused.is_empty() => {
-                if let Some(text) = self.attempts.refused(Instant::now(), &game.name) {
+                if windows.iter().any(|window| self.refused.contains(&window.pid))
+                    && let Some(text) = self.attempts.refused(Instant::now(), &game.name)
+                {
                     log!("{text}");
                     self.ui.tell(&text);
                 }
@@ -493,7 +535,7 @@ impl Session {
         match step {
             Step::Keep => return,
             Step::Start(game) => log!("the game is {}, {}", game.name, game.exe),
-            Step::Stop => log!("the game is closed"),
+            Step::Stop => log!("nothing is recorded any more"),
         }
         self.round += 1;
         self.attempts.reset();
@@ -518,6 +560,8 @@ impl Session {
         if matches!(self.stage, Stage::Idle) && !self.held.is_empty() && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
             self.start();
         }
+        // Before the first look nobody knows whether a game runs.
+        self.busy.store(self.libraries_at.is_none() || self.follow.game().is_some(), Ordering::Relaxed);
         let state = self.describe();
         if state != self.state {
             self.ui.state(&state);
@@ -627,6 +671,15 @@ impl Session {
         self.apply(step, &processes, &windows);
     }
 
+    fn stop_capturing(&mut self) {
+        let step = self.follow.release();
+        if step != Step::Keep {
+            log!("the player ended the recording of the chosen program");
+            self.apply(step, &[], &[]);
+            self.look();
+        }
+    }
+
     fn always_record(&mut self, exe: &str) {
         if is_tool(exe) {
             log!("{exe} is a tool and was not added to the config file");
@@ -667,10 +720,12 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Attempts, Event, Follow, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use super::{Attempts, Event, Follow, Note, Session, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use crate::detectable::List;
     use crate::games::Game;
     use crate::keys::Combo;
     use crate::processes::Process;
@@ -871,7 +926,8 @@ mod tests {
         }
         // Suspended apps have such windows without anybody playing.
         assert_eq!(running(&Follow::default(), &[], &processes, &[Window { view: View::Cloaked, ..window(1, "x") }], find), []);
-        assert_eq!(running(&Follow::default(), &[], &processes, &[Window { view: View::Minimised, ..window(1, "x") }], find).len(), 1);
+        // A recording that starts with a minimised window has nothing to show.
+        assert_eq!(running(&Follow::default(), &[], &processes, &[Window { view: View::Minimised, ..window(1, "x") }], find), []);
     }
 
     #[test]
@@ -1021,7 +1077,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         events.into_iter().for_each(|event| sender.send(event).unwrap());
         let notes = Arc::new(Notes::default());
-        run_with(&path, receiver, notes.clone());
+        run_with(&path, None, receiver, notes.clone());
         let config = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         (notes, config)
@@ -1078,5 +1134,87 @@ mod tests {
         assert_eq!(notes.starting("tell"), ["tell Paint is not running any more."]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
         assert_eq!(config, "");
+    }
+
+    /// A session that is not running, with the defaults for a config.
+    fn idle() -> (Session, Arc<Notes>) {
+        let notes = Arc::new(Notes::default());
+        let (sender, _) = mpsc::channel();
+        (Session::new(Path::new(r"C:\renver-no-such-folder\config.toml"), sender, notes.clone()), notes)
+    }
+
+    #[test]
+    fn what_a_guarded_game_leaves_behind_is_not_told() {
+        let (mut session, notes) = idle();
+        session.follow.scan(Instant::now(), &[game("a")]);
+        session.refused = vec![2];
+        // The game has closed its window, or it belongs to another program.
+        (0..5).for_each(|_| session.reach(&[window(3, "x")]));
+        assert_eq!(notes.starting("tell"), Vec::<String>::new());
+        assert_eq!(session.describe(), "a: the recording starts");
+
+        let minimised = Window { view: View::Minimised, ..window(2, "x") };
+        (0..5).for_each(|_| session.reach(std::slice::from_ref(&minimised)));
+        assert_eq!(notes.starting("tell Cannot record").len(), 1);
+        // It closes, which is no news about the access.
+        session.reach(&[]);
+        assert!(session.describe().starts_with("Cannot record"), "{}", session.describe());
+        assert_eq!(notes.starting("tell").len(), 1);
+    }
+
+    #[test]
+    fn only_a_choice_can_be_released() {
+        let (mut follow, now) = (Follow::default(), Instant::now());
+        assert_eq!(follow.release(), Step::Keep);
+        follow.scan(now, &[game("a")]);
+        assert_eq!(follow.release(), Step::Keep);
+        assert_eq!(follow.game(), Some(&game("a")));
+        follow.choose(now, game("b"), &[]);
+        assert_eq!(follow.release(), Step::Stop);
+        assert_eq!(follow.game(), None);
+        // The game that ran all the time need not wait.
+        assert_eq!(follow.scan(now, &[game("a")]), Step::Start(game("a")));
+    }
+
+    #[test]
+    fn stop_capturing_goes_back_to_the_search_at_once() {
+        let (mut session, notes) = idle();
+        session.follow.scan(Instant::now(), &[game("a")]);
+        session.take(Note::From(Event::StopCapturing));
+        assert_eq!(session.follow.game(), Some(&game("a")));
+        assert!(session.libraries_at.is_none(), "there was nothing to look for");
+
+        session.follow.choose(Instant::now(), game("b"), &[]);
+        let round = session.round;
+        session.take(Note::From(Event::StopCapturing));
+        assert_eq!(session.follow.game(), None);
+        assert!(session.round > round, "a start that is under way would go on");
+        assert!(session.libraries_at.is_some(), "it did not look");
+        assert_eq!(notes.starting("tell"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_list_that_comes_later_is_used_from_then_on() {
+        let (mut session, _) = idle();
+        let exe = r"C:\Games\game\bin\win64\cs2.exe";
+        let ask = |session: &mut Session| session.finding(|find| find(exe, "SDL_app")).map(|game| game.name);
+        assert_eq!(ask(&mut session), None);
+        let list = List::parse(br#"[{"name": "Counter-Strike 2", "executables": [{"name": "win64/cs2.exe", "os": "win32"}]}]"#).unwrap();
+        session.take(Note::Listed(list));
+        assert_eq!(ask(&mut session).as_deref(), Some("Counter-Strike 2"));
+    }
+
+    #[test]
+    fn a_download_waits_for_the_first_look_and_for_the_end_of_a_game() {
+        let (mut session, _) = idle();
+        let busy = session.busy.clone();
+        session.advance();
+        assert!(busy.load(Ordering::Relaxed));
+        session.libraries_at = Some(Instant::now());
+        session.advance();
+        assert!(!busy.load(Ordering::Relaxed));
+        session.follow.scan(Instant::now(), &[game("a")]);
+        session.advance();
+        assert!(busy.load(Ordering::Relaxed));
     }
 }

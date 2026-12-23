@@ -1,6 +1,7 @@
 //! Which running program is a game, and what it is called.
 
 use crate::config::Config;
+use crate::detectable::List;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
@@ -20,8 +21,8 @@ pub struct Libraries {
 }
 
 /// The game that `exe` is, if it is one. `class` is the window class of one of
-/// its windows.
-pub fn game_of(exe: &str, class: &str, libraries: &Libraries, config: &Config) -> Option<Game> {
+/// its windows, and `list` is Discord's, once Renver has it.
+pub fn game_of(exe: &str, class: &str, libraries: &Libraries, list: Option<&List>, config: &Config) -> Option<Game> {
     let path = plain(exe);
     let file = path.rsplit('\\').next().unwrap_or_default();
     if listed(&config.not_games, &path) || is_tool(exe) {
@@ -40,7 +41,8 @@ pub fn game_of(exe: &str, class: &str, libraries: &Libraries, config: &Config) -
         .or_else(|| {
             let known = !java && libraries.game_bar.iter().any(|known| plain(known) == path);
             (known || listed(&config.games, &path)).then(|| stem(exe))
-        })?;
+        })
+        .or_else(|| list?.name_of(exe).map(str::to_string))?;
     Some(Game { name, exe: exe.to_string() })
 }
 
@@ -100,6 +102,7 @@ pub(crate) fn stem(exe: &str) -> String {
 mod tests {
     use super::{Game, Libraries, game_of, is_tool};
     use crate::config::Config;
+    use crate::detectable::List;
 
     const HOLLOW: &str = r"D:\SteamLibrary\steamapps\common\Hollow Knight\hollow_knight.exe";
 
@@ -122,9 +125,9 @@ mod tests {
     /// The name `exe` gets, asked as it is and in capitals with the other
     /// slash, which must not differ in anything but the letters.
     fn named_with(exe: &str, class: &str, config: &Config) -> Option<String> {
-        let found = game_of(exe, class, &libraries(), config);
+        let found = game_of(exe, class, &libraries(), None, config);
         let other = exe.to_uppercase().replace('\\', "/");
-        let again = game_of(&other, &class.to_lowercase(), &libraries(), config);
+        let again = game_of(&other, &class.to_lowercase(), &libraries(), None, config);
         let lower = |game: &Option<Game>| game.as_ref().map(|game| game.name.to_lowercase());
         assert_eq!(lower(&found), lower(&again), "{exe} and {other}");
         assert!(found.as_ref().is_none_or(|game| game.exe == exe));
@@ -152,7 +155,7 @@ mod tests {
         for folder in [r"C:\", "C:/", "C:", r"\", ""] {
             let all = vec![(folder.to_string(), "Everything".to_string())];
             let libraries = Libraries { steam: all.clone(), epic: all, ..Libraries::default() };
-            assert_eq!(game_of(r"C:\Windows\explorer.exe", "", &libraries, &Config::default()), None, "{folder}");
+            assert_eq!(game_of(r"C:\Windows\explorer.exe", "", &libraries, None, &Config::default()), None, "{folder}");
         }
     }
 
@@ -256,5 +259,31 @@ mod tests {
         for class in ["SunAwtFrame", "GLFW30"] {
             assert_eq!(named_with(zomboid, class, &Config::default()), is("Project Zomboid"), "{class}");
         }
+    }
+
+    #[test]
+    fn discords_list_is_asked_last() {
+        let programs = ["hollow_knight.exe", "bin/tunic.exe", "celeste.exe", "wallpaper64.exe", "javaw.exe"];
+        let programs = programs.map(|name| format!(r#"{{"name": "{name}", "os": "win32"}}"#)).join(",");
+        let list = List::parse(format!(r#"[{{"name": "From Discord", "executables": [{programs}]}}]"#).as_bytes()).unwrap();
+        let named = |exe: &str, class: &str, config: &Config| game_of(exe, class, &libraries(), Some(&list), config).map(|game| game.name);
+        let config = Config::default();
+        let tunic = r"C:\Games\TUNIC\bin\Tunic.exe";
+        assert_eq!(named(tunic, "", &config), is("From Discord"));
+        assert_eq!(named(r"C:\Games\TUNIC\Tunic.exe", "", &config), None);
+        assert_eq!(game_of(tunic, "", &libraries(), None, &config), None);
+
+        // Every other source comes before it.
+        assert_eq!(named(HOLLOW, "", &config), is("Hollow Knight"));
+        assert_eq!(named(r"C:\Games\Celeste\Celeste.exe", "", &config), is("Celeste"));
+        let mine = Config { games: vec!["tunic.exe".to_string()], ..Config::default() };
+        assert_eq!(named(tunic, "", &mine), is("Tunic"));
+
+        // And so does what is never a game.
+        let not_mine = Config { not_games: vec!["tunic.exe".to_string()], ..Config::default() };
+        assert_eq!(named(tunic, "", &not_mine), None);
+        assert_eq!(named(r"C:\Tools\wallpaper64.exe", "", &config), None);
+        assert_eq!(named(r"C:\Java\bin\javaw.exe", "SunAwtFrame", &config), None);
+        assert_eq!(named(r"C:\Java\bin\javaw.exe", "GLFW30", &config), is("Minecraft"));
     }
 }

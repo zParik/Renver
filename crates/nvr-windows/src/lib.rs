@@ -21,6 +21,7 @@ pub mod ring;
 pub mod aac;
 pub mod audio;
 pub mod capture;
+pub mod detectable;
 pub mod encode;
 pub mod games;
 pub mod gpu;
