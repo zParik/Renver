@@ -135,6 +135,13 @@ pub struct Config {
     /// Keep the clip itself once its small copy is there. Without `compress`
     /// a clip is always kept.
     pub keep_original: bool,
+    /// Programs that count as games although they are not recognised as one:
+    /// file names such as `osu!.exe`, or full paths.
+    #[cfg(windows)]
+    pub games: Vec<String>,
+    /// Programs that never count as games, named the same way.
+    #[cfg(windows)]
+    pub not_games: Vec<String>,
 }
 
 /// The sizes a small copy can be made for: the upload limits of Discord.
@@ -179,21 +186,38 @@ impl Default for Config {
             compress_size_mb: 10,
             compress_encoder: Encoder::Cpu,
             keep_original: true,
+            #[cfg(windows)]
+            games: Vec::new(),
+            #[cfg(windows)]
+            not_games: Vec::new(),
         }
     }
 }
 
+#[cfg(not(windows))]
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+#[cfg(windows)]
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+}
+
 impl Config {
+    #[cfg(not(windows))]
     pub fn path() -> PathBuf {
         match std::env::var_os("XDG_CONFIG_HOME") {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
             _ => home().join(".config"),
         }
         .join("nvr/config.toml")
+    }
+
+    /// `%APPDATA%\Renver\config.toml`.
+    #[cfg(windows)]
+    pub fn path() -> PathBuf {
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Renver").join("config.toml")
     }
 
     /// Loads the config file. A missing file means default settings.
@@ -584,5 +608,24 @@ mod tests {
     fn a_file_that_does_not_parse_is_not_overwritten() {
         assert!(Config::default().merged_into("duration_secs = ", Scope::All).is_err());
         assert!(Config::default().merged_into("duraton_secs = 30", Scope::InPlace).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_its_files_in_the_users_folders() {
+        // SAFETY: no other test reads or writes these variables.
+        unsafe {
+            std::env::set_var("APPDATA", r"C:\Users\Zoë\AppData\Roaming");
+            std::env::set_var("USERPROFILE", r"C:\Users\Zoë");
+        }
+        assert_eq!(Config::path(), PathBuf::from(r"C:\Users\Zoë\AppData\Roaming\Renver\config.toml"));
+        assert_eq!(Config::default().output_dir(), PathBuf::from(r"C:\Users\Zoë\Videos\clips"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn games_can_be_added_and_excluded() {
+        let config = Config::parse("games = [\"osu!.exe\"]\nnot_games = ['C:\\Tools\\x.exe']").unwrap();
+        assert_eq!((config.games.len(), config.not_games.len()), (1, 1));
     }
 }

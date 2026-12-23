@@ -1,0 +1,27 @@
+[package]
+name = "nvr-windows"
+version = "0.1.0-alpha"
+edition = "2024"
+description = "Renver: a replay buffer for Windows gamers"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/zParik/Renver"
+
+# A workspace of its own: the Linux crates and their lockfile stay as they are.
+[workspace]
+
+[[bin]]
+name = "renver"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.192"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+toml_edit = "0.25.22"
+
+[build-dependencies]
+bindgen = "0.73.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

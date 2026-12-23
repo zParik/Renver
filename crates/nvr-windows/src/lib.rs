@@ -1,0 +1,21 @@
+//! Renver on Windows. The parts that do not depend on the system are the files
+//! of the Linux program, compiled from where they are.
+
+// The shared files also serve Linux, so not all of each is used here.
+#[allow(dead_code)]
+#[path = "../../nvr/src/config.rs"]
+pub mod config;
+#[allow(dead_code)]
+#[path = "../../nvr/src/ffi.rs"]
+pub mod ffi;
+#[allow(dead_code)]
+#[path = "../../nvr/src/keys.rs"]
+pub mod keys;
+#[allow(dead_code)]
+#[path = "../../nvr/src/mux.rs"]
+pub mod mux;
+#[allow(dead_code)]
+#[path = "../../nvr/src/ring.rs"]
+pub mod ring;
+
+pub mod recorder;

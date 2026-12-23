@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+#[cfg(not(windows))]
 use xkbcommon::xkb;
 
 /// The modifier keys of a combination.
@@ -26,6 +27,29 @@ impl Mods {
     }
 }
 
+/// The keys Windows can register as a hotkey: the XKB name the config file
+/// uses, and the virtual-key code. Punctuation is where a US layout has it.
+#[cfg(windows)]
+#[rustfmt::skip]
+const KEYS: [(&str, u32); 96] = [
+    ("a", 0x41), ("b", 0x42), ("c", 0x43), ("d", 0x44), ("e", 0x45), ("f", 0x46), ("g", 0x47), ("h", 0x48),
+    ("i", 0x49), ("j", 0x4a), ("k", 0x4b), ("l", 0x4c), ("m", 0x4d), ("n", 0x4e), ("o", 0x4f), ("p", 0x50),
+    ("q", 0x51), ("r", 0x52), ("s", 0x53), ("t", 0x54), ("u", 0x55), ("v", 0x56), ("w", 0x57), ("x", 0x58),
+    ("y", 0x59), ("z", 0x5a),
+    ("0", 0x30), ("1", 0x31), ("2", 0x32), ("3", 0x33), ("4", 0x34), ("5", 0x35), ("6", 0x36), ("7", 0x37), ("8", 0x38), ("9", 0x39),
+    ("F1", 0x70), ("F2", 0x71), ("F3", 0x72), ("F4", 0x73), ("F5", 0x74), ("F6", 0x75), ("F7", 0x76), ("F8", 0x77),
+    ("F9", 0x78), ("F10", 0x79), ("F11", 0x7a), ("F12", 0x7b), ("F13", 0x7c), ("F14", 0x7d), ("F15", 0x7e), ("F16", 0x7f),
+    ("F17", 0x80), ("F18", 0x81), ("F19", 0x82), ("F20", 0x83), ("F21", 0x84), ("F22", 0x85), ("F23", 0x86), ("F24", 0x87),
+    ("space", 0x20), ("Return", 0x0d), ("Tab", 0x09), ("Escape", 0x1b), ("BackSpace", 0x08),
+    ("Insert", 0x2d), ("Delete", 0x2e), ("Home", 0x24), ("End", 0x23), ("Prior", 0x21), ("Next", 0x22),
+    ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28),
+    ("Print", 0x2c), ("Pause", 0x13), ("Scroll_Lock", 0x91),
+    ("minus", 0xbd), ("equal", 0xbb), ("bracketleft", 0xdb), ("bracketright", 0xdd), ("backslash", 0xdc), ("semicolon", 0xba),
+    ("apostrophe", 0xde), ("grave", 0xc0), ("comma", 0xbc), ("period", 0xbe), ("slash", 0xbf),
+    ("XF86AudioPlay", 0xb3), ("XF86AudioStop", 0xb2), ("XF86AudioPrev", 0xb1), ("XF86AudioNext", 0xb0),
+    ("XF86AudioMute", 0xad), ("XF86AudioLowerVolume", 0xae), ("XF86AudioRaiseVolume", 0xaf),
+];
+
 /// A key with its modifiers, for example ALT+F10.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Combo {
@@ -37,6 +61,7 @@ pub struct Combo {
 impl Combo {
     /// Builds a combination from an XKB key name in any letter case. Fails
     /// when XKB has no key of that name.
+    #[cfg(not(windows))]
     pub fn new(mods: Mods, key: &str) -> Result<Self, String> {
         let named = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         let symbol = if named { xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE) } else { xkb::Keysym::NoSymbol };
@@ -44,6 +69,20 @@ impl Combo {
             return Err(format!("{key:?} is not a key name"));
         }
         Ok(Self { mods, key: xkb::keysym_get_name(symbol) })
+    }
+
+    /// Builds a combination from an XKB key name in any letter case. Fails
+    /// for a name that `KEYS` does not hold.
+    #[cfg(windows)]
+    pub fn new(mods: Mods, key: &str) -> Result<Self, String> {
+        let (name, _) = KEYS.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).ok_or_else(|| format!("{key:?} is not a key name"))?;
+        Ok(Self { mods, key: name.to_string() })
+    }
+
+    /// The code `RegisterHotKey` takes for the key.
+    #[cfg(windows)]
+    pub fn virtual_key(&self) -> u32 {
+        KEYS.iter().find(|(name, _)| *name == self.key).expect("`new` only takes names from the table").1
     }
 
     /// Reads the config-file form: modifiers and one key joined by `+`, in
@@ -76,6 +115,7 @@ impl Combo {
     /// Tab, the arrows) held with no CTRL, ALT or SUPER: as a global hotkey it
     /// would take that key away from every other program. Function keys,
     /// Print, Pause, Scroll Lock and the media keys are free to use alone.
+    #[cfg(not(windows))]
     pub fn blocks_typing(&self) -> bool {
         const F1: u32 = 0xffbe;
         const F35: u32 = 0xffe0;
@@ -85,6 +125,19 @@ impl Combo {
         const MEDIA_KEYS: std::ops::RangeInclusive<u32> = 0x1008_0000..=0x1008_ffff;
         let symbol = xkb::keysym_from_name(&self.key, xkb::KEYSYM_NO_FLAGS).raw();
         let free_alone = (F1..=F35).contains(&symbol) || [PRINT, PAUSE, SCROLL_LOCK].contains(&symbol) || MEDIA_KEYS.contains(&symbol);
+        !(self.mods.ctrl || self.mods.alt || self.mods.logo) && !free_alone
+    }
+
+    /// The same rule as on Linux, told by virtual-key code.
+    #[cfg(windows)]
+    pub fn blocks_typing(&self) -> bool {
+        const F1_TO_F24: std::ops::RangeInclusive<u32> = 0x70..=0x87;
+        const MEDIA_KEYS: std::ops::RangeInclusive<u32> = 0xad..=0xb3;
+        const PRINT: u32 = 0x2c;
+        const PAUSE: u32 = 0x13;
+        const SCROLL_LOCK: u32 = 0x91;
+        let code = self.virtual_key();
+        let free_alone = F1_TO_F24.contains(&code) || [PRINT, PAUSE, SCROLL_LOCK].contains(&code) || MEDIA_KEYS.contains(&code);
         !(self.mods.ctrl || self.mods.alt || self.mods.logo) && !free_alone
     }
 
@@ -202,6 +255,14 @@ mod tests {
         }
         for free in ["ALT+Z", "CTRL+Return", "SUPER+Left", "F9", "SHIFT+F9", "F24", "Print", "Pause", "Scroll_Lock", "XF86AudioPlay"] {
             assert!(!combo(free).blocks_typing(), "{free}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_knows_the_keys_a_hotkey_can_use() {
+        for (text, code) in [("ALT+F10", 0x79), ("z", 0x5a), ("CTRL+1", 0x31), ("ALT+space", 0x20), ("Print", 0x2c), ("Pause", 0x13), ("Insert", 0x2d), ("F24", 0x87), ("XF86AudioPlay", 0xb3)] {
+            assert_eq!(combo(text).virtual_key(), code, "{text}");
         }
     }
 }

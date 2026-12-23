@@ -1,0 +1,37 @@
+name: Windows branch
+
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The Windows version compiles files of the Linux one, so both are built.
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/build-arch.sh
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: crates/nvr-windows
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch FFmpeg
+        shell: bash
+        run: ../../packaging/windows/fetch-ffmpeg.sh target/ffmpeg
+      # The tests start the program, which needs the DLLs on PATH.
+      - name: Point the build at FFmpeg
+        shell: pwsh
+        run: |
+          "FFMPEG_DIR=$PWD\target\ffmpeg" >> $env:GITHUB_ENV
+          "$PWD\target\ffmpeg\bin" >> $env:GITHUB_PATH
+      - run: cargo test --locked
+      - run: cargo build --release --locked

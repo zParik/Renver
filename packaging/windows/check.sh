@@ -1,0 +1,15 @@
+#!/bin/sh
+# Builds and tests the Windows version on Linux: cross-compiled with MinGW and
+# run under Wine. Arguments are passed on to `cargo test`.
+set -eu
+
+# cargo reads .cargo/config.toml from the directory it is started in.
+cd "$(dirname "$0")/../../crates/nvr-windows"
+ffmpeg=$PWD/target/ffmpeg
+[ -d "$ffmpeg/lib" ] || ../../packaging/windows/fetch-ffmpeg.sh "$ffmpeg"
+
+export FFMPEG_DIR="$ffmpeg" WINEPATH="$ffmpeg/bin" WINEPREFIX="$PWD/target/wine" WINEDEBUG=-all
+# A test prefix needs no .NET or browser engine, and must not add menu entries.
+export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
+mkdir -p "$WINEPREFIX"
+cargo test --target x86_64-pc-windows-gnu "$@"
