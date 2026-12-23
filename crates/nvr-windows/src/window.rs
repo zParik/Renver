@@ -7,6 +7,8 @@ pub struct Window {
     pub id: isize,
     /// Process that owns the window, 0 when it is not known.
     pub pid: u32,
+    /// Its window class, which tells what made it. Empty when it is not known.
+    pub class: String,
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
@@ -43,7 +45,7 @@ mod tests {
     use super::*;
 
     fn window(id: isize, pid: u32, size: (u32, u32), fullscreen: bool, focused: bool) -> Window {
-        Window { id, pid, width: size.0, height: size.1, fullscreen, focused }
+        Window { id, pid, class: String::new(), width: size.0, height: size.1, fullscreen, focused }
     }
 
     fn chosen(windows: &[Window], games: &[u32]) -> Option<isize> {

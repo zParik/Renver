@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, Owned, PWSTR};
@@ -153,11 +153,21 @@ fn describe(window: HWND, focused: bool) -> Option<Window> {
     (cloaked == 0 && width > 0 && height > 0).then(|| Window {
         id: window.0 as isize,
         pid,
+        class: class_of(window),
         width: width as u32,
         height: height as u32,
         fullscreen: covers(&area, &monitor.rcMonitor),
         focused,
     })
+}
+
+/// The window class, empty for a window that has closed.
+fn class_of(window: HWND) -> String {
+    // No class name is longer than this.
+    let mut name = [0u16; 257];
+    // SAFETY: the call writes at most as much as `name` holds.
+    let len = unsafe { GetClassNameW(window, &mut name) };
+    String::from_utf16_lossy(&name[..len.max(0) as usize])
 }
 
 /// Whether `area` covers all of `monitor`.
@@ -169,7 +179,7 @@ fn covers(area: &RECT, monitor: &RECT) -> bool {
 mod tests {
     use windows::Win32::Foundation::RECT;
 
-    use super::{Process, Tree, covers, list};
+    use super::{Process, Tree, class_of, covers, list};
 
     fn process(pid: u32, parent: u32, created: u64) -> Process {
         Process { pid, parent, created, exe: String::new() }
@@ -201,6 +211,14 @@ mod tests {
         let tree = Tree::new(&[process(1, 2, 0), process(2, 1, 0), process(3, 3, 0)]);
         assert!(!(tree.contains(1, 2) && tree.contains(2, 1)));
         assert_eq!(tree.parent(3), None);
+    }
+
+    #[test]
+    fn the_class_of_a_window_is_read() {
+        // SAFETY: takes no arguments.
+        let desktop = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+        assert_eq!(class_of(desktop), "#32769");
+        assert_eq!(class_of(Default::default()), "");
     }
 
     #[test]
