@@ -200,9 +200,10 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             // The frame takes the size of the monitor the game's window is
             // on now, and keeps it: a new size would start the encoder over
             // and empty the buffer.
+            let aim = *shared.aim.lock().unwrap();
             let on = match &mut desktop {
-                Some(desktop) if config.monitor.is_none() && shared.one_window.load(Ordering::Relaxed) => {
-                    desktop.windows().ok().and_then(|windows| desktop.monitor(window::target(&windows)?))
+                Some(desktop) if config.monitor.is_none() && aim.one_window => {
+                    desktop.windows().ok().and_then(|windows| desktop.monitor(window::target(&windows, aim.picked)?))
                 }
                 _ => None,
             };
@@ -216,7 +217,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     };
     let mut watcher = desktop.map(|desktop| {
         let shared = shared.clone();
-        Watcher::start(desktop, move || shared.one_window.load(Ordering::Relaxed))
+        Watcher::start(desktop, move || *shared.aim.lock().unwrap())
     });
     let fps = config.fps.min(refresh.max(1));
 
@@ -256,7 +257,10 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
         last_tick = tick;
 
         result = (|| {
-            let one_window = shared.one_window.load(Ordering::Relaxed);
+            let window::Aim { one_window, picked } = *shared.aim.lock().unwrap();
+            // A picked window that shows no picture stays black: the user
+            // asked for that window, not for what else is on the screen.
+            let wait = if picked.is_some() { Duration::MAX } else { wait };
             // The capture is asked on every frame, also for no window: that
             // is what reads the compositor's messages.
             let target = watcher.as_ref().filter(|_| one_window).and_then(Watcher::target);

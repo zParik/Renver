@@ -85,6 +85,9 @@ pub enum Control {
     /// Drop the staged settings.
     Discard,
     Save,
+    /// Capture the window below the panel until it closes, or stop that.
+    Capture,
+    Report,
 }
 
 /// A place the keyboard focus rests on.
@@ -108,15 +111,18 @@ pub enum Stop {
     Apply,
     Discard,
     Save,
+    Capture,
+    Report,
     Close,
 }
 
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 23] = [
+const STOPS: [Stop; 25] = [
     Stop::Cancel,
     Stop::Record,
+    Stop::Capture,
     Stop::Length,
     Stop::Fps,
     Stop::Bitrate,
@@ -137,6 +143,7 @@ const STOPS: [Stop; 23] = [
     Stop::Apply,
     Stop::Discard,
     Stop::Save,
+    Stop::Report,
     Stop::Close,
 ];
 
@@ -145,6 +152,8 @@ const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
 /// Shown in place of the Discord chip while the daemon does not know the track.
 const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
 
+/// The button that opens the page for bug reports.
+const REPORT: &str = "Report a bug";
 /// The button that drops every small copy.
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
@@ -169,6 +178,12 @@ pub enum Effect {
     SaveClip,
     /// Drop every small copy that is being made or waits.
     CancelCopies,
+    /// Record the window with this number until it closes.
+    Capture(u64),
+    /// Stop recording the picked window.
+    Release,
+    /// Open the page where bugs are reported.
+    Report,
     Close,
 }
 
@@ -205,6 +220,13 @@ pub struct Info {
     pub compress: bool,
     /// How many clips wait for a small copy, with the one being made.
     pub copies: usize,
+    /// Whether windows can be picked on this desktop. A daemon from before
+    /// that does not say.
+    pub capture: Option<bool>,
+    /// The picked window that is recorded until it closes.
+    pub picked: Option<String>,
+    /// The window that can be picked: the desktop's number and its name.
+    pub window: Option<(u64, String)>,
 }
 
 impl Info {
@@ -230,6 +252,9 @@ impl Info {
                 Some(("input_overlay", value)) => info.inputs = Some(value != "missing"),
                 Some(("input_problem", value)) => info.input_problem = Some(value.to_string()),
                 Some(("compress", _)) => info.compress = true,
+                Some(("capture", value)) => info.capture = Some(value != "missing"),
+                Some(("picked", value)) => info.picked = Some(value.to_string()),
+                Some(("window", value)) => info.window = value.split_once(' ').and_then(|(id, name)| Some((u64::from_str_radix(id, 16).ok()?, name.to_string()))),
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
                 _ => {}
             }
@@ -685,6 +710,22 @@ impl Panel {
         }
     }
 
+    /// What pressing the capture button does and the text beside it, or only
+    /// a text while there is nothing to press.
+    fn capture_offer(&self) -> (Option<Effect>, &str) {
+        match &self.daemon {
+            Daemon::Unknown => (None, ""),
+            Daemon::NotRunning => (None, "Start the daemon to use this"),
+            Daemon::Running(info) => match (info.capture, &info.picked, &info.window) {
+                (None, ..) => (None, DAEMON_OLD),
+                (_, Some(name), _) => (Some(Effect::Release), name),
+                (Some(false), ..) => (None, "Works on Hyprland only"),
+                (_, _, Some((id, name))) => (Some(Effect::Capture(*id)), name),
+                _ => (None, "No other window to capture"),
+            },
+        }
+    }
+
     /// How many small copies there are to cancel.
     fn copies(&self) -> usize {
         if let Daemon::Running(info) = &self.daemon { info.copies } else { 0 }
@@ -911,7 +952,11 @@ impl Panel {
     fn source_note(&self) -> Option<(&'static str, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         let source = info.source.as_deref().filter(|_| info.recording)?;
-        crate::window::hint(source)
+        match (&info.picked, source) {
+            (Some(_), "window") => Some(("Records only the window you picked", false)),
+            (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
+            _ => crate::window::hint(source),
+        }
     }
 
     fn compose(&self) -> Scene {
@@ -924,6 +969,8 @@ impl Panel {
         sketch.text(Face::Wordmark, 34.0, PAD, y + 18.0, WHITE, "Renver");
         let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
         sketch.button(Stop::Close, Control::Close, close, "Close");
+        let report = fonts.width(Face::SemiBold, 14.0, REPORT) + 28.0;
+        sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), REPORT);
         y += 36.0 + 18.0;
 
         let (headline, game, detail) = self.status();
@@ -993,6 +1040,20 @@ impl Panel {
             sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
         }
         y += 18.0 + 16.0;
+
+        sketch.label(y, "This window");
+        let (offer, text) = self.capture_offer();
+        let mut x = COLUMN;
+        if let Some(offer) = offer {
+            let label = if offer == Effect::Release { "Stop capturing" } else { "Capture until it closes" };
+            let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
+            sketch.button(Stop::Capture, Control::Capture, rect, label);
+            x = rect.right() + 12.0;
+        }
+        if let Some(text) = fonts.wrap(Face::Regular, 13.0, text, right - x, 1).first() {
+            sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, text);
+        }
+        y += ROW;
 
         sketch.text(Face::SemiBold, 15.0, PAD, y + 11.0, WHITE, "Buffer length");
         let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(self.config.duration_secs));
@@ -1369,6 +1430,8 @@ impl Panel {
                 self.note = None;
             }
             Control::Save => effects.push(Effect::SaveClip),
+            Control::Capture => effects.extend(self.capture_offer().0),
+            Control::Report => effects.push(Effect::Report),
         }
     }
 
@@ -1436,6 +1499,7 @@ impl Panel {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
             Stop::Record => self.lock().is_none(),
+            Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Track(track) => self.offers(track),
             Stop::Inputs => self.inputs_hint().is_none(),
             Stop::Position | Stop::Theme => self.places_inputs(),
@@ -1506,6 +1570,8 @@ impl Panel {
                     Some(Stop::Save) => Control::Save,
                     Some(Stop::Close) => Control::Close,
                     Some(Stop::Cancel) => Control::Cancel,
+                    Some(Stop::Capture) => Control::Capture,
+                    Some(Stop::Report) => Control::Report,
                     _ => return,
                 };
                 self.press(control, 0.0, 0.0, effects);
@@ -1570,7 +1636,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1609,7 +1675,7 @@ mod tests {
     #[test]
     fn every_control_is_there_and_answers_at_its_middle() {
         let panel = panel();
-        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save];
+        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Report];
         expected.extend([0, 1].map(Control::Record));
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
@@ -1629,6 +1695,34 @@ mod tests {
             let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
+    }
+
+    #[test]
+    fn the_window_below_the_panel_is_captured_and_let_go() {
+        let mut panel = panel();
+        assert_eq!(click(&mut panel, Control::Capture), [Effect::Capture(0x5f3a)]);
+        assert!(texts(&panel).contains(&"Minecraft 1.12.2".to_string()));
+
+        let Daemon::Running(mut info) = running(true) else { unreachable!() };
+        (info.picked, info.window, info.source) = (Some("Minecraft 1.12.2".to_string()), None, Some("window".to_string()));
+        panel.set_daemon(Daemon::Running(info.clone()));
+        assert_eq!(panel.source_note(), Some(("Records only the window you picked", false)));
+        assert_eq!(click(&mut panel, Control::Capture), [Effect::Release]);
+        shot("captured", &mut panel, 1.0);
+
+        // Nothing to press: no window, no Hyprland, an older daemon.
+        for (capture, text) in [(Some(true), "No other window to capture"), (Some(false), "Works on Hyprland only"), (None, DAEMON_OLD)] {
+            (info.capture, info.picked) = (capture, None);
+            panel.set_daemon(Daemon::Running(info.clone()));
+            assert!(panel.scene.stop(Stop::Capture).is_none());
+            assert!(texts(&panel).contains(&text.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bug_can_be_reported_from_the_panel() {
+        let mut panel = panel();
+        assert_eq!(click(&mut panel, Control::Report), [Effect::Report]);
     }
 
     #[test]
@@ -1655,11 +1749,12 @@ mod tests {
             // The left side is the taller one, so nothing below them moves.
             assert_eq!(panel.scene.height, height);
         }
-        assert!(height < 800.0, "{height}");
+        // It fits a 1080p screen at a scale of 1.25 without being shrunk.
+        assert!(height <= 864.0 - 2.0 * MARGIN, "{height}");
         let right = [Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original];
         for (stop, rect) in &panel.scene.stops {
             match stop {
-                Stop::Save | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
+                Stop::Save | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
                 stop if right.contains(stop) => assert!(rect.x == RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
@@ -1957,6 +2052,9 @@ mod tests {
         assert_eq!(panel.config.record, "always");
         assert_eq!(panel.input(key(Key::Right)), [], "there is no third mode");
         panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Capture));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Capture(0x5f3a)]);
+        panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Length));
         assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
         assert_eq!(panel.config.duration_secs, 295);
@@ -1991,6 +2089,8 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Save));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::SaveClip]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Report]);
         panel.input(key(Key::Tab));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::Close]);
         panel.input(key(Key::Tab));
@@ -2376,9 +2476,11 @@ mod tests {
         assert!(panel.scene.stop(Stop::Record).is_none() && panel.scene.hit_of(Control::Record(0)).is_none() && panel.scene.hit_of(Control::Record(1)).is_none());
         // Tab passes the row by, in both directions.
         panel.input(key(Key::BackTab));
+        assert_eq!(panel.focus, Some(Stop::Capture));
+        panel.input(key(Key::BackTab));
         assert_eq!(panel.focus, Some(Stop::Close));
         panel.input(key(Key::Tab));
-        assert_eq!(panel.focus, Some(Stop::Length));
+        assert_eq!(panel.focus, Some(Stop::Capture));
         // The reason fits beside the mode.
         let Some(Item::Text { face, size, x, text, .. }) = panel.scene.items.iter().find(|item| matches!(item, Item::Text { text, .. } if text == "Set by --always")) else { unreachable!() };
         assert!(x + panel.fonts.width(*face, *size, text) <= WIDTH - PAD);

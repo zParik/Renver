@@ -14,7 +14,7 @@ use crate::ffi;
 use crate::mux;
 use crate::ring::Ring;
 use crate::video;
-use crate::window::Source;
+use crate::window::{Aim, Source};
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
@@ -24,8 +24,8 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// Time zero of every timestamp in the ring.
     pub start: Instant,
-    /// The mode asks for the game's window only, not for the whole screen.
-    pub one_window: AtomicBool,
+    /// One window or the whole screen, and which window.
+    pub aim: Mutex<Aim>,
     /// Where the input overlay goes and its colours, as in
     /// `Config::input_overlay`. `None` while it is off.
     pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
@@ -83,15 +83,14 @@ pub struct Recorder {
 
 impl Recorder {
     /// Starts recording. Returns once frames are flowing, or with the reason
-    /// they are not. With `one_window` set the game's window is recorded,
-    /// else the whole screen.
-    pub fn start(config: &Config, one_window: bool) -> Result<Self, String> {
+    /// they are not. `aim` says what is recorded.
+    pub fn start(config: &Config, aim: Aim) -> Result<Self, String> {
         let tracks = config.audio_tracks.clone();
         let shared = Arc::new(Shared {
             ring: Mutex::new(Ring::new(config.duration_secs, tracks.len())),
             stop: AtomicBool::new(false),
             start: Instant::now(),
-            one_window: AtomicBool::new(one_window),
+            aim: Mutex::new(aim),
             input_overlay: Mutex::new(config.input_overlay()),
             input_problem: Mutex::new(None),
             source: Mutex::new(Source::Screen),
@@ -131,10 +130,10 @@ impl Recorder {
         self.output_dir = config.output_dir();
     }
 
-    /// Switches between the game's window and the whole screen. The encoder
-    /// and the buffer are not touched.
-    pub fn set_one_window(&self, one_window: bool) {
-        self.shared.one_window.store(one_window, Ordering::Relaxed);
+    /// Switches between one window and the whole screen, or to another
+    /// window. The encoder and the buffer are not touched.
+    pub fn set_aim(&self, aim: Aim) {
+        *self.shared.aim.lock().unwrap() = aim;
     }
 
     /// Why the input overlay is missing although it is on.

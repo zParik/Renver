@@ -25,6 +25,7 @@ use crate::detect;
 use crate::ffi::{self, check};
 use crate::recorder::{CodecParams, Shared, AUDIO_SAMPLE_RATE};
 use crate::ring::Packet;
+use crate::window::Picked;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;
 const CHANNELS: usize = 2;
@@ -229,12 +230,36 @@ struct Port {
     channel: String,
 }
 
+/// The owner of a playback node.
+struct App {
+    /// The process ids it is known by.
+    pids: Vec<u32>,
+    game: bool,
+    discord: bool,
+}
+
+impl App {
+    /// The track that takes its sound. While the user has picked a window,
+    /// the sound of that window's program is the game sound and no other is.
+    fn track(&self, picked: Option<Picked>) -> Track {
+        let game = match picked {
+            Some(picked) => self.pids.iter().any(|pid| detect::descends_from(*pid, picked.pid)),
+            None => self.game,
+        };
+        track_of(game, self.discord)
+    }
+}
+
 /// What this module knows about the PipeWire graph.
 #[derive(Default)]
 struct Graph {
     /// Application playback nodes: node id and the track the node's sound
     /// belongs to.
     apps: HashMap<u32, Track>,
+    /// Who owns those nodes.
+    owners: HashMap<u32, App>,
+    /// The picked window that `apps` was sorted for.
+    picked: Option<Picked>,
     /// Capture nodes of this program that take application sound: node id and
     /// the track of the node.
     captures: HashMap<u32, Track>,
@@ -298,9 +323,27 @@ impl Graph {
         }
     }
 
+    /// Sorts the applications again when another window is picked, or none
+    /// any more. A stream that changes its track is unlinked from the old one.
+    fn pick(&mut self, picked: Option<Picked>) -> bool {
+        if self.picked == picked {
+            return false;
+        }
+        self.picked = picked;
+        for (node, app) in &self.owners {
+            let track = app.track(picked);
+            if self.apps.insert(*node, track) != Some(track) {
+                let ports = &self.ports;
+                self.links.retain(|(out, _), _| ports.get(out).is_none_or(|port| port.node != *node));
+            }
+        }
+        true
+    }
+
     /// Forgets the PipeWire object `id`, which no longer exists.
     fn remove(&mut self, id: u32) {
         self.apps.remove(&id);
+        self.owners.remove(&id);
         self.captures.remove(&id);
         self.client_pids.remove(&id);
         self.watched.remove(&id);
@@ -358,7 +401,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
     let context = pw::context::ContextRc::new(&mainloop, None).map_err(pipewire)?;
     let core = context.connect_rc(None).map_err(|error| format!("cannot connect to PipeWire: {error}"))?;
     let registry = core.get_registry_rc().map_err(pipewire)?;
-    let graph = Rc::new(RefCell::new(Graph::default()));
+    let graph = Rc::new(RefCell::new(Graph { picked: shared.aim.lock().unwrap().picked, ..Graph::default() }));
 
     // Losing the PipeWire server ends the session. The daemon starts a new one.
     let _core_listener = core
@@ -420,13 +463,17 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                                     // fallback for those that do not.
                                     let reported = number(properties, "application.process.id");
                                     let connected = client.and_then(|client| graph.client_pids.get(&client).copied());
-                                    let game = [reported, connected].into_iter().flatten().any(detect::is_game_process);
+                                    let pids: Vec<u32> = [reported, connected].into_iter().flatten().collect();
+                                    let game = pids.iter().any(|pid| detect::is_game_process(*pid));
                                     // A client in a sandbox reports a process
                                     // id that means nothing out here, so the
                                     // program name it reports counts as well.
                                     let discord = properties.get("application.process.binary").is_some_and(detect::is_discord_program)
-                                        || [reported, connected].into_iter().flatten().any(detect::is_discord_process);
-                                    graph.apps.insert(id, track_of(game, discord));
+                                        || pids.iter().any(|pid| detect::is_discord_process(*pid));
+                                    let app = App { pids, game, discord };
+                                    let track = app.track(graph.picked);
+                                    graph.apps.insert(id, track);
+                                    graph.owners.insert(id, app);
                                     graph.link(&core);
                                 }
                             })
@@ -515,6 +562,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
 
     let timer = mainloop.loop_().add_timer({
         let (mainloop, states, shared) = (mainloop.downgrade(), states.clone(), shared.clone());
+        let (graph, core) = (graph.clone(), core.clone());
         move |_| {
             if shared.stop.load(Ordering::Relaxed) {
                 if let Some(mainloop) = mainloop.upgrade() {
@@ -522,6 +570,12 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                 }
                 return;
             }
+            let picked = shared.aim.lock().unwrap().picked;
+            let mut graph = graph.borrow_mut();
+            if graph.pick(picked) {
+                graph.link(&core);
+            }
+            drop(graph);
             let now = clock_position(&shared);
             for state in &states {
                 if let Err(error) = state.borrow_mut().on_tick(now) {
@@ -581,6 +635,20 @@ mod tests {
             ports: ports.iter().map(|&(id, node, input, channel)| (id, Port { node, input, channel: channel.to_string() })).collect(),
             ..Graph::default()
         }
+    }
+
+    #[test]
+    fn a_picked_window_takes_the_game_track_until_it_is_let_go() {
+        let own = std::process::id();
+        let mut graph = graph(&[(1, Track::Game), (2, Track::Background)], &[], &[]);
+        graph.owners.insert(1, App { pids: vec![1], game: true, discord: false });
+        graph.owners.insert(2, App { pids: vec![own], game: false, discord: false });
+        let picked = Some(Picked { id: 7, pid: own });
+        assert!(graph.pick(picked));
+        assert_eq!((graph.apps[&1], graph.apps[&2]), (Track::Background, Track::Game));
+        assert!(!graph.pick(picked), "nothing changed");
+        assert!(graph.pick(None));
+        assert_eq!((graph.apps[&1], graph.apps[&2]), (Track::Game, Track::Background));
     }
 
     fn sorted(mut pairs: Vec<(u32, u32)>) -> Vec<(u32, u32)> {

@@ -17,15 +17,18 @@ enum Launcher {
     Steam,
     Heroic,
     Lutris,
+    Prism,
 }
 
 /// Environment variables that game launchers set for the games they start,
 /// in the order they are looked for. Heroic and Lutris run Windows games
 /// through Proton, which sets Steam's variable as well, often to 0, so
-/// their own variables come first.
-const MARKERS: [(&[u8], Launcher); 3] = [
+/// their own variables come first. So does Prism's: the launcher may itself
+/// have been started from Steam.
+const MARKERS: [(&[u8], Launcher); 4] = [
     (b"HEROIC_APP_NAME=", Launcher::Heroic), // Epic, GOG and Amazon games
     (b"LUTRIS_GAME_UUID=", Launcher::Lutris),
+    (b"INST_ID=", Launcher::Prism), // Minecraft; MultiMC and its forks share the name
     (b"SteamGameId=", Launcher::Steam), // also set for Proton games
 ];
 
@@ -67,6 +70,18 @@ pub fn is_game_environment(environ: &[u8]) -> bool {
 /// True when process `pid` was started by a game launcher.
 pub fn is_game_process(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| is_game_environment(&environ))
+}
+
+/// The process that started `pid`.
+fn parent(pid: u32) -> Option<u32> {
+    // `<pid> (<name>) <state> <parent> ...`, and the name may hold brackets.
+    fs::read_to_string(format!("/proc/{pid}/stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// True when `pid` is `ancestor` or was started by it, directly or not. A
+/// browser plays its sound from a process below the one with the window.
+pub fn descends_from(pid: u32, ancestor: u32) -> bool {
+    std::iter::successors(Some(pid), |pid| parent(*pid)).take_while(|pid| *pid != 0).any(|pid| pid == ancestor)
 }
 
 /// Program files of Discord clients, in lower case: the official client as
@@ -180,13 +195,17 @@ fn heroic_title(app_name: &str, roots: &[PathBuf]) -> Option<String> {
 fn game_name(environ: &[u8], steam_roots: &[PathBuf], heroic: impl FnOnce(&str) -> Option<String>) -> Option<String> {
     let (launcher, value) = marker(environ)?;
     let id = String::from_utf8_lossy(value).into_owned();
+    // Lutris and Prism export the title next to their marker.
+    let exported = |name: &[u8]| {
+        entries(environ)
+            .find_map(|entry| entry.strip_prefix(name))
+            .filter(|title| !title.is_empty())
+            .map(|title| String::from_utf8_lossy(title).into_owned())
+    };
     let title = match launcher {
         Launcher::Steam => steam_title(&id, steam_roots),
-        // Lutris exports the title next to its marker.
-        Launcher::Lutris => entries(environ)
-            .find_map(|entry| entry.strip_prefix(b"GAME_NAME="))
-            .filter(|title| !title.is_empty())
-            .map(|title| String::from_utf8_lossy(title).into_owned()),
+        Launcher::Lutris => exported(b"GAME_NAME="),
+        Launcher::Prism => exported(b"INST_NAME="),
         Launcher::Heroic => heroic(&id),
     };
     Some(title.unwrap_or(id))
@@ -245,6 +264,18 @@ mod tests {
         assert!(!is_game_environment(b"SteamGameId=\0"));
         assert!(!is_game_environment(b"NOT_SteamGameId=5\0"));
         assert!(!is_game_environment(b""));
+    }
+
+    #[test]
+    fn a_process_descends_from_itself_and_from_what_started_it() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(descends_from(own, own));
+        assert!(descends_from(child.id(), own));
+        assert!(!descends_from(own, child.id()));
+        assert!(!descends_from(own, 0));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
@@ -389,6 +420,14 @@ mod tests {
         let first = b"HEROIC_APP_NAME=Wombat\0SteamAppId=0\0SteamGameId=heroic-WorldWarZ\0";
         assert_eq!(game_name(first, &[], |_| None).as_deref(), Some("Wombat"));
         assert_eq!(game_name(b"LUTRIS_GAME_UUID=ab-12\0GAME_NAME=Celeste\0SteamGameId=0\0", &[], |_| None).as_deref(), Some("Celeste"));
+    }
+
+    #[test]
+    fn minecraft_instances_are_named_from_their_environment() {
+        assert_eq!(game_name(b"INST_ID=RLCraft-1\0INST_NAME=RLCraft\0", &[], |_| None).as_deref(), Some("RLCraft"));
+        assert_eq!(game_name(b"INST_ID=RLCraft-1\0", &[], |_| None).as_deref(), Some("RLCraft-1"));
+        // The launcher itself was started from Steam.
+        assert_eq!(game_name(b"SteamGameId=16005442139034681344\0INST_ID=1\0INST_NAME=RLCraft\0", &[], |_| None).as_deref(), Some("RLCraft"));
     }
 
     #[test]

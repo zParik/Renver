@@ -72,6 +72,8 @@ impl Dispatch<HyprlandToplevelWindowMappingHandleV1, ExtForeignToplevelHandleV1>
 struct Client {
     address: String,
     #[serde(default)]
+    class: String,
+    #[serde(default)]
     pid: i64,
     #[serde(default)]
     monitor: i64,
@@ -108,7 +110,12 @@ fn monitor_name(monitors: &str, id: i64) -> Option<String> {
 fn parse(clients: &str) -> Result<Vec<Window>, String> {
     let clients: Vec<Client> = serde_json::from_str(clients).map_err(|e| format!("Hyprland's window list is unreadable: {e}"))?;
     let windows = clients.into_iter().filter(|client| client.mapped).filter_map(|client| {
+        // The program chooses its class, and the name has to fit on one line
+        // of the daemon's replies.
+        let class: String = client.class.chars().filter(|c| !c.is_control()).collect();
+        let name = if class.trim().is_empty() { "Unnamed window".to_string() } else { class.trim().to_string() };
         Some(Window {
+            name,
             id: u64::from_str_radix(client.address.trim_start_matches("0x"), 16).ok()?,
             pid: u32::try_from(client.pid).unwrap_or(0),
             monitor: client.monitor,
@@ -134,8 +141,8 @@ mod tests {
             {"address": "0x557077f9d3e0", "mapped": true, "hidden": false, "at": [1920, 0], "size": [2560, 1440], "monitor": 0, "class": "game", "pid": 396454, "xwayland": true, "fullscreen": 2, "focusHistoryID": 0}
         ]"#;
         let windows = parse(clients).unwrap();
-        assert_eq!(windows[0], Window { id: 0x55707806e560, pid: 9622, monitor: 1, width: 950, height: 1024, fullscreen: false, focused: false });
-        assert_eq!(windows[1], Window { id: 0x557077f9d3e0, pid: 396454, monitor: 0, width: 2560, height: 1440, fullscreen: true, focused: true });
+        assert_eq!(windows[0], Window { name: "editor".to_string(), id: 0x55707806e560, pid: 9622, monitor: 1, width: 950, height: 1024, fullscreen: false, focused: false });
+        assert_eq!(windows[1], Window { name: "game".to_string(), id: 0x557077f9d3e0, pid: 396454, monitor: 0, width: 2560, height: 1440, fullscreen: true, focused: true });
         assert_eq!(windows.iter().map(|window| monitor_name(MONITORS, window.monitor).unwrap()).collect::<Vec<_>>(), ["eDP-1", "HDMI-A-3"]);
     }
 
@@ -145,12 +152,13 @@ mod tests {
         // true-or-false fullscreen, a monitor that is gone, a bad address.
         let clients = r#"[
             {"address": "0x1", "mapped": false, "size": [10, 10], "monitor": 0, "pid": 5, "fullscreen": 2, "focusHistoryID": 0},
-            {"address": "0x2", "mapped": true, "size": [10, 10], "monitor": 0, "pid": -1, "fullscreen": 1, "focusHistoryID": 3},
+            {"address": "0x2", "mapped": true, "size": [10, 10], "monitor": 0, "class": " a\nb ", "pid": -1, "fullscreen": 1, "focusHistoryID": 3},
             {"address": "0x3", "mapped": true, "size": [10, 10], "monitor": 7, "pid": 6, "fullscreen": true},
             {"address": "window", "mapped": true}
         ]"#;
         let windows = parse(clients).unwrap();
         assert_eq!(windows.iter().map(|window| window.id).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!((windows[0].name.as_str(), windows[1].name.as_str()), ("ab", "Unnamed window"));
         assert_eq!((windows[0].pid, windows[0].fullscreen, windows[0].focused), (0, false, false));
         assert_eq!((monitor_name(MONITORS, windows[1].monitor), windows[1].fullscreen, windows[1].focused), (None, true, false));
     }

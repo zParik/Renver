@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -33,6 +34,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// How long opening the panel waits for the daemon's first answer.
 const FIRST_ANSWER: Duration = Duration::from_millis(150);
 
+/// Where a bug is reported.
+const REPORT: &str = "https://github.com/zParik/Renver/issues/new";
+
 /// An answer from the daemon, by the request that it answers.
 enum Reply {
     Info(Result<String, String>),
@@ -41,7 +45,8 @@ enum Reply {
     /// of a `reload`.
     Applied(Option<Box<Config>>, Result<String, String>),
     Saved(Result<String, String>),
-    Cancelled(Result<String, String>),
+    /// To a request that changes what the daemon does.
+    Done(Result<String, String>),
 }
 
 /// The socket that makes `nvr overlay` a switch: while a panel is open it
@@ -125,10 +130,10 @@ impl Overlay {
 
     /// Sends `command` to the daemon on a thread of its own, so that a slow
     /// answer does not freeze the panel.
-    fn ask(&self, command: &'static str, reply: impl FnOnce(Result<String, String>) -> Reply + Send + 'static) -> JoinHandle<()> {
-        let (answer, waker) = (self.answer.clone(), self.waker.clone());
+    fn ask(&self, command: impl Into<String>, reply: impl FnOnce(Result<String, String>) -> Reply + Send + 'static) -> JoinHandle<()> {
+        let (answer, waker, command) = (self.answer.clone(), self.waker.clone(), command.into());
         std::thread::spawn(move || {
-            let _ = answer.send(reply(ipc::request(command)));
+            let _ = answer.send(reply(ipc::request(&command)));
             let _ = (&*waker).write(&[0]);
         })
     }
@@ -170,7 +175,7 @@ impl Overlay {
                 self.poll();
             }
             Reply::Saved(answer) => self.note(answer),
-            Reply::Cancelled(answer) => {
+            Reply::Done(answer) => {
                 self.note(answer);
                 self.poll();
             }
@@ -219,8 +224,15 @@ impl Overlay {
                     self.ask("save", Reply::Saved);
                 }
                 Effect::CancelCopies => {
-                    self.reloads.push(self.ask("cancel-copies", Reply::Cancelled));
+                    self.reloads.push(self.ask("cancel-copies", Reply::Done));
                 }
+                Effect::Capture(id) => self.reloads.push(self.ask(format!("capture {id:x}"), Reply::Done)),
+                Effect::Release => self.reloads.push(self.ask("release", Reply::Done)),
+                // The browser opens below the panel, so the panel goes.
+                Effect::Report => match Command::new("xdg-open").arg(REPORT).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    Ok(_) => return Flow::Close,
+                    Err(_) => self.panel.set_note(&format!("No browser could be opened. Report it at {REPORT}"), true),
+                },
                 Effect::Close => return Flow::Close,
             }
         }
