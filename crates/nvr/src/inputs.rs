@@ -1,32 +1,36 @@
 //! The input overlay: the keys and mouse buttons the player holds, drawn into
 //! the recorded picture. The screen never shows it.
 //!
-//! The inputs come from `nvr-input-helper`, which runs only while a recording
-//! runs with the overlay on.
+//! On Linux the inputs come from `nvr-input-helper`, on Windows from Raw Input.
+//! Both are read only while a recording runs with the overlay on.
 
+#[cfg(not(windows))]
+mod helper;
+// Windows compiles this file from another folder, so each path is spelled out.
+#[cfg_attr(windows, path = "inputs/picture.rs")]
 pub mod picture;
+#[cfg(windows)]
+#[path = "../../nvr-windows/src/inputs.rs"]
+pub mod raw;
 
 use std::collections::VecDeque;
-use std::io::Read;
-use std::process::{Child, ChildStdin, Command, Stdio};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use nvr_input_helper::{Message, NOT_ALLOWED, NOT_NVR, WHEEL_DOWN, WHEEL_UP};
+use nvr_input_helper::{Message, WHEEL_DOWN, WHEEL_UP};
 
 use crate::config::Theme;
+#[cfg(not(windows))]
 use crate::gl::Compositor;
-use crate::kms::helper_path;
-
-/// The program that reads the inputs. It is an optional part of an install.
-const HELPER: &str = "nvr-input-helper";
-
-/// True when the helper is on this machine.
-pub fn installed() -> bool {
-    let path = helper_path(HELPER);
-    path.is_absolute() || std::env::var_os("PATH").is_some_and(|folders| std::env::split_paths(&folders).any(|folder| folder.join(&path).is_file()))
-}
+#[cfg(windows)]
+use crate::scale::Scaler as Compositor;
+#[cfg(not(windows))]
+use helper::Reader;
+#[cfg(not(windows))]
+pub use helper::installed;
+#[cfg(windows)]
+use raw::Reader;
 
 /// How long a step of the wheel stays lit.
 const WHEEL_GLOW: Duration = Duration::from_millis(150);
@@ -50,7 +54,7 @@ struct Shown {
     motion: [i8; 2],
 }
 
-/// What the helper has reported.
+/// What the reader has reported.
 #[derive(Default)]
 struct State {
     /// Messages that no frame has shown yet, with the time they came in.
@@ -111,57 +115,6 @@ impl State {
     }
 }
 
-/// A running helper, and the thread that listens to it.
-struct Reader {
-    /// The helper exits when this closes.
-    stdin: Option<ChildStdin>,
-    thread: Option<JoinHandle<()>>,
-    state: Arc<Mutex<State>>,
-}
-
-impl Reader {
-    fn start() -> Result<Self, String> {
-        let path = helper_path(HELPER);
-        let mut child = Command::new(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => "nvr-input-helper is not installed".to_string(),
-            _ => format!("cannot start {}: {error}", path.display()),
-        })?;
-        let stdin = child.stdin.take();
-        let state = Arc::new(Mutex::new(State::default()));
-        let thread = std::thread::spawn({
-            let state = state.clone();
-            move || listen(child, &state)
-        });
-        Ok(Self { stdin, thread: Some(thread), state })
-    }
-}
-
-/// Takes the helper's messages until it exits.
-fn listen(mut child: Child, state: &Mutex<State>) {
-    let mut message = [0u8; Message::SIZE];
-    if let Some(mut out) = child.stdout.take() {
-        while out.read_exact(&mut message).is_ok() {
-            state.lock().unwrap().queue(Message::decode(message), Instant::now());
-        }
-    }
-    let code = child.wait().ok().and_then(|status| status.code());
-    let problem = match code {
-        Some(code) if code == NOT_ALLOWED as i32 => "nvr-input-helper may not read the keyboard, the README has the command that allows it",
-        Some(code) if code == NOT_NVR as i32 => "nvr-input-helper is not in the same folder as nvr",
-        _ => "nvr-input-helper stopped",
-    };
-    *state.lock().unwrap() = State { problem: Some(problem.to_string()), ..State::default() };
-}
-
-impl Drop for Reader {
-    fn drop(&mut self) {
-        drop(self.stdin.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// The time whose inputs a frame shows.
 fn moment(taken: Option<Instant>, now: Instant) -> Instant {
     taken.map_or(now, |taken| taken.min(now).max(now.checked_sub(MAX_AGE).unwrap_or(now)))
@@ -176,7 +129,7 @@ fn offset(frame: u32, overlay: usize, position: u8) -> i32 {
 /// The overlay of one recording. It belongs to the video thread.
 pub struct Overlay {
     frame: (u32, u32),
-    /// The helper, or why there is none. Empty while the overlay is off.
+    /// The reader, or why there is none. Empty while the overlay is off.
     reader: Option<Result<Reader, String>>,
     /// The overlay without the mouse's movement. Empty until the first frame
     /// that shows the overlay.
@@ -191,15 +144,20 @@ impl Overlay {
         Self { frame: (width, height), reader: None, still: None, pixels: Vec::new(), painted: None }
     }
 
-    /// Starts or stops the helper to match the setting. Returns why there is
-    /// no overlay although it is on. The helper is not started again until
+    /// Starts or stops the reader to match the setting. Returns why there is
+    /// no overlay although it is on. The reader is not started again until
     /// the overlay is turned off and on, or a new recording starts.
-    pub fn follow(&mut self, on: bool) -> Option<String> {
+    pub fn follow(&mut self, on: bool, #[cfg(windows)] game: &Arc<Mutex<Vec<u32>>>) -> Option<String> {
         if !on {
             self.reader = None;
             return None;
         }
-        let reader = self.reader.get_or_insert_with(Reader::start);
+        let reader = self.reader.get_or_insert_with(|| {
+            Reader::start(
+                #[cfg(windows)]
+                game.clone(),
+            )
+        });
         if let Some(problem) = reader.as_ref().ok().and_then(|reader| reader.state.lock().unwrap().problem.take()) {
             *reader = Err(problem);
         }
