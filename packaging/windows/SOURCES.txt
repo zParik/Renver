@@ -1,0 +1,30 @@
+Where the source code of this download is
+=========================================
+
+Renver @VERSION@ is free software under the GNU General Public License,
+version 3 or later. The licence is in LICENSE.txt, one folder up. This build
+was made from commit @COMMIT@:
+
+  https://github.com/zParik/Renver/tree/@COMMIT@
+
+packaging/windows/package.sh in that source makes this download.
+
+
+FFmpeg is in the files av*.dll, sw*.dll, ffmpeg.exe and ffprobe.exe. They are
+an unchanged build of the FFmpeg-Builds project under the GNU General Public
+License, version 3, which is in FFmpeg.txt:
+
+  Build     autobuild-2026-11-30-12-45, ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1
+  Source    https://github.com/FFmpeg/FFmpeg/tree/b19b76de55
+  Scripts   https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-11-30-12-45
+
+The scripts name the exact source of every library inside FFmpeg, such as x264
+and x265, and build all of it.
+
+
+The text in the settings panel is set in Archivo, under the SIL Open Font
+License 1.1, which is in Archivo-OFL.txt.
+
+Rust-crates.txt has the licences of the Rust libraries inside renver.exe,
+Rust-library.html those of Rust's own library, and MinGW-w64-runtime.txt those of
+the MinGW-w64 runtime.

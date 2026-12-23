@@ -62,6 +62,21 @@ Not tried yet:
 - Discord clients other than the official one.
 - Hotkeys with a classic `hyprland.conf`, and after `hyprctl reload`.
 
+## Windows (early test)
+
+Renver for Windows 10 (version 2004 or newer) and Windows 11 is new. It is
+tested on Windows 11 with an NVIDIA card. AMD cards and Windows 10 are not
+tested yet. In PowerShell, without administrator rights:
+
+```powershell
+irm https://raw.githubusercontent.com/zParik/Renver/windows/packaging/windows/install.ps1 | iex
+```
+
+The same line updates it. `CTRL+F10` saves a clip and `CTRL+F9` opens the
+settings over the game. Uninstall it under Settings > Apps. Your clips and
+settings stay. The options are at the top of
+[the script](packaging/windows/install.ps1).
+
 ## Install with pacman
 
 On Arch Linux, add Renver's package repository once. The first three commands
