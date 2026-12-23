@@ -9,7 +9,8 @@ ffmpeg=$PWD/target/ffmpeg
 [ -d "$ffmpeg/lib" ] || ../../packaging/windows/fetch-ffmpeg.sh "$ffmpeg"
 
 export FFMPEG_DIR="$ffmpeg" WINEPATH="$ffmpeg/bin" WINEPREFIX="$PWD/target/wine" WINEDEBUG=-all
-# A test prefix needs no .NET or browser engine, and must not add menu entries.
-export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
+# A test prefix needs no .NET or browser engine, must not add menu entries, and
+# must not open a debugger window on the desktop when a test crashes.
+export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
 mkdir -p "$WINEPREFIX"
 cargo test --target x86_64-pc-windows-gnu "$@"
