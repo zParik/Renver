@@ -1,0 +1,49 @@
+name: Pacman packages
+
+# The packages are built against the libraries that Arch has on that day. Once
+# a day this checks whether they still fit, and builds the newest release
+# again when Arch has moved on, for example to a new FFmpeg.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      pkgrel:
+        description: Build now, with this package release number
+        required: false
+
+permissions:
+  contents: write
+
+concurrency: pacman
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the published packages
+        id: check
+        env:
+          PKGREL: ${{ inputs.pkgrel }}
+        run: |
+          if [ -z "$PKGREL" ]; then
+            rebuild=$(packaging/pacman-outdated.sh)
+            PKGREL=${rebuild#* }
+          fi
+          echo "pkgrel=$PKGREL" >> "$GITHUB_OUTPUT"
+      - name: Build and upload
+        if: steps.check.outputs.pkgrel != ''
+        env:
+          PACMAN_KEY: ${{ secrets.PACMAN_KEY }}
+          PKGREL: ${{ steps.check.outputs.pkgrel }}
+        run: |
+          pacman -Syu --noconfirm --needed github-cli >/dev/null
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          packaging/build-pacman.sh "${tag#v}" dist "$PKGREL"
+          # The database last: it must not name a package that is not there.
+          gh release upload "$tag" dist/*.pkg.tar.zst dist/*.pkg.tar.zst.sig --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$tag" dist/renver.db* dist/renver.files* --clobber --repo "$GITHUB_REPOSITORY"

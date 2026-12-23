@@ -13,6 +13,9 @@
 # lists them. With --uninstall it takes all of that out again, which is what
 # uninstall.sh at the same address runs.
 #
+# The pacman package has this same file as renver-setup. Under that name it
+# downloads nothing: it sets up the programs that pacman installed.
+#
 # Everything runs from main, called on the last line, so a download that
 # stops halfway runs nothing.
 
@@ -34,10 +37,35 @@ AUTOSTART=1
 START=1
 ASSUME_YES=0
 UNINSTALL=0
+# 1 when this runs as renver-setup from the pacman package.
+SETUP=0
+READER_PACKAGE="renver-input-helper"
 # Whether to install the key reader: 1, 0, or empty to ask.
 KEY_READER=""
 
 usage() {
+  if ((SETUP)); then
+    cat <<'EOF_SETUP'
+Sets up Renver after 'pacman -S renver'. Run it again to change an answer.
+
+  renver-setup [options]
+
+Options:
+  --config FILE    The Hyprland config file that gets the line starting the
+                   daemon. Without this the file Hyprland uses is found, and
+                   you are asked before it is written to.
+  --no-autostart   Leave the Hyprland config alone.
+  --no-start       Do not start the daemon now.
+  --key-reader     Install the package renver-input-helper, which reads the
+                   keyboard and the mouse for the input overlay, without asking.
+  --no-key-reader  Leave it out without asking, and remove it if it is there.
+  --yes            Ask nothing and take the default answers.
+  --uninstall      Stop the daemon, remove the packages and take the start line
+                   out of the Hyprland config. It keeps your clips and settings.
+  --help           Show this text.
+EOF_SETUP
+    return 0
+  fi
   cat <<'EOF'
 Renver installer for Arch Linux with Hyprland.
 
@@ -370,6 +398,16 @@ download() {
   ok "The SHA-256 matches the one published with the release"
 }
 
+# Asks about the key reader unless an option answered. $1 is the usual answer.
+ask_for_key_reader() {
+  if [[ -n $KEY_READER ]]; then return 0; fi
+  note "Optional: Renver can draw the keys and mouse buttons you hold into your clips."
+  note "That needs nvr-input-helper, a program that reads your keyboard and mouse. It"
+  note "reports 28 keys and buttons, the wheel and how the mouse moves. It runs only while"
+  note "Renver records with the overlay on, and the overlay is off until you turn it on."
+  if confirm "Install the key reader?" "$1"; then KEY_READER=1; else KEY_READER=0; fi
+}
+
 # Installs, updates or leaves out the program that reads the keyboard for the
 # input overlay. $1 is the file from the archive.
 key_reader() {
@@ -378,13 +416,7 @@ key_reader() {
   if [[ ! -f $from ]]; then return 0; fi
   # Someone who has it already said yes once.
   if [[ -e $to ]]; then usual=y; fi
-  if [[ -z $KEY_READER ]]; then
-    note "Optional: Renver can draw the keys and mouse buttons you hold into your clips."
-    note "That needs nvr-input-helper, a program that reads your keyboard and mouse. It"
-    note "reports 28 keys and buttons, the wheel and how the mouse moves. It runs only while"
-    note "Renver records with the overlay on, and the overlay is off until you turn it on."
-    if confirm "Install the key reader?" "$usual"; then KEY_READER=1; else KEY_READER=0; fi
-  fi
+  ask_for_key_reader "$usual"
   if ((!KEY_READER)); then
     if [[ -e $to ]]; then as_root rm -f "$to"; fi
     ok "The key reader is not installed. To add it later, run the installer with --key-reader"
@@ -427,6 +459,70 @@ install_programs() {
     *":$PREFIX:"*) NVR="nvr" ;;
     *) warn "$(short "$PREFIX") is not on your PATH, so commands below use the full path." ;;
   esac
+}
+
+# --- Setup of the pacman package ---------------------------------------------
+
+check_package() {
+  if ((EUID == 0)); then
+    die "Run renver-setup as yourself and not as root." "It edits the Hyprland config of the user who runs it, and asks for sudo when it needs it."
+  fi
+  VERSION=$("$PREFIX/nvr" --version 2>/dev/null | awk '{ print $2 }' || true)
+  if [[ -z $VERSION ]]; then die "$PREFIX/nvr does not run." "Run it by hand to see the error: $PREFIX/nvr --version"; fi
+  ok "Renver $VERSION"
+  if [[ $(getcap "$PREFIX/nvr-kms-helper" 2>/dev/null) == *cap_sys_admin* ]]; then
+    ok "nvr-kms-helper may read the screen (cap_sys_admin)"
+  else
+    die "nvr-kms-helper may not read the screen." "Install the package again: sudo pacman -S renver"
+  fi
+  if [[ ! -r /sys/module/nvidia/version ]]; then
+    warn "No NVIDIA driver is loaded. Renver records on NVIDIA GPUs only so far."
+  fi
+  old_copies
+}
+
+# Offers to delete the programs that install.sh put into /usr/local/bin. The
+# shell finds those before the ones of the package.
+old_copies() {
+  local folder=/usr/local/bin file found=()
+  # Without the helper beside it, an nvr there is some other program.
+  if [[ ! -e $folder/nvr-kms-helper ]]; then return 0; fi
+  for file in "$folder"/nvr "$folder"/nvr-kms-helper "$folder"/nvr-input-helper; do
+    if [[ -e $file ]]; then found+=("$file"); fi
+  done
+  if ((!INTERACTIVE && !ASSUME_YES)); then
+    warn "$folder has an older Renver, which runs in place of this one. Delete it: sudo rm ${found[*]}"
+  elif confirm "Delete the older Renver in $folder? It runs in place of this one." y; then
+    as_root rm -f "${found[@]}"
+    ok "Deleted the older Renver from $folder"
+  else
+    warn "The older Renver in $folder stays, and 'nvr' runs that one."
+  fi
+}
+
+key_reader_package() {
+  local usual=n
+  if pacman -Qq "$READER_PACKAGE" >/dev/null 2>&1; then usual=y; fi
+  ask_for_key_reader "$usual"
+  if ((KEY_READER)); then
+    if [[ $usual == n ]]; then
+      get_root "Root is needed for pacman."
+      if ! quietly "Installing $READER_PACKAGE" as_root pacman -S --needed --noconfirm "$READER_PACKAGE"; then
+        tail -n 8 "$LOG" >&2 || true
+        die "pacman could not install $READER_PACKAGE." "Run 'sudo pacman -Syu $READER_PACKAGE', then run renver-setup again."
+      fi
+    fi
+    ok "$READER_PACKAGE is installed. Turn the overlay on in the settings panel"
+    return 0
+  fi
+  if [[ $usual == y ]]; then
+    get_root "Root is needed for pacman."
+    if ! quietly "Removing $READER_PACKAGE" as_root pacman -R --noconfirm "$READER_PACKAGE"; then
+      tail -n 8 "$LOG" >&2 || true
+      die "pacman could not remove $READER_PACKAGE."
+    fi
+  fi
+  ok "The key reader is not installed. To add it later, run renver-setup again"
 }
 
 # Sets DETECTED to the config file Hyprland uses, and DETECTED_WHY to how
@@ -530,6 +626,9 @@ add_start_line() {
   found=$(find_start_line "$(dirname "$CONFIG")")
   if [[ -n $found ]]; then
     ok "$(short "${found%%:*}") starts the daemon already"
+    if ((SETUP)) && [[ $found == *"/usr/local/bin/nvr daemon"* ]]; then
+      warn "That line names /usr/local/bin/nvr. Change it to: $NVR daemon"
+    fi
     return 0
   fi
   if [[ ! -w $CONFIG ]]; then
@@ -577,6 +676,8 @@ start_daemon() {
       warn "The running daemon did not stop. Stop it yourself, then run: $NVR daemon"
       return 0
     fi
+  elif ((SETUP)) && ! confirm "Start the daemon now?" y; then
+    return 0
   fi
   setsid -f "$PREFIX/nvr" daemon >/dev/null 2>&1 </dev/null
   for i in {1..25}; do
@@ -609,9 +710,10 @@ autostart() {
 }
 
 summary() {
-  local face=''
+  local face='' done=installed
+  if ((SETUP)); then done="set up"; fi
   if ((UTF)); then face='  \(^o^)/'; fi
-  printf '\n  %sRenver %s is installed.%s%s%s%s\n' "$BOLD" "$VERSION" "$RESET" "$PINK" "$face" "$RESET"
+  printf '\n  %sRenver %s is %s.%s%s%s%s\n' "$BOLD" "$VERSION" "$done" "$RESET" "$PINK" "$face" "$RESET"
   if ((STARTED)); then
     note "Clips go to ~/Videos/clips/<game>/"
   else
@@ -643,6 +745,26 @@ remove_start_line() {
   ok "Took the start line out of $(short "$file")"
 }
 
+# Deletes the programs that this installer put into $PREFIX.
+remove_programs() {
+  local file found=() left
+  for file in "$PREFIX/nvr" "$PREFIX/nvr-kms-helper" "$PREFIX/nvr-input-helper"; do
+    if [[ -e $file ]]; then found+=("$file"); fi
+  done
+  if ((${#found[@]} == 0)); then
+    note "No Renver programs are in $(short "$PREFIX")."
+  else
+    if [[ -w $PREFIX ]]; then
+      rm -f "${found[@]}"
+    else
+      get_root "Root is needed to delete the programs in $PREFIX."
+      as_root rm -f "${found[@]}"
+    fi
+    left="${found[*]##*/}"
+    ok "Deleted ${left// / and } from $(short "$PREFIX")"
+  fi
+}
+
 uninstall() {
   local file found=() folder left settings="${XDG_CONFIG_HOME:-$HOME/.config}/nvr" face=''
   STEPS=3
@@ -668,20 +790,17 @@ uninstall() {
   fi
 
   step 2 REMOVE
-  for file in "$PREFIX/nvr" "$PREFIX/nvr-kms-helper" "$PREFIX/nvr-input-helper"; do
-    if [[ -e $file ]]; then found+=("$file"); fi
-  done
-  if ((${#found[@]} == 0)); then
-    note "No Renver programs are in $(short "$PREFIX")."
-  else
-    if [[ -w $PREFIX ]]; then
-      rm -f "${found[@]}"
-    else
-      get_root "Root is needed to delete the programs in $PREFIX."
-      as_root rm -f "${found[@]}"
+  if ((SETUP)); then
+    mapfile -t found < <(pacman -Qq renver "$READER_PACKAGE" 2>/dev/null || true)
+    get_root "Root is needed for pacman."
+    if ! quietly "Removing ${found[*]}" as_root pacman -R --noconfirm "${found[@]}"; then
+      tail -n 8 "$LOG" >&2 || true
+      die "pacman could not remove ${found[*]}."
     fi
-    left="${found[*]##*/}"
-    ok "Deleted ${left// / and } from $(short "$PREFIX")"
+    left="${found[*]}"
+    ok "Removed the packages ${left// / and }"
+  else
+    remove_programs
   fi
 
   step 3 HYPRLAND
@@ -728,6 +847,11 @@ cleanup() {
 }
 
 main() {
+  if [[ ${0##*/} == renver-setup ]]; then
+    SETUP=1
+    PREFIX=/usr/bin
+    NVR=nvr
+  fi
   while (($# > 0)); do
     case $1 in
       --config) CONFIG=${2:?--config needs a file} && shift ;;
@@ -764,6 +888,19 @@ main() {
 
   if ((UNINSTALL)); then
     uninstall
+    return 0
+  fi
+
+  if ((SETUP)); then
+    STEPS=3
+    banner
+    step 1 CHECK
+    check_package
+    step 2 "KEYS"
+    key_reader_package
+    step 3 HYPRLAND
+    autostart
+    summary
     return 0
   fi
 

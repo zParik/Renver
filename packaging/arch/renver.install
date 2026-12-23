@@ -1,0 +1,10 @@
+post_install() {
+  # Lets the helper read the screen. A package cannot carry this itself.
+  setcap cap_sys_admin+ep usr/bin/nvr-kms-helper
+  echo "==> Set up Renver as your own user with: renver-setup"
+}
+
+post_upgrade() {
+  setcap cap_sys_admin+ep usr/bin/nvr-kms-helper
+  echo "==> A running daemon stays on the old version until you start it again."
+}

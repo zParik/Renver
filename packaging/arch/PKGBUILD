@@ -1,0 +1,60 @@
+# Maintainer: zParik <72788587+zParik@users.noreply.github.com>
+
+pkgbase=renver
+pkgname=(renver renver-input-helper)
+_version=0.1.4-alpha
+# A pacman version cannot hold a hyphen. 0.1.4alpha sorts before 0.1.4.
+pkgver=${_version/-/}
+pkgrel=1
+arch=(x86_64)
+url='https://zparik.github.io/Renver/'
+license=(GPL-3.0-or-later)
+# The library names get the version they were built against, so that pacman
+# never pairs the programs with an FFmpeg they cannot load.
+depends=(libavcodec.so libavformat.so libavutil.so libpipewire-0.3.so libxkbcommon.so libglvnd)
+makedepends=(cargo clang ffmpeg pipewire libxkbcommon libglvnd)
+options=(!debug)
+# renver-setup is site/install.sh, which build-pacman.sh puts beside this file.
+source=(renver-setup
+        "$pkgbase-$_version.tar.gz::https://github.com/zParik/Renver/archive/refs/tags/v$_version.tar.gz")
+# packaging/build-pacman.sh and updpkgsums fill this in.
+sha256sums=(SKIP SKIP)
+
+prepare() {
+  cd "Renver-$_version"
+  cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+  cd "Renver-$_version"
+  CARGO_TARGET_DIR=target cargo build --release --frozen
+}
+
+check() {
+  cd "Renver-$_version"
+  CARGO_TARGET_DIR=target cargo test --release --frozen
+}
+
+package_renver() {
+  pkgdesc='Instant-replay recorder for Linux games on NVIDIA GPUs'
+  depends+=(gcc-libs libcap libnotify mesa nvidia-utils)
+  optdepends=('renver-input-helper: draw held keys and the mouse into the clips')
+  # Both install /usr/bin/nvr.
+  conflicts=(neovim-remote)
+  install=renver.install
+
+  install -Dm755 "$srcdir/renver-setup" -t "$pkgdir/usr/bin"
+  cd "Renver-$_version"
+  install -Dm755 target/release/nvr target/release/nvr-kms-helper -t "$pkgdir/usr/bin"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/renver"
+  install -Dm644 crates/nvr/assets/Archivo-OFL.txt -t "$pkgdir/usr/share/licenses/renver"
+}
+
+package_renver-input-helper() {
+  pkgdesc='Reads the keyboard and the mouse for the input overlay of Renver'
+  depends=("renver=$pkgver-$pkgrel" gcc-libs)
+  install=renver-input-helper.install
+
+  cd "Renver-$_version"
+  install -Dm755 target/release/nvr-input-helper -t "$pkgdir/usr/bin"
+}

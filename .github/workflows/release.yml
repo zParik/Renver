@@ -18,6 +18,12 @@ jobs:
         run: packaging/build-arch.sh
       - name: Check that the tag matches the program version
         run: test "v$(./target/release/nvr --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+      # Before the release exists, so that it never lacks the database that
+      # pacman asks the newest release for.
+      - name: Build the pacman packages
+        env:
+          PACMAN_KEY: ${{ secrets.PACMAN_KEY }}
+        run: packaging/build-pacman.sh "${GITHUB_REF_NAME#v}" dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
