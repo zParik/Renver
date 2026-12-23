@@ -1,0 +1,155 @@
+//! The graphics card a recording runs on, and the Direct3D 11 device that the
+//! capture, the scaler and the video encoder share.
+
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
+};
+use windows::core::Interface;
+
+const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+
+/// Which encoder goes with the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Nvidia,
+    Amd,
+    /// No graphics card: for tests, which run where there is none.
+    Software,
+}
+
+/// Which of the adapters with these vendor ids to record on. The index means
+/// nothing for the software kind.
+pub fn pick(vendors: &[u32], software: bool) -> Result<(usize, Kind), String> {
+    if software {
+        return Ok((0, Kind::Software));
+    }
+    // NVIDIA first: next to an AMD processor's graphics it is the card that
+    // the game runs on.
+    [(NVIDIA, Kind::Nvidia), (AMD, Kind::Amd)]
+        .into_iter()
+        .find_map(|(vendor, kind)| Some((vendors.iter().position(|&id| id == vendor)?, kind)))
+        .ok_or_else(|| "Renver needs an NVIDIA or AMD graphics card".to_string())
+}
+
+pub struct Gpu {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub kind: Kind,
+    /// What the adapter calls itself.
+    pub name: String,
+    /// Driver version, `31.0.15.3623` for example.
+    pub driver: String,
+}
+
+impl Gpu {
+    pub fn open() -> Result<Gpu, String> {
+        Self::create(std::env::var("NVR_TEST_ENCODER").is_ok_and(|value| value == "software"))
+    }
+
+    pub(crate) fn create(software: bool) -> Result<Gpu, String> {
+        let adapters = if software { Vec::new() } else { adapters()? };
+        let vendors: Vec<u32> = adapters.iter().map(|(_, vendor)| *vendor).collect();
+        let (index, kind) = pick(&vendors, software)?;
+        let (adapter, driver_type, flags) = match kind {
+            // WARP has no video support, and nothing asks it for any.
+            Kind::Software => (None, D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
+            // FFmpeg asks the device for `ID3D11VideoDevice`. A device for a
+            // given adapter has to be of the unknown driver type.
+            Kind::Nvidia | Kind::Amd => (
+                Some(&adapters[index].0),
+                D3D_DRIVER_TYPE_UNKNOWN,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            ),
+        };
+        let (mut device, mut context) = (None, None);
+        // SAFETY: the adapter is alive and the out pointers are valid.
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                driver_type,
+                HMODULE::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map_err(|error| format!("cannot open the graphics card: {error}"))?;
+        let device: ID3D11Device = device.ok_or("no Direct3D device returned")?;
+        let context: ID3D11DeviceContext = context.ok_or("no Direct3D context returned")?;
+        // The capture hands out pictures on threads of its own.
+        let multithread: ID3D11Multithread =
+            context.cast().map_err(|error| format!("cannot share the graphics device between threads: {error}"))?;
+        // SAFETY: a plain setting of a live context. It returns the old one.
+        let _ = unsafe { multithread.SetMultithreadProtected(true) };
+        let (name, driver) = describe(&device).map_err(|error| format!("cannot describe the graphics card: {error}"))?;
+        Ok(Gpu { device, context, kind, name, driver })
+    }
+}
+
+/// The adapters that are hardware, with their vendor ids.
+fn adapters() -> Result<Vec<(IDXGIAdapter, u32)>, String> {
+    let fail = |error: windows::core::Error| format!("cannot list the graphics cards: {error}");
+    // SAFETY: no arguments to get wrong.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(fail)?;
+    let mut found = Vec::new();
+    // The list ends with an error.
+    // SAFETY: an index past the end is answered with that error.
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(found.len() as u32) } {
+        // SAFETY: the adapter is alive.
+        let desc = unsafe { adapter.GetDesc1() }.map_err(fail)?;
+        found.push((adapter, desc));
+    }
+    Ok(found
+        .into_iter()
+        .filter(|(_, desc)| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+        .map(|(adapter, desc)| (adapter.into(), desc.VendorId))
+        .collect())
+}
+
+/// Name and driver version of the adapter behind `device`.
+fn describe(device: &ID3D11Device) -> windows::core::Result<(String, String)> {
+    // SAFETY: the device and its adapter are alive.
+    let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter() }?;
+    // SAFETY: as above.
+    let desc = unsafe { adapter.GetDesc() }?;
+    let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    // Only says what the driver is, so no answer is no reason to give up.
+    // SAFETY: as above; the id is that of an interface.
+    let version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0) as u64;
+    let part = |shift: u32| (version >> shift) & 0xffff;
+    let driver = format!("{}.{}.{}.{}", part(48), part(32), part(16), part(0));
+    Ok((String::from_utf16_lossy(&desc.Description[..end]), driver))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvidia_wins_then_amd_and_intel_alone_is_refused() {
+        assert_eq!(pick(&[0x8086, 0x10de], false).unwrap(), (1, Kind::Nvidia));
+        assert_eq!(pick(&[0x1002, 0x8086], false).unwrap(), (0, Kind::Amd));
+        assert_eq!(pick(&[0x1002, 0x10de], false).unwrap(), (1, Kind::Nvidia));
+        assert!(pick(&[0x8086], false).unwrap_err().contains("NVIDIA or AMD"));
+        assert_eq!(pick(&[0x8086], true).unwrap().1, Kind::Software);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn the_software_device_says_what_it_is() {
+        let gpu = Gpu::create(true).unwrap();
+        assert_eq!(gpu.kind, Kind::Software);
+        assert!(!gpu.name.is_empty());
+        assert_eq!(gpu.driver.split('.').filter(|part| part.parse::<u16>().is_ok()).count(), 4);
+    }
+}
