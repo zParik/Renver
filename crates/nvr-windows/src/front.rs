@@ -53,13 +53,8 @@ impl Watch {
     }
 }
 
-/// The program that is in front now, on the same terms.
-pub fn now() -> Option<Program> {
-    // SAFETY: takes nothing.
-    recordable(unsafe { GetForegroundWindow() }.0 as isize)
-}
-
-fn recordable(window: isize) -> Option<Program> {
+/// The program behind a window, on the same terms.
+pub fn recordable(window: isize) -> Option<Program> {
     let (pid, exe) = program(window)?;
     counts(&exe, &own()).then(|| Program { window, pid, exe: exe.into() })
 }

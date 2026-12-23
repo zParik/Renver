@@ -44,11 +44,11 @@ pub fn entries(state: &State, front: Option<&Path>, name: impl Fn(&Path) -> Stri
         (None, None) => Entry::Grey("Capture a program until it closes".to_string()),
     });
 
-    let remembered = || recorded.filter(|program| program.in_games).map(|program| Path::new(&program.exe));
+    let remembered = || recorded.filter(|program| program.in_games || program.from_games).map(|program| Path::new(&program.exe));
     if let Some(exe) = picked.or(front).or_else(remembered) {
         let path = plain(&exe.to_string_lossy());
         // Renver detects such a game without being told.
-        let found = recorded.is_some_and(|program| !program.by_hand && !program.in_games && plain(&program.exe) == path);
+        let found = recorded.is_some_and(|program| !program.by_hand && !program.in_games && !program.from_games && plain(&program.exe) == path);
         if listed(&state.games, &path) {
             menu.push(item(&format!("Stop detecting {}", name(exe)), Choice::Autodetect(exe.to_path_buf(), false)));
         } else if !found {
@@ -101,7 +101,7 @@ mod tests {
     }
 
     fn recorded(by_hand: bool, in_games: bool) -> Option<Recorded> {
-        Some(Recorded { name: "osu!".to_string(), exe: OSU.to_string(), by_hand, in_games })
+        Some(Recorded { name: "osu!".to_string(), exe: OSU.to_string(), by_hand, in_games, from_games: in_games })
     }
 
     /// The texts as a player sees them.
@@ -177,6 +177,14 @@ mod tests {
         // A game was found, and another program is in front.
         let texts = shown(&menu("", recorded(false, false), &[], Some(PAINT)));
         assert_eq!(texts[2..4], ["Capture Paint until it closes", "Detect Paint next time"]);
+    }
+
+    #[test]
+    fn a_program_that_was_forgotten_while_recorded_can_be_remembered_again() {
+        for front in [Some(OSU), None] {
+            let forgotten = recorded(false, true).map(|program| Recorded { in_games: false, ..program });
+            assert_eq!(shown(&menu("", forgotten, &[], front))[3], "Detect osu! next time");
+        }
     }
 
     #[test]

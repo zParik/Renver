@@ -14,6 +14,7 @@ mod panel;
 mod surface;
 mod win32;
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::config::{Config, Scope, Track};
 use crate::front::{self, Program};
@@ -65,14 +66,16 @@ struct Link {
 }
 
 impl Link {
-    fn send(&self, news: News) {
-        let _ = self.news.send(news);
+    /// Whether there still is a panel to hear it.
+    fn send(&self, news: News) -> bool {
+        let heard = self.news.send(news).is_ok();
         let window = self.window.load(Ordering::SeqCst);
         if window != 0 {
             // SAFETY: Windows answers the handle of a closed window with an
             // error.
             let _ = unsafe { PostMessageW(Some(HWND(window as *mut c_void)), win32::WAKE, WPARAM(0), LPARAM(0)) };
         }
+        heard
     }
 }
 
@@ -118,28 +121,26 @@ impl Handle {
     }
 }
 
-/// Opens the panel over what is in front. `front` is the program there, if it
-/// is one that can be recorded. `failed` hears, on another thread, why there is
-/// no panel.
-pub fn open(front: Option<Program>, state: State, taken: [bool; 2], events: Sender<Event>, failed: impl FnOnce(String) + Send + 'static) -> Result<Handle, String> {
-    // Now, before anything else can come to the front.
-    // SAFETY: takes nothing.
-    let over = unsafe { GetForegroundWindow() }.0 as isize;
+/// Opens the panel over the window `over`, which gets the keyboard back in the
+/// end. `front` is the program there, if it is one that can be recorded.
+/// `failed` hears, on another thread, why there is no panel.
+pub fn open(over: isize, front: Option<Program>, state: State, taken: [bool; 2], events: Sender<Event>, failed: impl FnOnce(String) + Send + 'static) -> Result<Handle, String> {
     let (sender, news) = mpsc::channel();
     let link = Link { news: sender, window: Arc::default() };
     let takes_keys = Arc::new(AtomicBool::new(false));
     let run = {
         let (link, takes_keys) = (link.clone(), takes_keys.clone());
         move || {
+            let opened = Cell::new(false);
             let shown = catch_unwind(AssertUnwindSafe(|| {
                 let front = front.map(|program| Front { window: program.window, name: front::name(&program.exe), exe: program.exe });
-                show(over, Overlay::new(front, state, taken, events, news, link.clone(), takes_keys.clone()))
+                show(over, Overlay::new(front, state, taken, events, news, link.clone(), takes_keys.clone()), &opened)
             }));
             takes_keys.store(false, Ordering::Relaxed);
             // The panic itself is in the log.
             if let Err(error) = shown.unwrap_or_else(|_| Err("it crashed".to_string())) {
                 log!("the panel: {error}");
-                failed(format!("The settings panel did not open: {error}"));
+                failed(trouble(opened.get(), &error));
             }
         }
     };
@@ -147,9 +148,17 @@ pub fn open(front: Option<Program>, state: State, taken: [bool; 2], events: Send
     Ok(Handle { link, takes_keys, thread })
 }
 
-fn show(over: isize, mut overlay: Overlay) -> Result<(), String> {
+/// What to say when the panel ended by an error, before or after it was seen.
+fn trouble(opened: bool, error: &str) -> String {
+    format!("The settings panel {}: {error}", if opened { "closed" } else { "did not open" })
+}
+
+/// Sets `opened` once the panel is on the screen.
+fn show(over: isize, mut overlay: Overlay, opened: &Cell<bool>) -> Result<(), String> {
     let mut window = win32::Window::open(over)?;
     overlay.link.window.store(window.id(), Ordering::SeqCst);
+    window.show(&mut overlay)?;
+    opened.set(true);
     let outcome = window.run(&mut overlay);
     // Windows may give the handle to another window later.
     overlay.link.window.store(0, Ordering::SeqCst);
@@ -304,8 +313,10 @@ impl Overlay {
         }
     }
 
-    /// Sends what still waited to settle.
+    /// Sends what still waited to settle. Nobody sees the panel any more, so
+    /// from here on the session has to tell the player itself what failed.
     fn finish(&mut self) {
+        self.news = mpsc::channel().1;
         if let Some((_, scope)) = self.apply_at {
             self.apply(scope, false);
         }
@@ -322,7 +333,7 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         let path = plain(&exe.to_string_lossy());
         let known = listed(&state.games, &path);
         // Renver finds such a game without being told.
-        let found = !known && program.is_some_and(|program| !program.by_hand && plain(&program.exe) == path);
+        let found = !known && program.is_some_and(|program| !program.by_hand && !program.from_games && plain(&program.exe) == path);
         (!found).then_some(known)
     });
     let key = |action: Action, combo: Option<Combo>| match combo {
@@ -394,7 +405,10 @@ impl Handle {
     /// One without a window. What is left for it can be read by `heard`.
     pub(crate) fn idle(takes_keys: bool) -> (Self, impl FnMut() -> Option<String>) {
         let (sender, news) = mpsc::channel();
+        // The panel counts as open until the test drops `heard`.
+        let (open, closed) = mpsc::channel::<()>();
         let heard = move || {
+            let _ = &open;
             news.try_recv().ok().map(|news| match news {
                 News::State(state) => format!("state {}", state.text),
                 News::Taken(taken) => format!("taken {taken:?}"),
@@ -404,7 +418,9 @@ impl Handle {
                 News::Close => "close".to_string(),
             })
         };
-        let thread = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(5)));
+        let thread = std::thread::spawn(move || {
+            let _ = closed.recv();
+        });
         (Self { link: Link { news: sender, window: Arc::default() }, takes_keys: Arc::new(AtomicBool::new(takes_keys)), thread }, heard)
     }
 }
@@ -419,7 +435,7 @@ mod tests {
 
     use super::panel::Effect;
     use super::surface::{App, Flow, Input, Key, KeyPress};
-    use super::{Front, Link, News, Overlay, info};
+    use super::{Front, Link, News, Overlay, info, trouble};
     use crate::config::{Config, Scope, Track};
     use crate::keys::{Combo, Mods};
     use crate::session::{Event, Recorded, State};
@@ -432,7 +448,7 @@ mod tests {
     }
 
     fn recorded(exe: &str, by_hand: bool, in_games: bool) -> State {
-        let program = Some(Recorded { name: "Paint".to_string(), exe: exe.to_string(), by_hand, in_games });
+        let program = Some(Recorded { name: "Paint".to_string(), exe: exe.to_string(), by_hand, in_games, from_games: in_games });
         State { detail: "Recording 1920x1080 at 60 FPS, 12 of 60 s".to_string(), buffered: Some(12), program, ..State::default() }
     }
 
@@ -452,7 +468,7 @@ mod tests {
             Event::StopCapturing => "stop".to_string(),
             Event::Autodetect(exe, on) => format!("detect {} {on}", exe.display()),
             Event::Change(config, scope, done) => {
-                done(Ok("settings applied".to_string()));
+                let _ = done(Ok("settings applied".to_string()));
                 format!("change {scope:?} {} s {} fps", config.duration_secs, config.fps)
             }
         };
@@ -518,6 +534,33 @@ mod tests {
         let (mut one, wishes) = overlay(front(OTHER_PAINT), recorded(PAINT, true, true));
         one.act(vec![Effect::Forget("Paint".to_string()), Effect::Release]);
         assert_eq!(sent(&wishes), [format!("detect {PAINT} false"), "stop".to_string()]);
+    }
+
+    #[test]
+    fn a_program_that_was_forgotten_while_recorded_can_be_remembered_again() {
+        let mut state = recorded(PAINT, false, true);
+        state.program.as_mut().unwrap().in_games = false;
+        assert_eq!(info(&state, front(PAINT).as_ref(), [false; 2]).0.remembered, Some(false));
+    }
+
+    #[test]
+    fn an_answer_after_closing_is_not_taken_for_heard() {
+        let (mut one, wishes) = overlay(None, State::default());
+        let answer = |wishes: &Receiver<Event>| match wishes.try_recv() {
+            Ok(Event::Change(_, _, done)) => done(Err("it is read-only".to_string())),
+            _ => panic!("no change"),
+        };
+        one.act(vec![Effect::Apply(Scope::InPlace)]);
+        assert!(answer(&wishes));
+        one.act(vec![Effect::ApplySoon(Scope::InPlace)]);
+        one.finish();
+        assert!(!answer(&wishes));
+    }
+
+    #[test]
+    fn an_error_after_opening_is_told_as_such() {
+        assert_eq!(trouble(false, "it crashed"), "The settings panel did not open: it crashed");
+        assert_eq!(trouble(true, "it crashed"), "The settings panel closed: it crashed");
     }
 
     #[test]

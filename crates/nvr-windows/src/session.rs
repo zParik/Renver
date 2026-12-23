@@ -56,7 +56,8 @@ pub enum Event {
 }
 
 /// Told on the session's thread what became of a change, so it must not wait.
-pub type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
+/// Returns whether somebody is still there to hear it.
+pub type Done = Box<dyn FnOnce(Result<String, String>) -> bool + Send>;
 
 /// What Renver does at the moment.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -88,6 +89,9 @@ pub struct Recorded {
     pub by_hand: bool,
     /// Whether it is in `games` in the config file.
     pub in_games: bool,
+    /// Whether it was found through `games` alone. Taken out of there, it is
+    /// still recorded until it closes, but not found the next time.
+    pub from_games: bool,
 }
 
 /// What the player sees and hears. Called from several threads.
@@ -323,7 +327,7 @@ fn chosen(exe: &str, processes: &[Process], windows: &[Window], mut find: impl F
     let own: Vec<_> = processes.iter().filter(|process| same_program(&process.exe, exe)).collect();
     let first = own.first()?;
     let known = own.iter().find_map(|process| game_in(process, windows, &mut find));
-    Some(known.unwrap_or_else(|| Game { name: front::name(Path::new(&first.exe)), exe: first.exe.clone() }))
+    Some(known.unwrap_or_else(|| Game { name: front::name(Path::new(&first.exe)), exe: first.exe.clone(), from_games: false }))
 }
 
 /// What wakes the session.
@@ -465,7 +469,15 @@ impl Session {
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
             Note::From(Event::StopCapturing) => self.stop_capturing(),
             Note::From(Event::Autodetect(exe, on)) => self.autodetect(&exe.to_string_lossy(), on),
-            Note::From(Event::Change(config, scope, done)) => done(self.change(&config, scope)),
+            Note::From(Event::Change(config, scope, done)) => {
+                let result = self.change(&config, scope);
+                // The panel says it itself while it is open.
+                if !done(result.clone())
+                    && let Err(error) = result
+                {
+                    self.ui.tell(&format!("Renver could not save the settings. {error}"));
+                }
+            }
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
@@ -650,6 +662,7 @@ impl Session {
             exe: game.exe.clone(),
             by_hand: self.follow.by_hand(),
             in_games: listed(&config.games, &plain(&game.exe)),
+            from_games: game.from_games,
         });
         State {
             text: self.describe(),
@@ -868,7 +881,7 @@ mod tests {
     const JAVA: &str = r"C:\Java\bin\javaw.exe";
 
     fn game(name: &str) -> Game {
-        Game { name: name.to_string(), exe: format!(r"C:\{name}\{name}.exe") }
+        Game { name: name.to_string(), exe: format!(r"C:\{name}\{name}.exe"), from_games: false }
     }
 
     fn secs(secs: u64) -> Duration {
@@ -963,7 +976,7 @@ mod tests {
     fn choosing_what_is_recorded_keeps_the_buffer() {
         let (mut follow, now) = (Follow::default(), Instant::now());
         follow.scan(now, &[game("a")]);
-        let same = Game { name: "A".to_string(), exe: r"c:/A/A.EXE".to_string() };
+        let same = Game { name: "A".to_string(), exe: r"c:/A/A.EXE".to_string(), from_games: false };
         assert_eq!(follow.choose(now, same, &[]), Step::Keep);
         assert!(follow.by_hand());
         // Its clips stay in one folder.
@@ -994,7 +1007,7 @@ mod tests {
         } else {
             return None;
         };
-        Some(Game { name: name.to_string(), exe: exe.to_string() })
+        Some(Game { name: name.to_string(), exe: exe.to_string(), from_games: false })
     }
 
     #[test]
@@ -1082,7 +1095,7 @@ mod tests {
     fn a_chosen_program_goes_on_without_a_window() {
         let processes = [process(1, r"C:\Tools\paint.exe")];
         let (mut follow, now) = (Follow::default(), Instant::now());
-        follow.choose(now, Game { name: "paint".to_string(), exe: processes[0].exe.clone() }, &[]);
+        follow.choose(now, Game { name: "paint".to_string(), exe: processes[0].exe.clone(), from_games: false }, &[]);
         assert_eq!(follow.scan(now + secs(60), &running(&follow, &[1], &processes, &[], find)), Step::Keep);
         assert_eq!(follow.scan(now + secs(70), &running(&follow, &[], &[], &[], find)), Step::Stop);
     }
@@ -1297,7 +1310,7 @@ mod tests {
         assert_eq!(session.state().text, session.describe());
         assert!(session.state().clips.ends_with(r"Videos\clips"), "{:?}", session.state().clips);
 
-        let program = |by_hand, in_games| Some(Recorded { name: "a".to_string(), exe: game("a").exe, by_hand, in_games });
+        let program = |by_hand, in_games| Some(Recorded { name: "a".to_string(), exe: game("a").exe, by_hand, in_games, from_games: false });
         session.follow.scan(Instant::now(), &[game("a")]);
         assert_eq!(session.state().program, program(false, false));
         session.settings.config.games = vec!["A.EXE".to_string()];
@@ -1318,7 +1331,7 @@ mod tests {
         let round = session.round;
         for on in [true, false] {
             session.take(Note::From(Event::Autodetect(game("b").exe.into(), on)));
-            assert_eq!(session.state().program, Some(Recorded { name: "b".to_string(), exe: game("b").exe, by_hand: true, in_games: on }));
+            assert_eq!(session.state().program, Some(Recorded { name: "b".to_string(), exe: game("b").exe, by_hand: true, in_games: on, from_games: false }));
         }
         assert_eq!((session.round, notes.starting("tell").len()), (round, 0));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1336,7 +1349,7 @@ mod tests {
     /// session after it.
     fn change(session: &mut Session, config: Config, scope: Scope) -> Result<String, String> {
         let (sender, answer) = mpsc::channel();
-        session.take(Note::From(Event::Change(Box::new(config), scope, Box::new(move |result| sender.send(result).unwrap()))));
+        session.take(Note::From(Event::Change(Box::new(config), scope, Box::new(move |result| sender.send(result).is_ok()))));
         answer.try_recv().unwrap()
     }
 
@@ -1408,6 +1421,34 @@ mod tests {
         assert!(error.contains("line 1") && !error.contains('\n'), "{error}");
         assert_eq!(std::fs::read_to_string(folder.0.join("config.toml")).unwrap(), "fps = \n");
         assert_eq!(notes.starting("tell"), Vec::<String>::new(), "the panel says it already");
+    }
+
+    #[test]
+    fn a_change_that_nobody_waits_for_any_more_is_told_only_if_it_failed() {
+        let folder = Folder::new("gone");
+        let (mut session, notes) = folder.session();
+        let unheard = || Event::Change(Box::new(Config { duration_secs: 45, ..Config::default() }), Scope::InPlace, Box::new(|_| false));
+        session.take(Note::From(unheard()));
+        assert_eq!(notes.starting("tell"), Vec::<String>::new());
+        std::fs::write(folder.0.join("config.toml"), "fps = \n").unwrap();
+        session.take(Note::From(unheard()));
+        let told = notes.starting("tell");
+        assert!(told.len() == 1 && told[0].contains("could not save the settings") && told[0].contains("line 1"), "{told:?}");
+    }
+
+    #[test]
+    fn a_program_that_is_not_detected_any_more_can_be_again_while_it_is_recorded() {
+        let folder = Folder::new("undo");
+        let (mut session, _) = folder.session();
+        let exe = game("a").exe;
+        session.take(Note::From(Event::Autodetect(exe.clone().into(), true)));
+        let found = session.finding(|find| find(&exe, "")).unwrap();
+        session.follow.scan(Instant::now(), &[found]);
+        for on in [true, false, true] {
+            session.take(Note::From(Event::Autodetect(exe.clone().into(), on)));
+            let program = session.state().program.unwrap();
+            assert_eq!((program.by_hand, program.in_games, program.from_games), (false, on, true));
+        }
     }
 
     #[test]
@@ -1524,7 +1565,7 @@ mod tests {
         let list = |name: &str| List::parse(format!(r#"[{{"name": "{name}", "executables": [{{"name": "win64/cs2.exe", "os": "win32"}}]}}]"#).as_bytes()).unwrap();
         let ask = |session: &mut Session| session.finding(|find| find(exe, "SDL_app")).map(|game| game.name);
         session.take(Note::Listed(list("Old name")));
-        let found = Game { name: "Old name".to_string(), exe: exe.to_string() };
+        let found = Game { name: "Old name".to_string(), exe: exe.to_string(), from_games: false };
         session.follow.scan(Instant::now(), std::slice::from_ref(&found));
 
         session.take(Note::Listed(list("New name")));

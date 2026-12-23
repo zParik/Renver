@@ -13,6 +13,8 @@ pub struct Game {
     pub name: String,
     /// The program, as it was asked about.
     pub exe: String,
+    /// Whether only `games` in the config file makes it one.
+    pub from_games: bool,
 }
 
 /// What the stores on this computer say is installed, as pairs of folder and
@@ -45,12 +47,15 @@ pub fn game_of(exe: &str, class: &str, libraries: &Libraries, list: Option<&List
         .or_else(|| {
             let known = !java && libraries.game_bar.iter().any(|known| plain(known) == path);
             known.then(|| stem(exe))
-        })
+        });
+    let from_games = name.is_none() && listed(&config.games, &path);
+    let on_list = || list?.name_of(exe).map(str::to_string);
+    let name = name
         // Called as when the player picks it, or its clips would end up in two
         // folders.
-        .or_else(|| listed(&config.games, &path).then(|| front::name(Path::new(exe))))
-        .or_else(|| list?.name_of(exe).map(str::to_string))?;
-    Some(Game { name, exe: exe.to_string() })
+        .or_else(|| from_games.then(|| front::name(Path::new(exe))))
+        .or_else(on_list)?;
+    Some(Game { name, exe: exe.to_string(), from_games: from_games && on_list().is_none() })
 }
 
 const MINECRAFT: &str = "Minecraft";
@@ -339,6 +344,17 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_is_known_anyway_is_not_one_by_the_config_alone() {
+        let exe = r"C:\Tools\Paint.exe";
+        let config = Config { games: vec![exe.to_string()], ..Config::default() };
+        let known = Libraries { game_bar: vec![exe.to_string()], ..Libraries::default() };
+        assert!(game_of(exe, "", &Libraries::default(), None, &config).unwrap().from_games);
+        for config in [Config::default(), config] {
+            assert!(!game_of(exe, "", &known, None, &config).unwrap().from_games);
+        }
+    }
+
+    #[test]
     fn discords_list_is_asked_last() {
         let programs = ["hollow_knight.exe", "bin/tunic.exe", "celeste.exe", "wallpaper64.exe", "javaw.exe"];
         let programs = programs.map(|name| format!(r#"{{"name": "{name}", "os": "win32"}}"#)).join(",");
@@ -355,6 +371,8 @@ mod tests {
         assert_eq!(named(r"C:\Games\Celeste\Celeste.exe", "", &config), is("Celeste"));
         let mine = Config { games: vec!["tunic.exe".to_string()], ..Config::default() };
         assert_eq!(named(tunic, "", &mine), is("Tunic"));
+        // The config names it, and the list would find it without.
+        assert!(!game_of(tunic, "", &libraries(), Some(&list), &mine).unwrap().from_games);
 
         // And so does what is never a game.
         let not_mine = Config { not_games: vec!["tunic.exe".to_string()], ..Config::default() };

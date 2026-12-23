@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::config::Config;
-use crate::front::{self, Watch};
+use crate::front::{self, Program, Watch};
 use crate::hotkeys::Action;
 use crate::keys::Combo;
 use crate::menu::{self, Choice, Entry};
@@ -324,8 +324,16 @@ impl App {
         if self.ended.get() {
             return self.notify("Renver", &sentence(START_AGAIN), NIIF_NONE, None);
         }
+        // SAFETY: takes nothing.
+        let foreground = unsafe { GetForegroundWindow() };
+        let from_tray = self.menu_open.get() || foreground == self.window;
+        if self.menu_open.get() {
+            // SAFETY: closes the menu of this thread.
+            let _ = unsafe { EndMenu() };
+        }
+        let (over, front) = below(from_tray, foreground.0 as isize, self.watch.last());
         let link = self.link.clone();
-        match overlay::open(front::now(), self.state.borrow().clone(), self.taken.get(), self.events.clone(), move |error| link.tell(&error)) {
+        match overlay::open(over, front, self.state.borrow().clone(), self.taken.get(), self.events.clone(), move |error| link.tell(&error)) {
             Ok(panel) => drop(self.panel.replace(Some(panel))),
             Err(error) => {
                 log!("the panel did not open: {error}");
@@ -451,6 +459,8 @@ impl App {
         self.menu_open.set(false);
         match picked {
             Some(choice) => self.choose(choice),
+            // The panel has closed the menu, and gets the keyboard.
+            None if self.panel.borrow().as_ref().is_some_and(Handle::is_open) => {}
             // The keyboard goes back to where it was in the taskbar.
             None => drop(self.notify_icon(NIM_SETFOCUS, &self.data(NOTIFY_ICON_DATA_FLAGS(0)))),
         }
@@ -629,6 +639,18 @@ fn counts(last: &mut Option<Instant>, now: Instant) -> bool {
     first
 }
 
+/// The window that the panel opens over, and the program there. `from_tray`
+/// tells that `foreground` is only Renver's own window or its menu.
+fn below(from_tray: bool, foreground: isize, last: Option<Program>) -> (isize, Option<Program>) {
+    if !from_tray {
+        return (foreground, front::recordable(foreground));
+    }
+    // Closing the panel must not bring up what the player had put away.
+    // SAFETY: Windows answers the handle of a closed window with no.
+    let shown = last.as_ref().map(|program| program.window).filter(|window| !unsafe { IsIconic(HWND(*window as *mut c_void)) }.as_bool());
+    (shown.unwrap_or_default(), last)
+}
+
 /// The number of a hotkey for Windows, which counts from 1.
 fn hotkey_id(action: Action) -> i32 {
     action as i32 + 1
@@ -680,7 +702,8 @@ mod tests {
     use windows::Win32::UI::Shell::NIIF_NONE;
     use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_HOTKEY, WM_QUIT};
 
-    use super::{App, News, counts, fill, key_taken, sentence};
+    use super::{App, News, below, counts, fill, key_taken, sentence};
+    use crate::front::Program;
     use crate::hotkeys::Action;
     use crate::keys::Combo;
     use crate::overlay::Handle;
@@ -783,6 +806,15 @@ mod tests {
         app.hear(News::Tell("Paint is not running any more.".to_string()));
         app.hear(News::Ended);
         assert_eq!(everything(heard)[..3], ["state Under test", "note Paint is not running any more. true", "close"]);
+    }
+
+    #[test]
+    fn from_the_tray_the_panel_opens_over_the_program_last_in_front() {
+        let paint = Program { window: 0x1234, pid: 7, exe: r"C:\Tools\Paint.exe".into() };
+        assert_eq!(below(true, 1, Some(paint.clone())), (0x1234, Some(paint.clone())));
+        assert_eq!(below(true, 1, None), (0, None));
+        // Otherwise only what is in front counts, here a window that is gone.
+        assert_eq!(below(false, 1, Some(paint)), (1, None));
     }
 
     #[test]

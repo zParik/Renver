@@ -57,7 +57,7 @@ fn press_escape() {
 /// Opens the panel over `below`, and gives its window once it has the keyboard.
 fn open(below: HWND) -> (Handle, HWND) {
     let front = Program { window: below.0 as isize, pid: std::process::id(), exe: std::env::current_exe().unwrap() };
-    let panel = overlay::open(Some(front), State::default(), [false; 2], mpsc::channel().0, |error| panic!("{error}")).unwrap();
+    let panel = overlay::open(below.0 as isize, Some(front), State::default(), [false; 2], mpsc::channel().0, |error| panic!("{error}")).unwrap();
     wait("the panel has the keyboard", || panel_window().is_some_and(|window| window == in_front()));
     (panel, panel_window().unwrap())
 }
@@ -100,6 +100,10 @@ fn the_panel_covers_the_monitor_and_gives_the_keyboard_back() {
     assert_eq!(panel_window(), None);
     wait("the keyboard is back again", || in_front() == below);
 
+    // A game that closes under the panel, which has the keyboard.
+    let (panel, _) = open(below);
     // SAFETY: the window is of this thread.
     unsafe { DestroyWindow(below) }.unwrap();
+    wait("the panel goes with the window below", || !panel.is_open());
+    assert_eq!(panel_window(), None);
 }

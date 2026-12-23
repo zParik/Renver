@@ -620,7 +620,7 @@ mod tests {
         // With the marks taken away, each line is the default.
         let settings: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix('#')).filter(|line| !line.starts_with(' ') && !line.is_empty()).collect();
         assert_eq!(Config::parse(&settings.join("\n")).unwrap(), Config::default());
-        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "games", "not_games"] {
+        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "overlay_key", "games", "not_games"] {
             assert_eq!(settings.iter().filter(|line| line.starts_with(&format!("{key} = "))).count(), 1, "{key}");
         }
 

@@ -98,6 +98,26 @@ pub fn key_press(code: u32, mods: Mods) -> Option<KeyPress> {
     Some(KeyPress { key, mods, name: Combo::name_of(code).unwrap_or_default().to_string() })
 }
 
+/// The window below the panel. One that never was counts as open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Below {
+    Open,
+    Minimised,
+    Gone,
+}
+
+/// Whether the panel has to go by itself. `had_focus` tells whether it ever got
+/// the keyboard, and `other_in_front` whether another window has it now.
+fn left_behind(below: Below, had_focus: bool, other_in_front: bool) -> bool {
+    match below {
+        Below::Gone => true,
+        // With the keyboard the panel stays: a game in exclusive fullscreen
+        // minimises itself when the panel opens.
+        Below::Minimised if !had_focus => true,
+        _ => had_focus && other_in_front,
+    }
+}
+
 /// Whole notches out of `turned`, which keeps the rest for the next time.
 fn notches(turned: &mut i32) -> i32 {
     let whole = *turned / WHEEL_DELTA as i32;
@@ -248,8 +268,8 @@ impl Window {
         self.window.0 as isize
     }
 
-    /// Shows `app` until it closes.
-    pub fn run(&mut self, app: &mut dyn App) -> Result<(), String> {
+    /// Puts `app` on the screen.
+    pub fn show(&mut self, app: &mut dyn App) -> Result<(), String> {
         self.fit(app)?;
         self.paint(app)?;
         // SAFETY: the window is of this thread. When Windows refuses the
@@ -260,6 +280,11 @@ impl Window {
                 crate::log!("Windows did not give the panel the keyboard");
             }
         }
+        Ok(())
+    }
+
+    /// Serves `app` until it closes.
+    pub fn run(&mut self, app: &mut dyn App) -> Result<(), String> {
         // For news from before there was a window to wake.
         let mut flow = app.wake();
         loop {
@@ -353,11 +378,17 @@ impl Window {
         unsafe {
             let front = GetForegroundWindow();
             self.had_focus |= front == self.window;
-            if self.had_focus {
-                // For a moment nothing is in front while that changes.
-                return !front.is_invalid() && front != self.window;
-            }
-            !self.over.is_invalid() && (!IsWindow(Some(self.over)).as_bool() || IsIconic(self.over).as_bool())
+            let below = if self.over.is_invalid() {
+                Below::Open
+            } else if !IsWindow(Some(self.over)).as_bool() {
+                Below::Gone
+            } else if IsIconic(self.over).as_bool() {
+                Below::Minimised
+            } else {
+                Below::Open
+            };
+            // For a moment nothing is in front while that changes.
+            left_behind(below, self.had_focus, !front.is_invalid() && front != self.window)
         }
     }
 
@@ -436,7 +467,7 @@ mod tests {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    use super::{Heard, MOUSE_LEAVE, clipped, heard, key_press, notches};
+    use super::{Below, Heard, MOUSE_LEAVE, clipped, heard, key_press, left_behind, notches};
     use crate::keys::{Combo, Mods};
     use crate::overlay::surface::{Damage, Key};
 
@@ -503,6 +534,19 @@ mod tests {
         assert_eq!(heard(WM_DPICHANGED, 0, 0, NONE), Some(Heard::Refit));
         assert_eq!(heard(WM_CLOSE, 0, 0, NONE), Some(Heard::Close));
         assert_eq!(heard(WM_PAINT, 0, 0, NONE), None);
+    }
+
+    #[test]
+    fn the_panel_goes_with_the_game_or_when_the_player_turns_away() {
+        // With the keyboard only a vanished game or another window ends it.
+        assert!(!left_behind(Below::Open, true, false));
+        assert!(!left_behind(Below::Minimised, true, false));
+        assert!(left_behind(Below::Gone, true, false));
+        assert!(left_behind(Below::Open, true, true));
+        // Without it the game itself is always in front.
+        assert!(!left_behind(Below::Open, false, true));
+        assert!(left_behind(Below::Minimised, false, true));
+        assert!(left_behind(Below::Gone, false, true));
     }
 
     #[test]
