@@ -404,25 +404,30 @@ download() {
   ok "The SHA-256 matches the one published with the release"
 }
 
-# Asks about the key reader unless an option answered. $1 is the usual answer.
+# Asks about the key reader unless an option answered. $1 is y if it is
+# installed already. It then stays when nobody can be asked.
 ask_for_key_reader() {
   if [[ -n $KEY_READER ]]; then return 0; fi
   note "Optional: Renver can draw the keys and mouse buttons you hold into your clips."
   note "That needs nvr-input-helper, a program that reads your keyboard and mouse. It"
   note "reports 28 keys and buttons, the wheel and how the mouse moves. It runs only while"
   note "Renver records with the overlay on, and the overlay is off until you turn it on."
-  if confirm "Install the key reader?" "$1"; then KEY_READER=1; else KEY_READER=0; fi
+  if ((!INTERACTIVE)); then
+    if [[ $1 == y ]]; then KEY_READER=1; else KEY_READER=0; fi
+    return 0
+  fi
+  if [[ $1 == y ]]; then note "It is installed now. If you answer no, it is removed."; fi
+  if confirm "Install the key reader?" n; then KEY_READER=1; else KEY_READER=0; fi
 }
 
 # Installs, updates or leaves out the program that reads the keyboard for the
 # input overlay. $1 is the file from the archive.
 key_reader() {
-  local from=$1 to="$PREFIX/nvr-input-helper" usual=n
+  local from=$1 to="$PREFIX/nvr-input-helper" present=n
   # Releases before 0.1.4 have no key reader.
   if [[ ! -f $from ]]; then return 0; fi
-  # Someone who has it already said yes once.
-  if [[ -e $to ]]; then usual=y; fi
-  ask_for_key_reader "$usual"
+  if [[ -e $to ]]; then present=y; fi
+  ask_for_key_reader "$present"
   if ((!KEY_READER)); then
     if [[ -e $to ]]; then as_root rm -f "$to"; fi
     ok "The key reader is not installed. To add it later, run the installer with --key-reader"
@@ -565,11 +570,11 @@ old_copies() {
 }
 
 key_reader_package() {
-  local usual=n
-  if pacman -Qq "$READER_PACKAGE" >/dev/null 2>&1; then usual=y; fi
-  ask_for_key_reader "$usual"
+  local present=n
+  if pacman -Qq "$READER_PACKAGE" >/dev/null 2>&1; then present=y; fi
+  ask_for_key_reader "$present"
   if ((KEY_READER)); then
-    if [[ $usual == n ]]; then
+    if [[ $present == n ]]; then
       get_root "Root is needed for pacman."
       if ! quietly "Installing $READER_PACKAGE" as_root pacman -S --needed --noconfirm "$READER_PACKAGE"; then
         tail -n 8 "$LOG" >&2 || true
@@ -579,7 +584,7 @@ key_reader_package() {
     ok "$READER_PACKAGE is installed. Turn the overlay on in the settings panel"
     return 0
   fi
-  if [[ $usual == y ]]; then
+  if [[ $present == y ]]; then
     get_root "Root is needed for pacman."
     if ! quietly "Removing $READER_PACKAGE" as_root pacman -R --noconfirm "$READER_PACKAGE"; then
       tail -n 8 "$LOG" >&2 || true
