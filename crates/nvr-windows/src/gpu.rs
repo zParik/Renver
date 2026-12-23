@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
 };
 use windows::core::Interface;
 
@@ -44,7 +44,7 @@ pub struct Gpu {
     pub kind: Kind,
     /// What the adapter calls itself.
     pub name: String,
-    /// Driver version, `31.0.15.3623` for example.
+    /// Driver version, `31.0.15.3623` for example, or `unknown`.
     pub driver: String,
 }
 
@@ -102,9 +102,13 @@ fn adapters() -> Result<Vec<(IDXGIAdapter, u32)>, String> {
     // SAFETY: no arguments to get wrong.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(fail)?;
     let mut found = Vec::new();
-    // The list ends with an error.
-    // SAFETY: an index past the end is answered with that error.
-    while let Ok(adapter) = unsafe { factory.EnumAdapters1(found.len() as u32) } {
+    loop {
+        // SAFETY: an index past the end is answered with an error.
+        let adapter = match unsafe { factory.EnumAdapters1(found.len() as u32) } {
+            Ok(adapter) => adapter,
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(error) => return Err(fail(error)),
+        };
         // SAFETY: the adapter is alive.
         let desc = unsafe { adapter.GetDesc1() }.map_err(fail)?;
         found.push((adapter, desc));
@@ -123,16 +127,23 @@ fn describe(device: &ID3D11Device) -> windows::core::Result<(String, String)> {
     // SAFETY: as above.
     let desc = unsafe { adapter.GetDesc() }?;
     let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-    // Only says what the driver is, so no answer is no reason to give up.
     // SAFETY: as above; the id is that of an interface.
-    let version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0) as u64;
-    let part = |shift: u32| (version >> shift) & 0xffff;
-    let driver = format!("{}.{}.{}.{}", part(48), part(32), part(16), part(0));
+    let driver = driver_version(unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) });
     Ok((String::from_utf16_lossy(&desc.Description[..end]), driver))
+}
+
+/// The four parts of a driver's version. It only informs, so no answer is no
+/// reason to give up.
+fn driver_version(answer: windows::core::Result<i64>) -> String {
+    let Ok(version) = answer else { return "unknown".to_string() };
+    let part = |shift: u32| (version >> shift) & 0xffff;
+    format!("{}.{}.{}.{}", part(48), part(32), part(16), part(0))
 }
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
+
     use super::*;
 
     #[test]
@@ -142,6 +153,12 @@ mod tests {
         assert_eq!(pick(&[0x1002, 0x10de], false).unwrap(), (1, Kind::Nvidia));
         assert!(pick(&[0x8086], false).unwrap_err().contains("NVIDIA or AMD"));
         assert_eq!(pick(&[0x8086], true).unwrap().1, Kind::Software);
+    }
+
+    #[test]
+    fn a_driver_that_does_not_answer_is_unknown() {
+        assert_eq!(driver_version(Ok(0x001f_0000_000f_0e27)), "31.0.15.3623");
+        assert_eq!(driver_version(Err(DXGI_ERROR_UNSUPPORTED.into())), "unknown");
     }
 
     #[test]

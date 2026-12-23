@@ -56,9 +56,12 @@ impl Nv12 {
         })
     }
 
-    /// A texture for each plane, which the software encoder reads back. Both
-    /// sides of `size` are even.
+    /// A texture for each plane, which the software encoder reads back.
     pub fn planes(gpu: &Gpu, size: (u32, u32)) -> Result<Self, String> {
+        // `read` counts on a chroma row being as long as a luma row.
+        if size.0 % 2 != 0 || size.1 % 2 != 0 {
+            return Err(format!("a video frame cannot be {} by {} pixels: both must be even", size.0, size.1));
+        }
         let plane = |(width, height), format| {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
@@ -333,6 +336,8 @@ mod tests {
     // Blue, green, red, alpha, as the capture's textures hold them.
     const WHITE: [u8; 4] = [255, 255, 255, 255];
     const RED: [u8; 4] = [0, 0, 255, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [255, 0, 0, 255];
 
     #[test]
     fn a_clip_is_even_and_no_wider_than_h264_encoders_take() {
@@ -402,6 +407,8 @@ mod tests {
     const BLACK_YUV: [u8; 3] = [16, 128, 128];
     const WHITE_YUV: [u8; 3] = [235, 128, 128];
     const RED_YUV: [u8; 3] = [63, 102, 240];
+    const GREEN_YUV: [u8; 3] = [173, 42, 26];
+    const BLUE_YUV: [u8; 3] = [32, 240, 118];
 
     /// Draws into planes of `size` and reads them back.
     fn drawn(gpu: &Gpu, scaler: &mut Scaler, size: (u32, u32), texture: Option<&ID3D11Texture2D>, content: (u32, u32)) -> (Vec<u8>, Vec<u8>) {
@@ -429,6 +436,37 @@ mod tests {
         let white = source(&gpu, (100, 100), |_, _| WHITE);
         let frame = drawn(&gpu, &mut scaler, (200, 100), Some(&white), (100, 100));
         check(&frame, (200, 100), |x, _| if (50..150).contains(&x) { WHITE_YUV } else { BLACK_YUV });
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_picture_is_neither_flipped_nor_mirrored() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (64, 32)).unwrap();
+        let corner = |x: u32, y: u32| usize::from(x >= 32) + 2 * usize::from(y >= 16);
+        let texture = source(&gpu, (64, 32), |x, y| [RED, GREEN, BLUE, WHITE][corner(x, y)]);
+        let frame = drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32));
+        check(&frame, (64, 32), |x, y| [RED_YUV, GREEN_YUV, BLUE_YUV, WHITE_YUV][corner(x, y)]);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn bars_of_an_odd_height_become_even() {
+        let gpu = software();
+        assert_eq!(fit((64, 38), (64, 64)), (0, 13, 64, 38));
+        let mut scaler = Scaler::new(&gpu, (64, 64)).unwrap();
+        let white = source(&gpu, (64, 38), |_, _| WHITE);
+        let frame = drawn(&gpu, &mut scaler, (64, 64), Some(&white), (64, 38));
+        check(&frame, (64, 64), |_, y| if (12..50).contains(&y) { WHITE_YUV } else { BLACK_YUV });
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn planes_of_an_odd_size_are_refused() {
+        let gpu = software();
+        for size in [(63, 32), (64, 31)] {
+            assert!(Nv12::planes(&gpu, size).is_err(), "{size:?}");
+        }
     }
 
     #[test]
