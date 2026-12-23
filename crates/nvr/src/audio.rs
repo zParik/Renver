@@ -321,12 +321,12 @@ impl Graph {
 
 /// The track that the sound of an application's playback stream belongs to.
 /// A game's stream is game sound whatever else its process is. A Discord
-/// client has a track of its own only while the recording has a Discord
-/// track, and is background sound otherwise.
-fn track_of(game: bool, discord: bool, discord_track: bool) -> Track {
+/// client is never background sound: without a Discord track in the recording
+/// nothing takes its sound.
+fn track_of(game: bool, discord: bool) -> Track {
     if game {
         Track::Game
-    } else if discord && discord_track {
+    } else if discord {
         Track::Discord
     } else {
         Track::Background
@@ -382,7 +382,6 @@ fn capture(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
     let core = context.connect_rc(None).map_err(|error| format!("cannot connect to PipeWire: {error}"))?;
     let registry = core.get_registry_rc().map_err(pipewire)?;
     let graph = Rc::new(RefCell::new(Graph::default()));
-    let discord_track = tracks.contains(&Track::Discord);
 
     // Losing the PipeWire server ends the session. The daemon starts a new one.
     let _core_listener = core
@@ -450,7 +449,7 @@ fn capture(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                                     // program name it reports counts as well.
                                     let discord = properties.get("application.process.binary").is_some_and(detect::is_discord_program)
                                         || [reported, connected].into_iter().flatten().any(detect::is_discord_process);
-                                    graph.apps.insert(id, track_of(game, discord, discord_track));
+                                    graph.apps.insert(id, track_of(game, discord));
                                     graph.link(&core);
                                 }
                             })
@@ -639,13 +638,11 @@ mod tests {
     }
 
     #[test]
-    fn a_discord_client_has_its_own_track_only_while_that_track_is_on() {
-        assert_eq!(track_of(false, true, true), Track::Discord);
-        assert_eq!(track_of(false, true, false), Track::Background);
-        assert_eq!(track_of(false, false, true), Track::Background);
+    fn a_discord_client_is_never_background_sound() {
+        assert_eq!(track_of(false, true), Track::Discord);
+        assert_eq!(track_of(false, false), Track::Background);
         // A game stays a game: the launcher's mark wins over the program name.
-        assert_eq!(track_of(true, true, true), Track::Game);
-        assert_eq!(track_of(true, true, false), Track::Game);
+        assert_eq!(track_of(true, true), Track::Game);
     }
 
     #[test]
@@ -660,8 +657,8 @@ mod tests {
             // Node 1 is a game, node 2 a Discord client, node 3 a Discord
             // client that a game launcher started, node 4 a music player.
             let apps = [(1, true, false), (2, false, true), (3, true, true), (4, false, false)];
-            let expected = [(1, has(Track::Game)), (2, has(Track::Discord).or(has(Track::Background))), (3, has(Track::Game)), (4, has(Track::Background))];
-            let nodes: Vec<(u32, Track)> = apps.iter().map(|&(node, game, discord)| (node, track_of(game, discord, on.contains(&Track::Discord)))).collect();
+            let expected = [(1, has(Track::Game)), (2, has(Track::Discord)), (3, has(Track::Game)), (4, has(Track::Background))];
+            let nodes: Vec<(u32, Track)> = apps.iter().map(|&(node, game, discord)| (node, track_of(game, discord))).collect();
             let captures: Vec<(u32, Track)> = on.iter().map(|&track| (capture(track), track)).collect();
             let mut ports: Vec<(u32, u32, bool, &str)> = apps.iter().map(|&(node, ..)| (node, node, false, "FL")).collect();
             ports.extend(on.iter().map(|&track| (port(track), capture(track), true, "FL")));

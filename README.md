@@ -437,7 +437,7 @@ them one by one.
 | Track        | Contents                                            |
 |--------------|-----------------------------------------------------|
 | `game`       | Sound of the running game only                      |
-| `background` | Every other application: voice chat, music, browser |
+| `background` | Every other application except Discord: music, browser |
 | `mic`        | The default microphone                              |
 | `discord`    | Sound that a Discord client plays                   |
 
@@ -450,9 +450,8 @@ players play only the first track, so list the one you want to hear first.
 in a call, and Discord's own sounds. Your own voice is not in it. The `mic`
 track records that. In the clip the track is named `Discord`.
 
-While `discord` is on, the sound of a Discord client is in that track and
-not in `background`, so no sound is in two tracks. While it is off, Discord
-is part of `background`.
+The sound of a Discord client is never in `background`. While `discord` is
+off, it is not in the clip at all.
 
 A stream is Discord's when the process that plays it runs a program file
 with one of these names. Upper and lower case do not matter.

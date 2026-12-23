@@ -13,13 +13,14 @@ use crate::keys::Combo;
 pub enum Track {
     /// Sound of the running game only.
     Game,
-    /// Sound of every other application: voice chat, music, browser.
+    /// Sound of every other application, except Discord clients: music,
+    /// browser, other voice chat.
     Background,
     /// The default microphone.
     Mic,
     /// Sound that a Discord client plays: the other people in a call and
-    /// Discord's own sounds. While this track is off, that sound is part of
-    /// `Background`.
+    /// Discord's own sounds. While this track is off, that sound is in
+    /// no track.
     Discord,
 }
 
