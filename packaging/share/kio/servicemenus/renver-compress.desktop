@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Service
+MimeType=video/*;
+Actions=size10;size50;size500;
+X-KDE-Submenu=Compress with Renver
+Icon=video-x-generic
+
+[Desktop Action size10]
+Name=Fit into 10 MB
+Icon=video-x-generic
+Exec=nvr compress --size 10 %F
+
+[Desktop Action size50]
+Name=Fit into 50 MB
+Icon=video-x-generic
+Exec=nvr compress --size 50 %F
+
+[Desktop Action size500]
+Name=Fit into 500 MB
+Icon=video-x-generic
+Exec=nvr compress --size 500 %F

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Renver, compressed to 10 MB
+Icon=video-x-generic
+Exec=nvr compress --size 10 %F
+TryExec=nvr
+NoDisplay=true
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/avi;video/vnd.avi;video/mpeg;video/x-flv;video/x-ms-wmv;video/mp2t;video/3gpp;video/ogg;

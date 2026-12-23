@@ -25,7 +25,7 @@ REPO="zParik/Renver"
 # The release to install when GitHub's API does not answer.
 FALLBACK_VERSION="0.1.4-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
-STEPS=5
+STEPS=6
 # The comment the installer writes above its line in a Hyprland config. The
 # uninstaller removes that comment and the line under it, and no other line.
 MARK="Renver: start the replay daemon with the session."
@@ -42,6 +42,8 @@ SETUP=0
 READER_PACKAGE="renver-input-helper"
 # Whether to install the key reader: 1, 0, or empty to ask.
 KEY_READER=""
+# Whether to add the entries to the file managers: 1, 0, or empty to ask.
+CONTEXT_MENU=""
 
 usage() {
   if ((SETUP)); then
@@ -81,6 +83,10 @@ Options:
   --key-reader     Also install nvr-input-helper, which reads the keyboard and
                    the mouse for the input overlay, without asking.
   --no-key-reader  Leave it out without asking, and delete it if it is there.
+  --context-menu   Add "Compress with Renver" to the right-click menu of
+                   videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
+  --no-context-menu
+                   Leave it out without asking, and delete it if it is there.
   --version X      Install release X, for example 0.1.4-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
@@ -461,6 +467,64 @@ install_programs() {
   esac
 }
 
+# --- File managers -----------------------------------------------------------
+
+# Every file manager reads entries from this folder of the user.
+MENUS="${XDG_DATA_HOME:-$HOME/.local/share}"
+MENU_FILES=(
+  kio/servicemenus/renver-compress.desktop
+  nautilus-python/extensions/renver-compress.py
+  nemo/actions/renver-compress-{10,50,500}.nemo_action
+  Thunar/sendto/renver-compress-{10,50,500}.desktop
+)
+
+# Deletes the entries. Fails when there were none.
+remove_menus() {
+  local file found=()
+  for file in "${MENU_FILES[@]}"; do
+    if [[ -e $MENUS/$file ]]; then found+=("$MENUS/$file"); fi
+  done
+  if ((${#found[@]} == 0)); then return 1; fi
+  rm -f "${found[@]}"
+}
+
+# Adds the entries for compressing videos, or leaves them out.
+context_menu() {
+  local from="$TMP/$ARCHIVE/share" file text
+  if [[ ! -d $from ]]; then
+    note "Renver $VERSION has no entries for file managers."
+    return 0
+  fi
+  if [[ -z $CONTEXT_MENU ]]; then
+    note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a copy that"
+    note "fits into 10, 50 or 500 MB. The video itself stays as it is."
+    if confirm "Do you want to add Renver compress to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
+  fi
+  if ((!CONTEXT_MENU)); then
+    remove_menus || true
+    ok "The context menu is left alone. To add it later, run the installer with --context-menu"
+    return 0
+  fi
+  for file in "${MENU_FILES[@]}"; do
+    text=$(<"$from/$file")
+    # A file manager finds a plain `nvr` only on the PATH.
+    if [[ $NVR != nvr ]]; then
+      text=${text//Exec=nvr/"Exec=$NVR"}
+      text=${text//Dependencies=nvr;/"Dependencies=$NVR;"}
+      text=${text//'"nvr"'/"\"$NVR\""}
+    fi
+    # Dolphin runs only entries that may be executed.
+    if ! { mkdir -p "$MENUS/${file%/*}" && printf '%s\n' "$text" >"$MENUS/$file" && chmod 755 "$MENUS/$file"; } 2>/dev/null; then
+      warn "Could not write $(short "$MENUS/$file"), so the context menu is not complete."
+      return 0
+    fi
+  done
+  ok "Added to the context menu. Close and reopen your file manager to see it"
+  if command -v nautilus >/dev/null && ! pacman -Qq nautilus-python >/dev/null 2>&1; then
+    note "Nautilus also needs a package for it: sudo pacman -S nautilus-python"
+  fi
+}
+
 # --- Setup of the pacman package ---------------------------------------------
 
 check_package() {
@@ -802,6 +866,7 @@ uninstall() {
   else
     remove_programs
   fi
+  if remove_menus; then ok "Took Renver out of the context menu"; fi
 
   step 3 HYPRLAND
   if [[ -n $CONFIG && ! -f $CONFIG ]]; then
@@ -864,6 +929,8 @@ main() {
       --no-start) START=0 ;;
       --key-reader) KEY_READER=1 ;;
       --no-key-reader) KEY_READER=0 ;;
+      --context-menu) CONTEXT_MENU=1 ;;
+      --no-context-menu) CONTEXT_MENU=0 ;;
       --yes | -y) ASSUME_YES=1 ;;
       --uninstall) UNINSTALL=1 ;;
       --help | -h)
@@ -913,7 +980,9 @@ main() {
   download
   step 4 INSTALL
   install_programs
-  step 5 HYPRLAND
+  step 5 MENU
+  context_menu
+  step 6 HYPRLAND
   autostart
   summary
 }

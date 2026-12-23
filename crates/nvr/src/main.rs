@@ -5,9 +5,10 @@
 //! or `--always` says so. `nvr save` writes the last minutes to a clip.
 //! `nvr status` shows what the daemon is doing. `nvr overlay` opens the
 //! settings panel on top of the game. `nvr reload` applies an edited config
-//! file to the running daemon.
+//! file to the running daemon. `nvr compress` makes small copies of videos.
 
 mod audio;
+mod compress;
 mod config;
 mod cuda;
 mod detect;
@@ -27,19 +28,23 @@ mod toplevel;
 mod video;
 mod window;
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-use config::{Config, Track};
+use compress::Compressor;
+use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
 use window::Source;
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
@@ -47,7 +52,9 @@ const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr 
   save       write the replay buffer to a clip
   status     show what the daemon is doing
   overlay    open the settings panel, or close it when it is open
-  reload     apply the config file to the running daemon";
+  reload     apply the config file to the running daemon
+  compress   make a copy of each video that fits into 10, 50 or 500 MB, by
+             default compress_size_mb of the config. Needs no daemon";
 
 /// Folder for clips saved while no game runs, when recording all the time.
 const DESKTOP_FOLDER: &str = "Desktop";
@@ -174,6 +181,8 @@ struct Daemon {
     /// The last source the user was told about: the whole screen, recorded
     /// in place of the game's window.
     told: Option<Source>,
+    /// Makes the small copies of saved clips.
+    compressor: Compressor,
 }
 
 /// What `told` becomes when a recording holds `source`, and whether the user
@@ -250,6 +259,7 @@ impl Daemon {
         } else if self.last_game.elapsed() >= STOP_DELAY {
             self.game = None;
         }
+        self.compressor.set_game(self.game.is_some());
         self.follow("game closed");
         self.steer();
     }
@@ -342,6 +352,8 @@ impl Daemon {
                 // helper it needs is installed. The panel does not write the
                 // setting for a daemon that would reject it.
                 info += &format!("\ninput_overlay={}", if inputs::installed() { "known" } else { "missing" });
+                // Says that this daemon knows the settings for small copies.
+                info += &format!("\ncompress=known\ncopies={}", self.compressor.count());
                 if let Some(recorder) = &self.recorder {
                     info += &format!("\nbuffered={}", recorder.buffered_secs());
                     if let Some(problem) = recorder.input_problem() {
@@ -362,12 +374,21 @@ impl Daemon {
                 Ok(done) => done,
                 Err(error) => format!("error: {error}"),
             },
+            "cancel-copies" => match self.compressor.drop_all() {
+                0 => "no small copies were left to cancel".to_string(),
+                1 => "cancelled 1 small copy, the clip is kept".to_string(),
+                count => format!("cancelled {count} small copies, the clips are kept"),
+            },
             "save" => match &self.recorder {
                 Some(recorder) => {
+                    let (queue, small) = (self.compressor.queue(), compress::Settings::of(&self.config));
                     recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), move |result| match result {
                         Ok(path) => {
                             let _ = writeln!(stream, "saved {}", path.display());
                             notify(format!("Replay saved: {}", path.display()));
+                            if let Some(small) = small {
+                                queue.add(path, small);
+                            }
                         }
                         Err(error) => {
                             let _ = writeln!(stream, "error: {error}");
@@ -417,7 +438,11 @@ fn daemon(always: bool) -> Result<(), String> {
         std::thread::sleep(SCAN_INTERVAL);
     });
 
-    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None };
+    let compressor = Compressor::start(compress::list_path(), config.output_dir(), |text| {
+        eprintln!("nvr: {text}");
+        notify(text);
+    });
+    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
     daemon.hotkeys.apply(daemon.config.save_key(), daemon.config.overlay_key());
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));
@@ -430,11 +455,14 @@ fn daemon(always: bool) -> Result<(), String> {
             Event::Quit => break,
         }
     }
+    // First, so that an encoder which got the same signal is no failure.
+    daemon.compressor.cancel();
     daemon.hotkeys.clear();
     let _ = std::fs::remove_file(&path);
     if let Some(recorder) = daemon.recorder.take() {
         recorder.stop();
     }
+    daemon.compressor.stop();
     Ok(())
 }
 
@@ -444,8 +472,49 @@ fn client(command: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `nvr compress`: makes small copies of any videos. File managers start it,
+/// where nobody reads its output, so it also shows notifications.
+fn compress_command(args: &[OsString]) -> Result<(), String> {
+    let (files, size, encoder, stop) = compress_request(args).inspect_err(|error| notify_and_wait(&format!("No video was compressed: {error}")))?;
+    compress::compress_files(&files, size, encoder, &stop, |text| {
+        println!("{text}");
+        notify_and_wait(text);
+    })
+}
+
+/// What `nvr compress` has to do, and the flag that a signal sets to end it.
+fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Arc<AtomicBool>), String> {
+    let config = Config::load()?;
+    let (size, files) = match args {
+        [flag, size, files @ ..] if flag == "--size" => {
+            let size = size.to_str().and_then(|size| size.parse().ok()).filter(|size| COMPRESS_SIZES.contains(size));
+            (size.ok_or("--size must be 10, 50 or 500")?, files)
+        }
+        files => (config.compress_size_mb, files),
+    };
+    if files.is_empty() {
+        return Err("no video given".to_string());
+    }
+    // Quitting removes the unfinished copy.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (events, inbox) = mpsc::channel();
+    quit_on_signals(events)?;
+    let stopped = stop.clone();
+    std::thread::spawn(move || {
+        if inbox.recv().is_ok() {
+            stopped.store(true, Ordering::Relaxed);
+        }
+    });
+    Ok((files.iter().map(PathBuf::from).collect(), size, config.compress_encoder, stop))
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // File names need not be valid text.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|command| command == "compress") {
+        return finish(compress_command(&args[1..]));
+    }
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["daemon"] => daemon(false),
@@ -464,6 +533,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    finish(result)
+}
+
+fn finish(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

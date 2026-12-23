@@ -54,7 +54,8 @@
     "H.264, HEVC and AV1 encoding with NVENC",
     "Separate audio tracks for the game, Discord, the microphone and everything else",
     "Records the game's window only on Hyprland",
-    "Optional keyboard and mouse overlay in the clips"
+    "Optional keyboard and mouse overlay in the clips",
+    "Optional small copies of clips for the upload limit of Discord"
   ]
 }
 </script>
@@ -179,6 +180,10 @@
     <h3>Input overlay</h3>
     <p>Renver can draw the keys and mouse buttons you hold into the video, with a line that shows which way the mouse moves. It covers the left half of a keyboard and a mouse with five buttons and a wheel. Your screen does not show it.</p>
     <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme. It is part of the picture, so it cannot be taken out of a saved clip. It needs the optional <a href="#key-reader">key reader</a>.</p>
+
+    <h3>Small copies</h3>
+    <p>Renver can make a copy of every clip that fits into 10, 50 or 500 MB, for the upload limit of Discord. It makes them after you close the game. Turn on Auto-compress in the settings panel, where you also choose whether the original is kept. A clip over about 30 seconds looks bad at 10 MB.</p>
+    <p>The installer can also add this to the right-click menu of Dolphin, Nautilus, Nemo and Thunar, for any video.</p>
   </div>
 </section>
 
@@ -242,8 +247,8 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
     <p>On other compositors, bind <code>nvr save</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
 
     <h3>The settings panel</h3>
-    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay and both keys.</p>
-    <p>Buffer length, the input overlay and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
+    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay, small copies and both keys.</p>
+    <p>Buffer length, the input overlay, small copies and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
 
     <h3>What it needs</h3>
     <ul class="plain">

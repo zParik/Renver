@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=Compress to 500 MB with Renver
+Comment=Make a copy that fits into 500 MB
+Exec=nvr compress --size 500 %F
+Icon-Name=video-x-generic
+Selection=notnone
+Mimetypes=video/*;
+Dependencies=nvr;

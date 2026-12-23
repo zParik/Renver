@@ -56,6 +56,19 @@ as_player --no-autostart
 echo "--- a release that does not exist"
 if as_player --version 0.0.0-none; then fail "a missing release did not stop the installer"; fi
 
+echo "--- the context menu"
+menu="$home/.local/share/kio/servicemenus/renver-compress.desktop"
+# Releases before the one that can compress have no entries.
+if [[ $(/usr/local/bin/nvr --help 2>&1) == *'nvr compress'* ]]; then
+  [[ -x $menu ]] || fail "the entry for Dolphin is missing or may not be executed"
+  as_player --no-context-menu
+  [[ ! -e $menu ]] || fail "--no-context-menu left the entry behind"
+  as_player --context-menu
+  [[ -x $menu ]] || fail "--context-menu did not add the entry"
+else
+  [[ ! -e $menu ]] || fail "an entry for a command that this release does not have"
+fi
+
 echo "--- uninstall with nobody to say yes"
 if remove_as_player; then fail "uninstall went ahead without a yes"; fi
 [[ -x /usr/local/bin/nvr ]] || fail "uninstall without a yes deleted nvr"
@@ -86,6 +99,8 @@ if pgrep -f '/nvr daemon' >/dev/null; then fail "uninstall left the daemon runni
 cmp -s "$classic" "$home/classic.before" || fail "the classic config is not as it was before the install"
 [[ ! -e $classic.renver.bak ]] || fail "uninstall left the config copy behind"
 [[ $(count "$lua" 'nvr daemon') == 1 ]] || fail "uninstall edited a config it was not pointed at"
+
+[[ ! -e $menu ]] || fail "uninstall left the context menu behind"
 
 echo "--- uninstall again, for the Lua config"
 remove_as_player --yes --config "$lua"

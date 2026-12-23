@@ -39,6 +39,7 @@ enum Reply {
     /// them, with a restart or a stop where one is needed).
     Applied(Scope, Result<String, String>),
     Saved(Result<String, String>),
+    Cancelled(Result<String, String>),
 }
 
 /// The socket that makes `nvr overlay` a switch: while a panel is open it
@@ -97,7 +98,7 @@ struct Overlay {
     poll_at: Instant,
     /// An `info` request is on its way.
     polling: bool,
-    /// Requests to apply settings that may not have reached the daemon yet.
+    /// Requests that have to reach the daemon even when the panel closes.
     reloads: Vec<JoinHandle<()>>,
     close_at: Option<Instant>,
     /// Key presses from the developer setting, until the panel is shown.
@@ -171,6 +172,13 @@ impl Overlay {
                 Ok(saved) => self.panel.set_note(&saved, false),
                 Err(error) => self.panel.set_note(&error, true),
             },
+            Reply::Cancelled(answer) => {
+                match answer {
+                    Ok(done) => self.panel.set_note(&done, false),
+                    Err(error) => self.panel.set_note(&error, true),
+                }
+                self.poll();
+            }
         }
     }
 
@@ -217,6 +225,9 @@ impl Overlay {
                 Effect::SaveClip => {
                     self.panel.set_note("saving the clip", false);
                     self.ask("save", Reply::Saved);
+                }
+                Effect::CancelCopies => {
+                    self.reloads.push(self.ask("cancel-copies", Reply::Cancelled));
                 }
                 Effect::Close => return Flow::Close,
             }

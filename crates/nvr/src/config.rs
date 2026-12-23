@@ -70,6 +70,28 @@ impl Theme {
     }
 }
 
+/// What makes the small copy of a clip.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Encoder {
+    /// x264. Looks better at the same size.
+    Cpu,
+    /// NVENC. Faster, and leaves the processor to the game.
+    Gpu,
+}
+
+impl Encoder {
+    pub const ALL: [Self; 2] = [Self::Cpu, Self::Gpu];
+
+    /// The name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Encoder::Cpu => "cpu",
+            Encoder::Gpu => "gpu",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -104,7 +126,19 @@ pub struct Config {
     pub input_overlay_position: [u8; 2],
     /// Its colours: `standard` or `custom`.
     pub input_overlay_theme: Theme,
+    /// Make a small copy of every saved clip.
+    pub compress: bool,
+    /// Largest size of that copy in megabytes: one of `COMPRESS_SIZES`.
+    pub compress_size_mb: u32,
+    /// What encodes the copy: `cpu` or `gpu`.
+    pub compress_encoder: Encoder,
+    /// Keep the clip itself once its small copy is there. Without `compress`
+    /// a clip is always kept.
+    pub keep_original: bool,
 }
+
+/// The sizes a small copy can be made for: the upload limits of Discord.
+pub const COMPRESS_SIZES: [u32; 3] = [10, 50, 500];
 
 pub const CODECS: [&str; 3] = ["h264", "hevc", "av1"];
 
@@ -117,7 +151,8 @@ pub enum Scope {
     /// When to record, and nothing else.
     Mode,
     /// The settings a running recording takes as it goes: the buffer length,
-    /// the two hotkeys and the input overlay. Every other key of the file is left alone.
+    /// the two hotkeys, the input overlay and the small copies. Every other
+    /// key of the file is left alone.
     InPlace,
     /// Every setting the panel edits.
     All,
@@ -140,6 +175,10 @@ impl Default for Config {
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_theme: Theme::Standard,
+            compress: false,
+            compress_size_mb: 10,
+            compress_encoder: Encoder::Cpu,
+            keep_original: true,
         }
     }
 }
@@ -192,6 +231,9 @@ impl Config {
         if let Some(position) = config.input_overlay_position.iter().find(|position| **position > 100) {
             return Err(format!("input_overlay_position must hold numbers between 0 and 100, not {position}"));
         }
+        if !COMPRESS_SIZES.contains(&config.compress_size_mb) {
+            return Err(format!("compress_size_mb must be 10, 50 or 500, not {}", config.compress_size_mb));
+        }
         let save = Combo::parse(&config.save_key).map_err(|e| format!("save_key: {e}"))?;
         let overlay = Combo::parse(&config.overlay_key).map_err(|e| format!("overlay_key: {e}"))?;
         if save.is_some() && save == overlay {
@@ -221,8 +263,8 @@ impl Config {
     }
 
     /// True when a recording that runs with `self` has to start again to run
-    /// with `new`. The buffer length, the output folder and the
-    /// input overlay change in place.
+    /// with `new`. The buffer length, the output folder, the
+    /// input overlay and the small copies change in place.
     pub fn needs_restart(&self, new: &Config) -> bool {
         (self.fps, self.bitrate_mbps, &self.codec, &self.monitor, &self.audio_tracks) != (new.fps, new.bitrate_mbps, &new.codec, &new.monitor, &new.audio_tracks)
     }
@@ -238,7 +280,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 11] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 15] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -251,6 +293,10 @@ impl Config {
             ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
             ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
             ("input_overlay_theme", Value::from(self.input_overlay_theme.key()), Scope::InPlace),
+            ("compress", Value::from(self.compress), Scope::InPlace),
+            ("compress_size_mb", Value::from(self.compress_size_mb as i64), Scope::InPlace),
+            ("compress_encoder", Value::from(self.compress_encoder.key()), Scope::InPlace),
+            ("keep_original", Value::from(self.keep_original), Scope::InPlace),
         ]
     }
 
@@ -282,6 +328,8 @@ impl Config {
         if scope != Scope::Mode {
             (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
             (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
+            (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
+            (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
@@ -395,6 +443,20 @@ mod tests {
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
         assert_eq!(config.save_key(), None);
         assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
+    }
+
+    #[test]
+    fn compressing_is_off_until_asked_for_and_changes_in_place() {
+        let config = Config::default();
+        assert_eq!((config.compress, config.compress_size_mb, config.compress_encoder, config.keep_original), (false, 10, Encoder::Cpu, true));
+        assert_eq!(Config::parse("compress_encoder = \"gpu\"").unwrap().compress_encoder, Encoder::Gpu);
+        assert!(Config::parse("compress_encoder = \"tpu\"").is_err());
+        assert!(Config::parse("compress_size_mb = 25").unwrap_err().starts_with("compress_size_mb"));
+        let on = Config { compress: true, compress_size_mb: 50, compress_encoder: Encoder::Gpu, keep_original: false, ..config.clone() };
+        assert!(!config.needs_restart(&on));
+        let written = on.merged_into("# mine\nfps = 30\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "# mine\nfps = 30\ncompress = true\ncompress_size_mb = 50\ncompress_encoder = \"gpu\"\nkeep_original = false\n");
+        assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("compress"));
     }
 
     #[test]

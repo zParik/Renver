@@ -37,8 +37,10 @@ check() {
 
 package_renver() {
   pkgdesc='Instant-replay recorder for Linux gamers on NVIDIA GPUs'
-  depends+=(gcc-libs libcap libnotify mesa nvidia-utils)
-  optdepends=('renver-input-helper: draw held keys and the mouse into the clips')
+  # ffmpeg by name for its programs, which make the small copies.
+  depends+=(ffmpeg gcc-libs libcap libnotify mesa nvidia-utils)
+  optdepends=('renver-input-helper: draw held keys and the mouse into the clips'
+              'nautilus-python: compress videos from the menu of Nautilus')
   # Both install /usr/bin/nvr.
   conflicts=(neovim-remote)
   install=renver.install
@@ -46,6 +48,9 @@ package_renver() {
   install -Dm755 "$srcdir/renver-setup" -t "$pkgdir/usr/bin"
   cd "Renver-$_version"
   install -Dm755 target/release/nvr target/release/nvr-kms-helper -t "$pkgdir/usr/bin"
+  # Menu entries for file managers.
+  mkdir -p "$pkgdir/usr"
+  cp -r packaging/share "$pkgdir/usr/share"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/renver"
   install -Dm644 crates/nvr/assets/Archivo-OFL.txt -t "$pkgdir/usr/share/licenses/renver"
 }

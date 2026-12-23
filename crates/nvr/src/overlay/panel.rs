@@ -4,18 +4,29 @@
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
-use crate::config::{CODECS, Config, RECORD_MODES, Scope, Theme, Track};
+use crate::compress::good_secs;
+use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
-pub const WIDTH: f32 = 540.0;
+pub const WIDTH: f32 = 2.0 * PAD + 2.0 * SIDE + GUTTER;
 /// Space between the panel's edge and its content.
 const PAD: f32 = 36.0;
-/// Left edge of the controls, to the right of their labels.
-const COLUMN: f32 = PAD + 148.0;
+/// Width of each of the two sides the settings are split over. What a clip
+/// is made of and the hotkeys are on the left. What is added to a clip, and
+/// what happens to it afterwards, is on the right.
+const SIDE: f32 = 468.0;
+/// Space between the two sides.
+const GUTTER: f32 = 52.0;
+/// Left edge of the right side.
+const RIGHT_SIDE: f32 = PAD + SIDE + GUTTER;
+/// Width of the labels to the left of the controls.
+const LABELS: f32 = 148.0;
+/// Left edge of the controls on the left side.
+const COLUMN: f32 = PAD + LABELS;
 /// Height of a control.
 const CONTROL: f32 = 32.0;
 /// Distance from one row of controls to the next.
@@ -31,7 +42,7 @@ const KNOB: f32 = 20.0;
 /// Where the middle of the knob sits at the shortest length, and how far it
 /// travels from there. The knob stays between the margins at both ends.
 const KNOB_START: f32 = PAD + KNOB / 2.0;
-const KNOB_TRAVEL: f32 = WIDTH - 2.0 * PAD - KNOB;
+const KNOB_TRAVEL: f32 = SIDE - KNOB;
 
 pub const MIN_SECS: u32 = 5;
 pub const MAX_SECS: u32 = 300;
@@ -44,6 +55,8 @@ const FPS_CHOICES: [u32; 5] = [30, 60, 120, 144, 240];
 /// Something the pointer can press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
+    /// Cancel every small copy.
+    Cancel,
     Close,
     /// Index into `RECORD_MODES`.
     Record(usize),
@@ -61,6 +74,14 @@ pub enum Control {
     Position,
     /// The colours of the input overlay.
     Theme(Theme),
+    /// Small copies of saved clips off or on.
+    Compress(bool),
+    /// Largest size of a small copy, in megabytes.
+    Size(u32),
+    /// What encodes the small copy.
+    Encoder(Encoder),
+    /// Keep the clip itself beside its small copy, or not.
+    Original(bool),
     Key(Action),
     /// Apply the staged settings: recording starts over.
     Apply,
@@ -72,6 +93,7 @@ pub enum Control {
 /// A place the keyboard focus rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
+    Cancel,
     Record,
     Length,
     Fps,
@@ -81,6 +103,10 @@ pub enum Stop {
     Inputs,
     Position,
     Theme,
+    Compress,
+    Size,
+    Encoder,
+    Original,
     Key(Action),
     Apply,
     Discard,
@@ -91,7 +117,8 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 18] = [
+const STOPS: [Stop; 23] = [
+    Stop::Cancel,
     Stop::Record,
     Stop::Length,
     Stop::Fps,
@@ -101,11 +128,15 @@ const STOPS: [Stop; 18] = [
     Stop::Track(Track::Background),
     Stop::Track(Track::Mic),
     Stop::Track(Track::Discord),
+    Stop::Key(Action::Save),
+    Stop::Key(Action::Overlay),
     Stop::Inputs,
     Stop::Position,
     Stop::Theme,
-    Stop::Key(Action::Save),
-    Stop::Key(Action::Overlay),
+    Stop::Compress,
+    Stop::Size,
+    Stop::Encoder,
+    Stop::Original,
     Stop::Apply,
     Stop::Discard,
     Stop::Save,
@@ -117,8 +148,11 @@ const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
 /// Shown in place of the Discord chip while the daemon does not know the track.
 const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
 
-/// Shown in place of the input overlay's switch while it cannot be turned on.
-const INPUTS_OLD: &str = "Restart the daemon to use this";
+/// The button that drops every small copy.
+const CANCEL: &str = "Cancel compressing";
+/// Shown in place of a switch that the daemon does not know.
+const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// Shown in place of the input overlay's switch while its helper is missing.
 const INPUTS_MISSING: &str = "The key reader is not installed";
 /// The small screen fits into this many units.
 const SCREEN: (f32, f32) = (160.0, 90.0);
@@ -136,6 +170,8 @@ pub enum Effect {
     /// daemon start recording over, or stop it when the mode says so.
     Restart,
     SaveClip,
+    /// Drop every small copy that is being made or waits.
+    CancelCopies,
     Close,
 }
 
@@ -168,6 +204,10 @@ pub struct Info {
     pub inputs: Option<bool>,
     /// Why a recording lacks the overlay although it is on.
     pub input_problem: Option<String>,
+    /// The daemon can make small copies of clips.
+    pub compress: bool,
+    /// How many clips wait for a small copy, with the one being made.
+    pub copies: usize,
 }
 
 impl Info {
@@ -192,6 +232,8 @@ impl Info {
                 Some(("source", value)) => info.source = Some(value.to_string()),
                 Some(("input_overlay", value)) => info.inputs = Some(value != "missing"),
                 Some(("input_problem", value)) => info.input_problem = Some(value.to_string()),
+                Some(("compress", _)) => info.compress = true,
+                Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -326,6 +368,8 @@ struct Sketch<'a> {
     fonts: &'a Fonts,
     scene: Scene,
     hover: Option<Control>,
+    /// Left edge of the side that is laid out.
+    side: f32,
 }
 
 impl Sketch<'_> {
@@ -356,7 +400,7 @@ impl Sketch<'_> {
     }
 
     fn label(&mut self, y: f32, text: &str) {
-        self.text(Face::SemiBold, 15.0, PAD, y + CONTROL / 2.0, WHITE, text);
+        self.text(Face::SemiBold, 15.0, self.side, y + CONTROL / 2.0, WHITE, text);
     }
 
     fn hovers(&self, control: Control) -> bool {
@@ -371,7 +415,8 @@ impl Sketch<'_> {
     /// pill, the others are bare text. While the taken one is staged it is a
     /// pink outline, and the one that still runs keeps a deep pink fill.
     fn choices(&mut self, y: f32, stop: Stop, choices: Vec<(Control, String, Mark)>) {
-        let mut x = COLUMN;
+        let column = self.side + LABELS;
+        let mut x = column;
         for (control, text, mark) in choices {
             let rect = Rect::new(x, y, self.fonts.width(Face::SemiBold, 14.0, &text) + 28.0, CONTROL);
             match mark {
@@ -385,7 +430,7 @@ impl Sketch<'_> {
             self.control(control, rect);
             x = rect.right() + 4.0;
         }
-        self.scene.stops.push((stop, Rect::new(COLUMN, y, x - 4.0 - COLUMN, CONTROL)));
+        self.scene.stops.push((stop, Rect::new(column, y, x - 4.0 - column, CONTROL)));
     }
 }
 
@@ -512,6 +557,13 @@ impl Panel {
         if (self.focus == Some(Stop::Inputs) && self.inputs_hint().is_some()) || (matches!(self.focus, Some(Stop::Position | Stop::Theme)) && !self.places_inputs()) {
             self.focus = Some(Stop::Key(Action::Save));
         }
+        if self.focus == Some(Stop::Cancel) && self.copies() == 0 {
+            self.focus = Some(Stop::Close);
+        }
+        // And so may those of the small copies.
+        if self.focus == Some(Stop::Compress) && self.compress_hint().is_some() || matches!(self.focus, Some(Stop::Size | Stop::Encoder | Stop::Original)) && !self.compresses() {
+            self.focus = Some(Stop::Key(Action::Save));
+        }
         // A track that the daemon does not know leaves the panel's settings,
         // so that no write names it.
         if self.lacks_discord() {
@@ -575,7 +627,7 @@ impl Panel {
     fn inputs_hint(&self) -> Option<&'static str> {
         match &self.daemon {
             Daemon::Running(info) => match info.inputs {
-                None => Some(INPUTS_OLD),
+                None => Some(DAEMON_OLD),
                 // It can still be turned off.
                 Some(false) if !self.config.input_overlay => Some(INPUTS_MISSING),
                 Some(_) => None,
@@ -588,6 +640,26 @@ impl Panel {
     /// True while the small screen and the colours of the overlay are shown.
     fn places_inputs(&self) -> bool {
         self.config.input_overlay && self.inputs_hint().is_none()
+    }
+
+    /// Why small copies cannot be turned on, if they cannot. A daemon from
+    /// before them does not read a config file that names them.
+    fn compress_hint(&self) -> Option<&'static str> {
+        match &self.daemon {
+            Daemon::Running(info) => (!info.compress).then_some(DAEMON_OLD),
+            Daemon::Unknown => Some(""),
+            Daemon::NotRunning => None,
+        }
+    }
+
+    /// How many small copies there are to cancel.
+    fn copies(&self) -> usize {
+        if let Daemon::Running(info) = &self.daemon { info.copies } else { 0 }
+    }
+
+    /// True while the settings of the small copies are shown.
+    fn compresses(&self) -> bool {
+        self.config.compress && self.compress_hint().is_none()
     }
 
     /// Size of the small screen, which has the shape of the real one.
@@ -816,7 +888,7 @@ impl Panel {
 
     fn compose(&self) -> Scene {
         let fonts = &self.fonts;
-        let mut sketch = Sketch { fonts, scene: Scene::default(), hover: self.hover };
+        let mut sketch = Sketch { fonts, scene: Scene::default(), hover: self.hover, side: PAD };
         let right = WIDTH - PAD;
         let wide = WIDTH - 2.0 * PAD;
         let mut y = 30.0;
@@ -837,8 +909,28 @@ impl Panel {
             sketch.ring(light, 2.0, WHITE);
         }
         let after = PAD + 20.0 + sketch.text(Face::SemiBold, 15.0, PAD + 20.0, y + 10.0, WHITE, headline) + 10.0;
-        if let Some(game) = fonts.wrap(Face::Regular, 15.0, &game, right - after, 1).first() {
-            sketch.text(Face::Regular, 15.0, after, y + 10.0, PALE_PINK, game);
+        // The button that cancels the small copies lines up with the controls
+        // below, or follows the name of the game.
+        let copies = self.copies();
+        let clips = if copies == 1 { "1 clip".to_string() } else { format!("{copies} clips") };
+        let left = match (game.is_empty(), copies) {
+            (true, _) => format!("{clips} left"),
+            (false, 1) => format!("{clips} waits until the game is closed"),
+            (false, _) => format!("{clips} wait until the game is closed"),
+        };
+        let button = fonts.width(Face::SemiBold, 14.0, CANCEL) + 28.0;
+        let taken = if copies > 0 { 20.0 + button + 12.0 + fonts.width(Face::Regular, 13.0, &left) } else { 0.0 };
+        let mut end = after;
+        if let Some(game) = fonts.wrap(Face::Regular, 15.0, &game, right - after - taken, 1).first() {
+            end += sketch.text(Face::Regular, 15.0, after, y + 10.0, PALE_PINK, game);
+        }
+        if copies > 0 {
+            let cancel = Rect::new((end + 20.0).max(COLUMN), y - 4.0, button, 28.0);
+            sketch.ring(cancel, 1.0, if sketch.hovers(Control::Cancel) { WHITE } else { LINE });
+            sketch.centered(Face::SemiBold, 14.0, cancel, WHITE, CANCEL);
+            sketch.control(Control::Cancel, cancel);
+            sketch.scene.stops.push((Stop::Cancel, cancel));
+            sketch.text(Face::Regular, 13.0, cancel.right() + 12.0, y + 10.0, GREY, &left);
         }
         y += 20.0 + 8.0;
         // Two lines are kept free, so the controls below do not move when
@@ -850,6 +942,9 @@ impl Panel {
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
         y += 1.0 + 24.0;
 
+        // The left side.
+        let top = y;
+        let right = PAD + SIDE;
         let running = &self.applied;
         sketch.label(y, "Record");
         match self.lock() {
@@ -881,8 +976,8 @@ impl Panel {
         let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(self.config.duration_secs));
         sketch.text_ending(Face::Regular, 13.0, right - length - 12.0, y + 11.0, GREY, &format!("about {} of memory", memory_text(&self.config)));
         y += 22.0 + 10.0;
-        let slider = Rect::new(PAD, y, wide, 28.0);
-        let track = Rect::new(PAD, y + 11.0, wide, 6.0);
+        let slider = Rect::new(PAD, y, SIDE, 28.0);
+        let track = Rect::new(PAD, y + 11.0, SIDE, 6.0);
         let share = (self.config.duration_secs - MIN_SECS) as f32 / (MAX_SECS - MIN_SECS) as f32;
         let centre = KNOB_START + share * KNOB_TRAVEL;
         let knob = Rect::new(centre - KNOB / 2.0, y + 4.0, KNOB, KNOB);
@@ -956,57 +1051,6 @@ impl Panel {
         }
         y += ROW - CONTROL - 6.0;
 
-        sketch.label(y, "Input overlay");
-        match self.inputs_hint() {
-            Some(why) => {
-                sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
-            }
-            None => {
-                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
-                    let chosen = on == self.config.input_overlay;
-                    (Control::Inputs(on), text.to_string(), Mark::of(chosen, chosen))
-                });
-                sketch.choices(y, Stop::Inputs, marks.into());
-            }
-        }
-        if self.places_inputs() {
-            y += CONTROL + 6.0;
-            let problem = match &self.daemon {
-                Daemon::Running(info) => info.input_problem.as_deref(),
-                _ => None,
-            };
-            let (note, ink) = match problem {
-                Some(problem) => (capitalized(problem), PALE_PINK),
-                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
-            };
-            for line in fonts.wrap(Face::Regular, 13.0, &note, right - COLUMN, 3) {
-                sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, ink, &line);
-                y += 18.0;
-            }
-            y += 8.0;
-            let (width, height) = self.small_screen();
-            let screen = Rect::new(COLUMN, y, width, height);
-            let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
-            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
-            let (w, h) = self.small_inputs();
-            let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
-            sketch.control(Control::Position, screen);
-            sketch.scene.stops.push((Stop::Position, screen));
-            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
-            y += height + ROW - CONTROL;
-            sketch.label(y, "Overlay theme");
-            let themes = Theme::ALL.map(|theme| {
-                let chosen = theme == self.config.input_overlay_theme;
-                let text = if theme == Theme::Standard { "Standard" } else { "Custom" };
-                (Control::Theme(theme), text.to_string(), Mark::of(chosen, chosen))
-            });
-            sketch.choices(y, Stop::Theme, themes.into());
-            y += ROW;
-        } else {
-            y += ROW;
-        }
-
         for action in Action::ALL {
             let control = Control::Key(action);
             sketch.label(y, if action == Action::Save { "Save clip key" } else { "Panel key" });
@@ -1037,6 +1081,112 @@ impl Panel {
             }
             y += ROW - CONTROL - 6.0;
         }
+        let left_end = y;
+
+        // The right side.
+        y = top;
+        sketch.side = RIGHT_SIDE;
+        let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+        sketch.label(y, "Input overlay");
+        match self.inputs_hint() {
+            Some(why) => {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
+                    let chosen = on == self.config.input_overlay;
+                    (Control::Inputs(on), text.to_string(), Mark::of(chosen, chosen))
+                });
+                sketch.choices(y, Stop::Inputs, marks.into());
+            }
+        }
+        if self.places_inputs() {
+            y += CONTROL + 6.0;
+            let problem = match &self.daemon {
+                Daemon::Running(info) => info.input_problem.as_deref(),
+                _ => None,
+            };
+            let (note, ink) = match problem {
+                Some(problem) => (capitalized(problem), PALE_PINK),
+                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
+            };
+            for line in fonts.wrap(Face::Regular, 13.0, &note, right - column, 3) {
+                sketch.text(Face::Regular, 13.0, column, y + 9.0, ink, &line);
+                y += 18.0;
+            }
+            y += 8.0;
+            let (width, height) = self.small_screen();
+            let screen = Rect::new(column, y, width, height);
+            let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
+            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
+            let (w, h) = self.small_inputs();
+            let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
+            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
+            sketch.control(Control::Position, screen);
+            sketch.scene.stops.push((Stop::Position, screen));
+            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
+            y += height + ROW - CONTROL;
+            sketch.label(y, "Overlay theme");
+            let themes = Theme::ALL.map(|theme| {
+                let chosen = theme == self.config.input_overlay_theme;
+                let text = if theme == Theme::Standard { "Standard" } else { "Custom" };
+                (Control::Theme(theme), text.to_string(), Mark::of(chosen, chosen))
+            });
+            sketch.choices(y, Stop::Theme, themes.into());
+            y += ROW;
+        } else {
+            y += ROW;
+        }
+
+        sketch.label(y, "Auto-compress");
+        match self.compress_hint() {
+            Some(why) => {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
+                    let chosen = on == self.config.compress;
+                    (Control::Compress(on), text.to_string(), Mark::of(chosen, chosen))
+                });
+                sketch.choices(y, Stop::Compress, marks.into());
+            }
+        }
+        if self.compresses() {
+            let size = self.config.compress_size_mb;
+            if let Some(secs) = good_secs(size) {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
+                y += 18.0;
+            }
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
+            y += 18.0;
+            y += ROW;
+            sketch.label(y, "Fit into");
+            let sizes = COMPRESS_SIZES.map(|size| {
+                let chosen = size == self.config.compress_size_mb;
+                (Control::Size(size), format!("{size} MB"), Mark::of(chosen, chosen))
+            });
+            sketch.choices(y, Stop::Size, sizes.into());
+            y += ROW;
+            sketch.label(y, "Encode on");
+            let encoders = Encoder::ALL.map(|encoder| {
+                let chosen = encoder == self.config.compress_encoder;
+                let text = if encoder == Encoder::Cpu { "CPU" } else { "GPU" };
+                (Control::Encoder(encoder), text.to_string(), Mark::of(chosen, chosen))
+            });
+            sketch.choices(y, Stop::Encoder, encoders.into());
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
+            y += ROW + 18.0;
+            sketch.label(y, "Original");
+            let kept = [(true, "Keep"), (false, "Discard")].map(|(keep, text)| {
+                let chosen = keep == self.config.keep_original;
+                (Control::Original(keep), text.to_string(), Mark::of(chosen, chosen))
+            });
+            sketch.choices(y, Stop::Original, kept.into());
+        }
+        y += ROW;
+
+        y = y.max(left_end);
+        let right = WIDTH - PAD;
 
         y += 10.0;
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
@@ -1184,6 +1334,7 @@ impl Panel {
     fn press(&mut self, control: Control, x: f32, y: f32, effects: &mut Vec<Effect>) {
         match control {
             Control::Close => effects.push(Effect::Close),
+            Control::Cancel => effects.push(Effect::CancelCopies),
             Control::Record(index) => {
                 if RECORD_MODES[index] != self.config.record {
                     self.config.record = RECORD_MODES[index].to_string();
@@ -1225,6 +1376,26 @@ impl Panel {
             Control::Theme(theme) => {
                 if theme != self.config.input_overlay_theme {
                     self.config.input_overlay_theme = theme;
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Compress(on) => {
+                if std::mem::replace(&mut self.config.compress, on) != on {
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Size(size) => {
+                if std::mem::replace(&mut self.config.compress_size_mb, size) != size {
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Encoder(encoder) => {
+                if std::mem::replace(&mut self.config.compress_encoder, encoder) != encoder {
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Original(keep) => {
+                if std::mem::replace(&mut self.config.keep_original, keep) != keep {
                     effects.push(Effect::Apply(Scope::InPlace));
                 }
             }
@@ -1271,6 +1442,17 @@ impl Panel {
             }
             return;
         }
+        let compress = match self.focus {
+            Some(Stop::Compress) => Some(Control::Compress(by > 0)),
+            Some(Stop::Size) => Self::step_choice(&COMPRESS_SIZES, &self.config.compress_size_mb, by).map(Control::Size),
+            Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
+            // "Keep" is on the left.
+            Some(Stop::Original) => Some(Control::Original(by < 0)),
+            _ => None,
+        };
+        if let Some(control) = compress {
+            return self.press(control, 0.0, 0.0, effects);
+        }
         if self.focus == Some(Stop::Position) {
             let [x, y] = self.config.input_overlay_position;
             if self.set_position([(x as i32 + by * 5).clamp(0, 100) as u8, y]) {
@@ -1311,10 +1493,13 @@ impl Panel {
     fn move_focus(&mut self, by: i32) {
         let shown = |stop: &Stop| match stop {
             Stop::Apply | Stop::Discard => self.staged,
+            Stop::Cancel => self.copies() > 0,
             Stop::Record => self.lock().is_none(),
             Stop::Track(track) => self.offers(*track),
             Stop::Inputs => self.inputs_hint().is_none(),
             Stop::Position | Stop::Theme => self.places_inputs(),
+            Stop::Compress => self.compress_hint().is_none(),
+            Stop::Size | Stop::Encoder | Stop::Original => self.compresses(),
             _ => true,
         };
         let stops: Vec<Stop> = STOPS.into_iter().filter(shown).collect();
@@ -1371,6 +1556,7 @@ impl Panel {
                 Some(Stop::Track(track)) => self.press(Control::Track(track), 0.0, 0.0, effects),
                 Some(Stop::Key(action)) => self.press(Control::Key(action), 0.0, 0.0, effects),
                 Some(Stop::Inputs) => self.press(Control::Inputs(!self.config.input_overlay), 0.0, 0.0, effects),
+                Some(Stop::Compress) => self.press(Control::Compress(!self.config.compress), 0.0, 0.0, effects),
                 Some(Stop::Position) => {
                     if self.next_corner() {
                         effects.push(Effect::ApplySoon(Scope::InPlace));
@@ -1380,6 +1566,7 @@ impl Panel {
                 Some(Stop::Discard) => self.discard(),
                 Some(Stop::Save) => effects.push(Effect::SaveClip),
                 Some(Stop::Close) => effects.push(Effect::Close),
+                Some(Stop::Cancel) => effects.push(Effect::CancelCopies),
                 _ => {}
             },
             _ => {}
@@ -1444,7 +1631,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1489,6 +1676,7 @@ mod tests {
         expected.extend([0, 1, 2].map(Control::Codec));
         expected.extend(Track::ALL.map(Control::Track));
         expected.extend([false, true].map(Control::Inputs));
+        expected.extend([false, true].map(Control::Compress));
         expected.extend(Action::ALL.map(Control::Key));
         for control in &expected {
             let (x, y) = middle(&panel, *control);
@@ -1497,8 +1685,9 @@ mod tests {
         }
         assert_eq!(panel.scene.hits.len(), expected.len());
         for stop in STOPS {
-            // Shown only with staged settings, and with the input overlay on.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme);
+            // Shown only with staged settings, with the input overlay on, with
+            // small copies on, and while copies are made.
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }
@@ -1514,6 +1703,124 @@ mod tests {
         shot("input-overlay", &mut panel, 1.0);
         assert_eq!(click(&mut panel, Control::Inputs(false)), [Effect::Apply(Scope::InPlace)]);
         assert!(panel.scene.stop(Stop::Position).is_none());
+    }
+
+    const COMPRESS_STOPS: [Stop; 3] = [Stop::Size, Stop::Encoder, Stop::Original];
+
+    #[test]
+    fn the_settings_are_split_over_two_sides() {
+        let mut panel = panel();
+        let height = panel.scene.height;
+        for control in [Control::Inputs(true), Control::Compress(true)] {
+            click(&mut panel, control);
+            // The left side is the taller one, so nothing below them moves.
+            assert_eq!(panel.scene.height, height);
+        }
+        assert!(height < 800.0, "{height}");
+        let right = [Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original];
+        for (stop, rect) in &panel.scene.stops {
+            match stop {
+                Stop::Save | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
+                stop if right.contains(stop) => assert!(rect.x == RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
+                _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
+            }
+        }
+        assert_eq!(panel.scene.stop(Stop::Inputs).unwrap().y, panel.scene.stop(Stop::Record).unwrap().y);
+    }
+
+    #[test]
+    fn small_copies_are_set_up_without_a_question_while_recording() {
+        let mut panel = panel();
+        assert!(COMPRESS_STOPS.iter().all(|stop| panel.scene.stop(*stop).is_none()));
+        assert!(!texts(&panel).join(" ").contains("trash"));
+        let applied = [Effect::Apply(Scope::InPlace)];
+        assert_eq!(click(&mut panel, Control::Compress(true)), applied);
+        assert!(COMPRESS_STOPS.iter().all(|stop| panel.scene.stop(*stop).is_some()));
+        assert!(texts(&panel).join(" ").contains("Clips over 30 s may look trash at 10 MB."));
+        assert!(texts(&panel).join(" ").contains("Copies are made after you close the game."));
+        assert_eq!(click(&mut panel, Control::Size(50)), applied);
+        assert!(texts(&panel).join(" ").contains("Clips over 150 s may look trash at 50 MB."));
+        assert_eq!(click(&mut panel, Control::Size(500)), applied);
+        assert!(!texts(&panel).join(" ").contains("trash"));
+        assert_eq!(click(&mut panel, Control::Encoder(Encoder::Gpu)), applied);
+        assert_eq!(click(&mut panel, Control::Original(false)), applied);
+        assert_eq!(click(&mut panel, Control::Original(false)), []);
+        assert!(!panel.staged);
+        assert_eq!(panel.config, Config { compress: true, compress_size_mb: 500, compress_encoder: Encoder::Gpu, keep_original: false, ..Config::default() });
+        // Off hides the rows and keeps what they were set to.
+        assert_eq!(click(&mut panel, Control::Compress(false)), applied);
+        assert!(COMPRESS_STOPS.iter().all(|stop| panel.scene.stop(*stop).is_none()));
+        assert_eq!(panel.config.compress_size_mb, 500);
+    }
+
+    #[test]
+    fn copies_can_be_cancelled_while_there_are_any() {
+        let with = |copies: usize, game: &str| {
+            let Daemon::Running(info) = running(!game.is_empty()) else { unreachable!() };
+            Daemon::Running(Info { copies, game: game.to_string(), ..info })
+        };
+        assert_eq!(Info::parse("compress=known\ncopies=3").copies, 3);
+        let mut panel = panel();
+        let height = panel.scene.height;
+        assert!(panel.scene.stop(Stop::Cancel).is_none());
+        panel.set_daemon(with(3, ""));
+        assert!(texts(&panel).join(" ").contains("Cancel compressing 3 clips left"));
+        assert_eq!(click(&mut panel, Control::Cancel), [Effect::CancelCopies]);
+        panel.set_daemon(with(1, ""));
+        assert!(texts(&panel).join(" ").contains("1 clip left"));
+        // Beside the longest game name nothing runs into anything.
+        panel.set_daemon(with(12, &"Hollow Knight Silksong ".repeat(9)));
+        assert!(texts(&panel).join(" ").contains("12 clips wait until the game is closed"));
+        let rect = panel.scene.stop(Stop::Cancel).unwrap();
+        for item in &panel.scene.items {
+            if let Item::Text { face, size, x, baseline, text, .. } = item {
+                let end = x + panel.fonts.width(*face, *size, text);
+                assert!(end <= WIDTH - PAD + 0.5, "{text} ends at {end}");
+                assert!(text == "Cancel compressing" || *baseline < rect.y || *baseline - size * 0.7 > rect.bottom() || end <= rect.x || *x >= rect.right(), "{text} is under the button");
+            }
+        }
+        assert_eq!(panel.scene.height, height);
+        panel.focus = Some(Stop::Close);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Cancel));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::CancelCopies]);
+        // The button goes with the last copy, and the focus stays on a control.
+        panel.set_daemon(with(0, ""));
+        assert!(panel.scene.stop(Stop::Cancel).is_none() && panel.scene.stop(panel.focus.unwrap()).is_some());
+    }
+
+    #[test]
+    fn the_keyboard_sets_up_small_copies() {
+        let mut panel = panel();
+        let applied = [Effect::Apply(Scope::InPlace)];
+        panel.focus = Some(Stop::Compress);
+        assert_eq!(panel.input(key(Key::Enter)), applied);
+        assert_eq!(panel.input(key(Key::Tab)), []);
+        assert_eq!(panel.focus, Some(Stop::Size));
+        assert_eq!(panel.input(key(Key::Right)), applied);
+        assert_eq!(panel.input(key(Key::Left)), applied);
+        assert_eq!(panel.input(key(Key::Left)), []);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Right)), applied);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Right)), applied);
+        assert_eq!(panel.config, Config { compress: true, compress_encoder: Encoder::Gpu, keep_original: false, ..Config::default() });
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Save));
+    }
+
+    #[test]
+    fn small_copies_are_offered_only_by_a_daemon_that_knows_them() {
+        assert!(Info::parse("compress=known").compress && !Info::parse("state=idle").compress);
+        let mut panel = panel();
+        click(&mut panel, Control::Compress(true));
+        panel.focus = Some(Stop::Original);
+        let Daemon::Running(info) = running(true) else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { compress: false, ..info }));
+        assert_eq!(panel.focus, Some(Stop::Key(Action::Save)));
+        assert!(panel.scene.stop(Stop::Compress).is_none() && panel.scene.stop(Stop::Size).is_none());
+        panel.set_daemon(Daemon::NotRunning);
+        assert!(panel.scene.stop(Stop::Compress).is_some());
     }
 
     #[test]
@@ -1559,7 +1866,7 @@ mod tests {
 
     #[test]
     fn the_input_overlay_is_offered_only_where_it_can_work() {
-        for (line, hint) in [("", INPUTS_OLD), ("\ninput_overlay=missing", INPUTS_MISSING)] {
+        for (line, hint) in [("", DAEMON_OLD), ("\ninput_overlay=missing", INPUTS_MISSING)] {
             let mut panel = panel();
             panel.set_daemon(Daemon::Running(Info::parse(&format!("state=idle{line}"))));
             assert_eq!(panel.inputs_hint(), Some(hint));
@@ -1736,7 +2043,7 @@ mod tests {
         assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
         // A recording runs, so all of that is staged, and the two buttons
         // for staged settings sit between the hotkeys and "Save clip".
-        for _ in 0..7 {
+        for _ in 0..8 {
             panel.input(key(Key::Tab));
         }
         assert_eq!(panel.focus, Some(Stop::Apply));
@@ -1901,7 +2208,7 @@ mod tests {
         assert_eq!(at(x - 14.0, y - 10.0), 0xff05_0505, "the others are bare text");
         // A second frame only differs where the panel is.
         let damage = painted(&mut panel, 1.0).3.unwrap();
-        assert!(damage.x > 600 && damage.width < 700 && damage.y > 0, "{damage:?}");
+        assert!(damage.x > 400 && damage.width < 1100 && damage.y > 0, "{damage:?}");
         shot("recording", &mut panel, 1.0);
         shot("recording-at-2x", &mut panel, 2.0);
     }
@@ -2231,7 +2538,7 @@ mod tests {
         panel.input(key(Key::Right));
         assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
         panel.input(key(Key::Tab));
-        assert_eq!(panel.focus, Some(Stop::Inputs));
+        assert_eq!(panel.focus, Some(Stop::Key(Action::Save)));
         panel.input(key(Key::BackTab));
         assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
         // A daemon that lists its tracks without this one gets the same.

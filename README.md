@@ -35,6 +35,8 @@ Works:
   microphone and for Discord. See [Audio tracks](#audio-tracks).
 - An optional overlay that draws your keys and mouse into the clips. See
   [The input overlay](#the-input-overlay).
+- An optional small copy of every clip that fits Discord's upload limit. See
+  [Small copies](#small-copies).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
@@ -124,6 +126,8 @@ It also asks whether to install the key reader for the
 | `--no-start`     | Do not start the daemon now. |
 | `--key-reader`   | Also install the key reader for the [input overlay](#the-input-overlay), without asking. |
 | `--no-key-reader` | Leave the key reader out without asking, and delete it if it is there. |
+| `--context-menu` | Add [Renver to the right-click menu](#compress-any-video-from-the-file-manager) of file managers, without asking. |
+| `--no-context-menu` | Leave the right-click menu alone without asking, and delete the entries if they are there. |
 | `--version X`    | Install release X instead of the newest. |
 | `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |
 | `--yes`          | Ask nothing and take the default answers. |
@@ -266,6 +270,68 @@ removed, so "Hollow Knight: Silksong" becomes `Hollow Knight Silksong`.
 A clip can be up to 2 seconds longer than the configured length, because video
 can only be cut at a keyframe and Renver encodes one every 2 seconds.
 
+### Small copies
+
+With "Auto-compress" on in the settings panel, every saved clip gets a copy
+that fits into 10, 50 or 500 MB. It appears next to the clip as
+`Replay_<time>_10MB.mp4`, and a second notification says when it is ready. A
+clip that is already small enough gets no copy.
+
+Copies are made after you close the game, because making one during a game
+can cost frames. To get one at once, right-click the clip in
+[the file manager](#compress-any-video-from-the-file-manager).
+
+While copies are made or wait, the settings panel has a "Cancel compressing"
+button beside the status. It drops all of them and keeps the clips.
+
+- The longer the clip, the worse the copy looks. The limits are about 30
+  seconds for 10 MB and 150 seconds for 50 MB. Long clips are also scaled
+  down, to 480p at the lowest.
+- The copy is H.264 with at most 1080p and 60 fps. All audio tracks of the
+  clip are mixed into one, because Discord plays only the first.
+- "CPU" looks better. It uses at most half of the processor, and only the
+  time that no other program wants. A copy you ask for during a game uses at most
+  4 threads, on efficiency cores where there are some.
+- "GPU" uses NVENC. The same clip took 7 seconds for one try, and a copy that
+  comes out too large is made a second time. If that does not fit either, or
+  the GPU cannot read the video, the CPU makes the copy.
+- "Discard" deletes the clip once its copy is finished and checked. The
+  separate audio tracks go with it. If the copy fails, or parts of the clip
+  could not be read, the clip stays.
+
+Copies are made one at a time, because two at once take as long as one after
+the other. The list of waiting clips holds only file names, and a copy uses
+fewer threads and less memory when less than 3 GB are free. If a game starts or the daemon stops during
+one, the unfinished copy is removed and made again later. Clips that wait are
+listed in `~/.local/state/nvr/small-copies`, so they survive a restart. After
+a crash, the next start of the daemon removes what was left in the clip folders.
+
+### Compress any video from the file manager
+
+Right-click one or more videos and pick 10, 50 or 500 MB. The copy appears
+next to the video, and the original always stays. The daemon does not have to
+run. "Encode on" in the settings panel applies here too. Of a video that is
+not a Renver clip, the copy holds only the first audio track, because the
+others may be languages.
+
+| File manager | Where                                            |
+|--------------|--------------------------------------------------|
+| Dolphin      | "Compress with Renver"                           |
+| Nautilus     | "Compress with Renver". Needs `nautilus-python`. |
+| Nemo         | "Compress to 10 MB with Renver"                  |
+| Thunar       | "Send To"                                        |
+
+The installer asks whether to add these entries, and puts them into
+`~/.local/share`. The pacman package always has them. With a build from source
+or the release archive, copy them yourself, from `packaging/share` or `share`:
+
+```sh
+sudo cp -r packaging/share/. /usr/share/
+```
+
+Restart the file manager afterwards. In a terminal, the same is
+`nvr compress --size 10 video.mp4`.
+
 ### The settings panel
 
 `nvr overlay` shows a panel on top of the game. Running `nvr overlay` again
@@ -280,6 +346,7 @@ closes it, and so does Esc.
 | Codec         | H.264, HEVC or AV1                                        |
 | Audio tracks  | `game`, `background`, `mic` and `discord`, each on or off |
 | Input overlay | Off or on, its place on a small screen, and its theme     |
+| Auto-compress | Off or on, the size, CPU or GPU, and keep or discard the original |
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
 
@@ -294,8 +361,8 @@ removes the hotkey.
 
 The settings fall into two groups.
 
-Buffer length, the input overlay and the two hotkeys apply at once. A change
-is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
+Buffer length, the input overlay, the small copies and the two hotkeys apply
+at once. A change is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
 adjustment, and recording goes on. A shorter buffer drops its oldest part.
 
 Frame rate, bitrate, codec and audio tracks need a new recording, and a new
@@ -548,6 +615,10 @@ overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
 input_overlay_theme = "standard"   # standard: black and white, custom: pink
+compress = false          # make a small copy of every clip
+compress_size_mb = 10     # largest size of that copy: 10, 50 or 500
+compress_encoder = "cpu"  # cpu looks better, gpu is faster
+keep_original = true      # false deletes the clip once its copy is ready
 # monitor = "HDMI-A-1"    # default: the largest active monitor
 ```
 
