@@ -189,12 +189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-input-helper"
+version = "0.1.7-alpha"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nvr-windows"
 version = "0.1.0-alpha"
 dependencies = [
  "bindgen",
  "fontdue",
  "libc",
+ "nvr-input-helper",
  "serde",
  "serde_json",
  "toml",

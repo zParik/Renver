@@ -8,17 +8,12 @@ use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
-#[cfg(not(windows))]
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
-#[cfg(not(windows))]
 pub const WIDTH: f32 = 2.0 * PAD + 2.0 * SIDE + GUTTER;
-// The Windows version has nothing for the right side yet.
-#[cfg(windows)]
-pub const WIDTH: f32 = 2.0 * PAD + SIDE;
 /// Space between the panel's edge and its content.
 const PAD: f32 = 36.0;
 /// Width of each of the two sides the settings are split over. What a clip
@@ -768,7 +763,6 @@ impl Panel {
     }
 
     /// Size of the input overlay on the small screen.
-    #[cfg(not(windows))]
     fn small_inputs(&self) -> (f32, f32) {
         let scale = self.small_screen().1 / picture::FRAME_HEIGHT;
         (picture::WIDTH * scale, picture::HEIGHT * scale)
@@ -779,18 +773,11 @@ impl Panel {
     }
 
     /// Moves the overlay's middle to a point of the panel.
-    #[cfg(not(windows))]
     fn set_position_at(&mut self, x: f32, y: f32) -> bool {
         let Some(screen) = self.scene.stop(Stop::Position) else { return false };
         let inputs = self.small_inputs();
         let share = |at: f32, length: f32, inputs: f32| ((at - inputs / 2.0) / (length - inputs).max(1.0) * 100.0).round().clamp(0.0, 100.0) as u8;
         self.set_position([share(x - screen.x, screen.w, inputs.0), share(y - screen.y, screen.h, inputs.1)])
-    }
-
-    /// The Windows version has no small screen yet.
-    #[cfg(windows)]
-    fn set_position_at(&mut self, _: f32, _: f32) -> bool {
-        false
     }
 
     /// The next corner of the screen, clockwise from the one the overlay is
@@ -1047,7 +1034,6 @@ impl Panel {
         y += 1.0 + 24.0;
 
         // The left side.
-        #[cfg(not(windows))]
         let top = y;
         let right = PAD + SIDE;
         let running = &self.applied;
@@ -1207,51 +1193,52 @@ impl Panel {
             }
             y += ROW - CONTROL - 6.0;
         }
+        let left_end = y;
+
+        // The right side.
+        y = top;
+        sketch.side = RIGHT_SIDE;
+        let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+        sketch.label(y, "Input overlay");
+        match self.inputs_hint() {
+            Some(why) => {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+            }
+        }
+        if self.places_inputs() {
+            y += CONTROL + 6.0;
+            let problem = match &self.daemon {
+                Daemon::Running(info) => info.input_problem.as_deref(),
+                _ => None,
+            };
+            let (note, ink) = match problem {
+                Some(problem) => (capitalized(problem), PALE_PINK),
+                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
+            };
+            y = sketch.note(column, y, right - column, ink, &note) + 8.0;
+            let (width, height) = self.small_screen();
+            let screen = Rect::new(column, y, width, height);
+            let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
+            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
+            let (w, h) = self.small_inputs();
+            let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
+            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
+            sketch.control(Control::Position, screen);
+            sketch.scene.stops.push((Stop::Position, screen));
+            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
+            y += height + ROW - CONTROL;
+            sketch.label(y, "Overlay theme");
+            let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
+            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
+        }
+        y += ROW;
+
+        // The Windows version makes no small copies yet.
         #[cfg(not(windows))]
         {
-            let left_end = y;
-
-            // The right side.
-            y = top;
-            sketch.side = RIGHT_SIDE;
-            let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
-            sketch.label(y, "Input overlay");
-            match self.inputs_hint() {
-                Some(why) => {
-                    sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
-                }
-                None => {
-                    sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
-                }
-            }
-            if self.places_inputs() {
-                y += CONTROL + 6.0;
-                let problem = match &self.daemon {
-                    Daemon::Running(info) => info.input_problem.as_deref(),
-                    _ => None,
-                };
-                let (note, ink) = match problem {
-                    Some(problem) => (capitalized(problem), PALE_PINK),
-                    None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
-                };
-                y = sketch.note(column, y, right - column, ink, &note) + 8.0;
-                let (width, height) = self.small_screen();
-                let screen = Rect::new(column, y, width, height);
-                let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
-                sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
-                let (w, h) = self.small_inputs();
-                let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-                sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
-                sketch.control(Control::Position, screen);
-                sketch.scene.stops.push((Stop::Position, screen));
-                sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
-                y += height + ROW - CONTROL;
-                sketch.label(y, "Overlay theme");
-                let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
-                sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
-            }
-            y += ROW;
-
             sketch.label(y, "Auto-compress");
             match self.compress_hint() {
                 Some(why) => {
@@ -1282,9 +1269,9 @@ impl Panel {
                 sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
             }
             y += ROW;
-
-            y = y.max(left_end);
         }
+
+        y = y.max(left_end);
         let right = WIDTH - PAD;
 
         y += 10.0;

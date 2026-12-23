@@ -188,7 +188,7 @@ pub(crate) fn one_line(error: &str) -> String {
 
 /// Settings in use that only the Linux version has, as the file names them.
 pub fn ignored(config: &Config) -> Vec<&'static str> {
-    let all = [(config.always(), "record = \"always\""), (config.compress, "compress"), (config.input_overlay, "input_overlay")];
+    let all = [(config.always(), "record = \"always\""), (config.compress, "compress")];
     all.into_iter().filter(|(used, _)| *used).map(|(_, name)| name).collect()
 }
 
@@ -511,8 +511,8 @@ mod tests {
     #[test]
     fn settings_without_effect_on_windows_are_named() {
         assert_eq!(ignored(&Config::default()), Vec::<&str>::new());
-        let config = Config { record: "always".to_string(), compress: true, input_overlay: true, ..Config::default() };
-        assert_eq!(ignored(&config), ["record = \"always\"", "compress", "input_overlay"]);
+        let config = Config { record: "always".to_string(), compress: true, ..Config::default() };
+        assert_eq!(ignored(&config), ["record = \"always\"", "compress"]);
     }
 
     #[test]

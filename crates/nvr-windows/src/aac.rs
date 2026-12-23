@@ -154,29 +154,16 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
-    use std::sync::atomic::{AtomicBool, AtomicIsize};
-    use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use std::sync::Arc;
 
     use super::*;
-    use crate::ring::Ring;
 
     /// A buffer with one audio track. It keeps sound only from the first
     /// picture on, so this one is from before the encoder's first packet.
     fn shared() -> Arc<Shared> {
-        let mut ring = Ring::new(300, 1);
-        ring.push_video(Packet { time_us: -1_000_000, pts: 0, duration: 1, key: true, data: Arc::from([0u8; 1]) });
-        Arc::new(Shared {
-            ring: Mutex::new(ring),
-            stop: AtomicBool::new(false),
-            start: Instant::now(),
-            target: Mutex::new(Vec::new()),
-            window: AtomicIsize::new(0),
-            has_picture: AtomicBool::new(false),
-            fullscreen: AtomicBool::new(false),
-            frozen: AtomicBool::new(false),
-            restart_now: AtomicBool::new(false),
-        })
+        let shared = Shared::new(300, 1, &[]);
+        shared.ring.lock().unwrap().push_video(Packet { time_us: -1_000_000, pts: 0, duration: 1, key: true, data: Arc::from([0u8; 1]) });
+        Arc::new(shared)
     }
 
     /// The tone at sample frame `position`: a different one on each side.
