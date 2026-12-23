@@ -12,10 +12,10 @@ use windows::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, Error, Owned, PWSTR};
+use windows::core::{BOOL, Error, Owned, PWSTR, w};
 
 use crate::window::{View, Window};
 
@@ -160,6 +160,25 @@ pub fn windows() -> Vec<Window> {
     open_windows().into_iter().filter(|window| window.view == View::Shown).collect()
 }
 
+/// The process that a window belongs to, 0 when it is gone.
+///
+/// An app from the Microsoft Store can sit in a frame that Windows draws, and
+/// the frame belongs to a process of Windows. The app's own window is in it.
+pub fn owner(window: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: both calls answer the handle of a closed window with an error,
+    // and the id is written into a live variable.
+    unsafe {
+        let inside = if class_of(window) == "ApplicationFrameWindow" {
+            FindWindowExW(Some(window), None, w!("Windows.UI.Core.CoreWindow"), None).ok()
+        } else {
+            None
+        };
+        GetWindowThreadProcessId(inside.unwrap_or(window), Some(&mut pid));
+    }
+    pid
+}
+
 /// The same with those that are minimised or on another virtual desktop. The
 /// size of a minimised one says nothing. A window that a program has hidden,
 /// such as one in the tray, is in neither list.
@@ -181,7 +200,7 @@ pub fn open_windows() -> Vec<Window> {
 /// `None` for a window that a program does not show. Any window can close at any time,
 /// and is then left out as well.
 fn describe(window: HWND, focused: bool) -> Option<Window> {
-    let (mut pid, mut cloaked) = (0u32, 0u32);
+    let mut cloaked = 0u32;
     let minimised;
     let mut area = RECT::default();
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -197,7 +216,6 @@ fn describe(window: HWND, focused: bool) -> Option<Window> {
         // visible by every other measure. Without an answer it is not.
         let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
         GetWindowRect(window, &mut area).ok()?;
-        GetWindowThreadProcessId(window, Some(&mut pid));
         if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
             return None;
         }
@@ -210,7 +228,7 @@ fn describe(window: HWND, focused: bool) -> Option<Window> {
     };
     (minimised || width > 0 && height > 0).then(|| Window {
         id: window.0 as isize,
-        pid,
+        pid: owner(window),
         class: class_of(window),
         width: width.max(0) as u32,
         height: height.max(0) as u32,

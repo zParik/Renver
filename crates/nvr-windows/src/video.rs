@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::PCWSTR;
 
 use crate::capture::Capture;
@@ -272,11 +272,8 @@ impl Source<'_> {
     /// Whether the player is in the game. Any window of it counts, not only the
     /// captured one: the game may have opened another that cannot be captured.
     fn focused(&self) -> bool {
-        let mut pid = 0;
-        // SAFETY: without a window in the foreground, or when it is gone by
-        // now, `pid` stays 0.
-        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-        in_game(pid, &self.shared.target.lock().unwrap())
+        // SAFETY: takes no arguments.
+        in_game(processes::owner(unsafe { GetForegroundWindow() }), &self.shared.target.lock().unwrap())
     }
 }
 
