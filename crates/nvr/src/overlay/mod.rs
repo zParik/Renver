@@ -9,9 +9,11 @@ mod layer_shell;
 mod panel;
 mod surface;
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -32,14 +34,19 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// How long opening the panel waits for the daemon's first answer.
 const FIRST_ANSWER: Duration = Duration::from_millis(150);
 
+/// Where a bug is reported.
+const REPORT: &str = "https://github.com/zParik/Renver/issues/new";
+
 /// An answer from the daemon, by the request that it answers.
 enum Reply {
     Info(Result<String, String>),
     /// To `retune` (the mode or the in-place settings) or `reload` (all of
-    /// them, with a restart or a stop where one is needed).
-    Applied(Scope, Result<String, String>),
+    /// them, with a restart or a stop where one is needed). Holds the settings
+    /// of a `reload`.
+    Applied(Option<Box<Config>>, Result<String, String>),
     Saved(Result<String, String>),
-    Cancelled(Result<String, String>),
+    /// To a request that changes what the daemon does.
+    Done(Result<String, String>),
 }
 
 /// The socket that makes `nvr overlay` a switch: while a panel is open it
@@ -50,13 +57,11 @@ fn switch_path() -> PathBuf {
 
 /// Takes the switch. `None` when a panel was open; it has been told to close.
 fn take_switch(path: &Path) -> Result<Option<UnixListener>, String> {
-    if UnixStream::connect(path).is_ok() {
-        return Ok(None);
+    let listener = ipc::claim(path)?;
+    if let Some(listener) = &listener {
+        listener.set_nonblocking(true).map_err(|e| format!("cannot use {}: {e}", path.display()))?;
     }
-    // No panel answers, so a socket file here is left over from one.
-    let _ = std::fs::remove_file(path);
-    let listener = UnixListener::bind(path).and_then(|listener| listener.set_nonblocking(true).map(|()| listener));
-    listener.map(Some).map_err(|e| format!("cannot create {}: {e}", path.display()))
+    Ok(listener)
 }
 
 /// Reads the `NVR_OVERLAY_TEST` developer setting:
@@ -88,13 +93,11 @@ struct Overlay {
     switch: UnixListener,
     replies: Receiver<Reply>,
     answer: Sender<Reply>,
-    /// A pipe that a request thread writes to when its reply is ready.
-    woken: OwnedFd,
-    waker: Arc<OwnedFd>,
+    /// A request thread writes to `waker` when its reply is ready.
+    woken: UnixStream,
+    waker: Arc<UnixStream>,
     /// When the changed settings are written, and which of them.
     apply_at: Option<(Instant, Scope)>,
-    /// The settings of each `reload` that has not been answered yet.
-    sent: std::collections::VecDeque<Config>,
     poll_at: Instant,
     /// An `info` request is on its way.
     polling: bool,
@@ -107,15 +110,16 @@ struct Overlay {
 
 impl Overlay {
     fn new(config: Config, switch: UnixListener, lifetime: Option<Duration>, script: Vec<Input>) -> Result<Self, String> {
-        let mut pipe = [0; 2];
-        if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-            return Err(format!("cannot create a pipe: {}", std::io::Error::last_os_error()));
-        }
-        let (woken, waker) = unsafe { (OwnedFd::from_raw_fd(pipe[0]), Arc::new(OwnedFd::from_raw_fd(pipe[1]))) };
+        let pair = UnixStream::pair().and_then(|(woken, waker)| {
+            woken.set_nonblocking(true)?;
+            waker.set_nonblocking(true)?;
+            Ok((woken, Arc::new(waker)))
+        });
+        let (woken, waker) = pair.map_err(|e| format!("cannot create a socket pair: {e}"))?;
         let (answer, replies) = mpsc::channel();
         let now = Instant::now();
         let mut overlay =
-            Self { panel: Panel::new(config), switch, replies, answer, woken, waker, apply_at: None, sent: Default::default(), poll_at: now, polling: false, reloads: Vec::new(), close_at: lifetime.map(|lifetime| now + lifetime), script };
+            Self { panel: Panel::new(config), switch, replies, answer, woken, waker, apply_at: None, poll_at: now, polling: false, reloads: Vec::new(), close_at: lifetime.map(|lifetime| now + lifetime), script };
         // The first frame should show the daemon's state, not a guess.
         overlay.poll();
         if let Ok(reply) = overlay.replies.recv_timeout(FIRST_ANSWER) {
@@ -126,11 +130,11 @@ impl Overlay {
 
     /// Sends `command` to the daemon on a thread of its own, so that a slow
     /// answer does not freeze the panel.
-    fn ask(&self, command: &'static str, reply: fn(Result<String, String>) -> Reply) -> JoinHandle<()> {
-        let (answer, waker) = (self.answer.clone(), self.waker.clone());
+    fn ask(&self, command: impl Into<String>, reply: impl FnOnce(Result<String, String>) -> Reply + Send + 'static) -> JoinHandle<()> {
+        let (answer, waker, command) = (self.answer.clone(), self.waker.clone(), command.into());
         std::thread::spawn(move || {
-            let _ = answer.send(reply(ipc::request(command)));
-            unsafe { libc::write(waker.as_raw_fd(), [0u8].as_ptr().cast(), 1) };
+            let _ = answer.send(reply(ipc::request(&command)));
+            let _ = (&*waker).write(&[0]);
         })
     }
 
@@ -151,8 +155,7 @@ impl Overlay {
                     Err(_) => Daemon::NotRunning,
                 });
             }
-            Reply::Applied(scope, answer) => {
-                let sent = if scope == Scope::All { self.sent.pop_front() } else { None };
+            Reply::Applied(sent, answer) => {
                 match answer {
                     Ok(done) => self.panel.set_note(&done, false),
                     // The headline already says so. The file is written, and
@@ -160,7 +163,10 @@ impl Overlay {
                     Err(error) if error == ipc::NOT_RUNNING => {}
                     // The daemon did not take the settings. Staged ones stay
                     // staged, so the panel loses nothing.
-                    Err(error) => return self.failed(&error),
+                    Err(error) => {
+                        self.panel.set_note(&error, true);
+                        return self.poll();
+                    }
                 }
                 if let Some(config) = sent {
                     self.panel.mark_applied(&config);
@@ -168,23 +174,17 @@ impl Overlay {
                 // The daemon's state changed with its settings.
                 self.poll();
             }
-            Reply::Saved(answer) => match answer {
-                Ok(saved) => self.panel.set_note(&saved, false),
-                Err(error) => self.panel.set_note(&error, true),
-            },
-            Reply::Cancelled(answer) => {
-                match answer {
-                    Ok(done) => self.panel.set_note(&done, false),
-                    Err(error) => self.panel.set_note(&error, true),
-                }
+            Reply::Saved(answer) => self.note(answer),
+            Reply::Done(answer) => {
+                self.note(answer);
                 self.poll();
             }
         }
     }
 
-    fn failed(&mut self, error: &str) {
-        self.panel.set_note(error, true);
-        self.poll();
+    fn note(&mut self, answer: Result<String, String>) {
+        let failed = answer.is_err();
+        self.panel.set_note(&answer.unwrap_or_else(|error| error), failed);
     }
 
     /// Writes the settings in `scope` and has the daemon read them. Only a
@@ -204,11 +204,8 @@ impl Overlay {
         let scope = if scope == Scope::All && !confirmed && self.panel.hold() { Scope::InPlace } else { scope };
         let config = self.panel.to_write(scope);
         match (config.save(scope), scope) {
-            (Ok(()), Scope::Mode | Scope::InPlace) => self.reloads.push(self.ask("retune", |answer| Reply::Applied(Scope::InPlace, answer))),
-            (Ok(()), Scope::All) => {
-                self.sent.push_back(config);
-                self.reloads.push(self.ask("reload", |answer| Reply::Applied(Scope::All, answer)));
-            }
+            (Ok(()), Scope::Mode | Scope::InPlace) => self.reloads.push(self.ask("retune", |answer| Reply::Applied(None, answer))),
+            (Ok(()), Scope::All) => self.reloads.push(self.ask("reload", |answer| Reply::Applied(Some(Box::new(config)), answer))),
             (Err(error), _) => self.panel.set_note(&error, true),
         }
     }
@@ -227,8 +224,15 @@ impl Overlay {
                     self.ask("save", Reply::Saved);
                 }
                 Effect::CancelCopies => {
-                    self.reloads.push(self.ask("cancel-copies", Reply::Cancelled));
+                    self.reloads.push(self.ask("cancel-copies", Reply::Done));
                 }
+                Effect::Capture(id) => self.reloads.push(self.ask(format!("capture {id:x}"), Reply::Done)),
+                Effect::Release => self.reloads.push(self.ask("release", Reply::Done)),
+                // The browser opens below the panel, so the panel goes.
+                Effect::Report => match Command::new("xdg-open").arg(REPORT).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    Ok(_) => return Flow::Close,
+                    Err(_) => self.panel.set_note(&format!("No browser could be opened. Report it at {REPORT}"), true),
+                },
                 Effect::Close => return Flow::Close,
             }
         }
@@ -278,7 +282,7 @@ impl App for Overlay {
 
     fn wake(&mut self) -> Flow {
         let mut drained = [0u8; 64];
-        while unsafe { libc::read(self.woken.as_raw_fd(), drained.as_mut_ptr().cast(), drained.len()) } > 0 {}
+        while self.woken.read(&mut drained).is_ok_and(|read| read > 0) {}
         // A second `nvr overlay` knocked.
         if self.switch.accept().is_ok() {
             return Flow::Close;

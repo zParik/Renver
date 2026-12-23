@@ -1,10 +1,10 @@
 [package]
 name = "nvr"
-version = "0.1.5-alpha"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Renver: a replay buffer for Linux gamers"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/zParik/Renver"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 fontdue = "0.9.5"

@@ -54,6 +54,9 @@ fn on_mouse((x, y): (f32, f32)) -> (f32, f32) {
     (MOUSE.0 + x * MOUSE_SCALE, MOUSE.1 + y * MOUSE_SCALE)
 }
 
+/// The kernel's code for a press on the wheel.
+const WHEEL_PRESS: u16 = 0x112;
+
 /// The wheel, which a step or a press lights up.
 fn wheel() -> Rect {
     let (x, y) = on_mouse((43.0, 30.0));
@@ -85,9 +88,14 @@ pub fn colors(theme: Theme) -> (Color, Color, Color) {
     }
 }
 
+/// Whether the input with the kernel's `code` is held in `state`.
+fn held(state: u32, code: u16) -> bool {
+    bit(code).is_some_and(|bit| state & bit != 0)
+}
+
 /// Every shape and whether it is held in `state`.
 fn shapes(state: u32) -> Vec<(Shape, bool)> {
-    let held = |code: u16| bit(code).is_some_and(|bit| state & bit != 0);
+    let held = |code| held(state, code);
     let mut shapes = Vec::new();
     for (row, keys) in ROWS.iter().enumerate() {
         for (code, _, left, width) in *keys {
@@ -115,9 +123,65 @@ pub fn size(frame_height: u32) -> (usize, usize) {
     ((WIDTH * scale).ceil() as usize, (HEIGHT * scale).ceil() as usize)
 }
 
+/// The overlay in a video of `frame_height` pixels, without the mouse's
+/// movement. `paint` takes milliseconds, and it would run on the video thread
+/// for every key. The shapes do not overlap, so an input changes the same
+/// pixels whatever else is held. Those are painted once and then copied.
+pub struct Still {
+    frame_height: u32,
+    fonts: Fonts,
+    theme: Theme,
+    /// The picture while nothing is held.
+    rest: Vec<u32>,
+    /// The pixels that each input changes when it is held, by its bit, with
+    /// their place in the picture. Filled in when the input is first held.
+    changes: [Option<Vec<(u32, u32)>>; u32::BITS as usize],
+}
+
+impl Still {
+    pub fn new(frame_height: u32, theme: Theme) -> Self {
+        let mut still = Self { frame_height, fonts: Fonts::new(), theme, rest: Vec::new(), changes: Default::default() };
+        still.rest = still.painted(0);
+        still
+    }
+
+    fn painted(&mut self, state: u32) -> Vec<u32> {
+        let (width, height) = size(self.frame_height);
+        let mut pixels = vec![0; width * height];
+        paint(&mut pixels, self.frame_height, state, self.theme, &mut self.fonts);
+        pixels
+    }
+
+    /// Makes `pixels` what `paint` draws for `state` and `theme`.
+    pub fn show(&mut self, pixels: &mut Vec<u32>, state: u32, theme: Theme) {
+        if theme != self.theme {
+            self.theme = theme;
+            self.rest = self.painted(0);
+            self.changes = Default::default();
+        }
+        // The wheel shows one of its three states at a time.
+        let hidden = match state {
+            _ if held(state, WHEEL_PRESS) => WHEEL_UP | WHEEL_DOWN,
+            _ if state & WHEEL_UP != 0 => WHEEL_DOWN,
+            _ => 0,
+        };
+        pixels.clone_from(&self.rest);
+        for index in (0..u32::BITS).filter(|index| (state & !hidden) >> index & 1 != 0) {
+            if self.changes[index as usize].is_none() {
+                let painted = self.painted(1 << index);
+                let changes = painted.into_iter().zip(&self.rest).enumerate().filter(|(_, (new, rest))| new != *rest);
+                self.changes[index as usize] = Some(changes.map(|(at, (new, _))| (at as u32, new)).collect());
+            }
+            for (at, pixel) in self.changes[index as usize].iter().flatten() {
+                pixels[*at as usize] = *pixel;
+            }
+        }
+    }
+}
+
 /// Draws the overlay in `theme` with the inputs in `state` held. `pixels` holds
 /// `size(frame_height)` pixels, premultiplied, blue in the lowest byte.
-pub fn paint(pixels: &mut [u32], frame_height: u32, state: u32, theme: Theme, fonts: &mut Fonts) {
+fn paint(pixels: &mut [u32], frame_height: u32, state: u32, theme: Theme, fonts: &mut Fonts) {
     let (lit, outline, rest) = colors(theme);
     let (width, height) = size(frame_height);
     let scale = frame_height as f32 / FRAME_HEIGHT;
@@ -149,7 +213,7 @@ pub fn paint(pixels: &mut [u32], frame_height: u32, state: u32, theme: Theme, fo
     let round = wheel.w / 2.0;
     canvas.pill(wheel, round, rest);
     let part = Rect::new(wheel.x, wheel.y, wheel.w, wheel.h / 2.0);
-    if bit(0x112).is_some_and(|middle| state & middle != 0) {
+    if held(state, WHEEL_PRESS) {
         canvas.pill(wheel, round, lit);
     } else if state & WHEEL_UP != 0 {
         canvas.pill(part, round, lit);
@@ -162,7 +226,7 @@ pub fn paint(pixels: &mut [u32], frame_height: u32, state: u32, theme: Theme, fo
         for (code, text, left, width) in *keys {
             let rect = key_rect(row, *left, *width);
             let size = if text.len() == 1 { 18.0 } else { 14.0 };
-            let ink: Color = if bit(*code).is_some_and(|bit| state & bit != 0) { BLACK } else { WHITE };
+            let ink: Color = if held(state, *code) { BLACK } else { WHITE };
             let x = rect.x + (rect.w - fonts.width(Face::SemiBold, size, text)) / 2.0;
             let baseline = rect.middle() + fonts.cap_height(Face::SemiBold, size) / 2.0;
             canvas.text(fonts, Face::SemiBold, size, x, baseline, ink, text);
@@ -255,6 +319,27 @@ mod tests {
                 let picture = painted(1080, state, theme);
                 assert!(!seen.contains(&picture), "state {state:#x} in {theme:?} looks like another one");
                 seen.push(picture);
+            }
+        }
+    }
+
+    #[test]
+    fn the_copied_picture_is_the_painted_one() {
+        for frame_height in [720, 1080] {
+            let mut still = Still::new(frame_height, Theme::Standard);
+            let mut pixels = Vec::new();
+            for theme in Theme::ALL {
+                let mut state = 0x9e37_79b9_u32;
+                for state in std::iter::repeat_with(|| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    state.rotate_left(16)
+                }).take(6).chain([0, u32::MAX, WHEEL_UP, WHEEL_DOWN, WHEEL_UP | WHEEL_DOWN]) {
+                    let (width, height) = size(frame_height);
+                    let mut painted = vec![0; width * height];
+                    paint(&mut painted, frame_height, state, theme, &mut still.fonts);
+                    still.show(&mut pixels, state, theme);
+                    assert!(pixels == painted, "state {state:#x} in {theme:?} at {frame_height}");
+                }
             }
         }
     }

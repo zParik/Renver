@@ -14,14 +14,13 @@ use crate::config::Config;
 use crate::cuda::Cuda;
 use crate::ffi::{self, check};
 use crate::gbm::Buffer;
-use crate::gl::Compositor;
+use crate::gl::{Compositor, GL_TEXTURE_2D};
 use crate::inputs;
 use crate::kms::Capture;
 use crate::recorder::{CodecParams, Shared};
 use crate::ring::Packet;
 use crate::window::{self, Tracker, Watcher};
 
-const GL_TEXTURE_2D: u32 = 0x0DE1;
 /// Seconds between keyframes. A clip can be up to this much longer than asked.
 const KEYFRAME_INTERVAL_SECS: u32 = 2;
 
@@ -162,17 +161,7 @@ impl Encoder {
             ffi::av_frame_free(&mut frame);
             result?;
 
-            loop {
-                let code = ffi::avcodec_receive_packet(self.context, self.packet);
-                if code == ffi::AVERROR_EAGAIN || code == ffi::AVERROR_EOF {
-                    return Ok(());
-                }
-                check(code, "encoder failed")?;
-                let packet = &*self.packet;
-                let data = std::slice::from_raw_parts(packet.data, packet.size as usize);
-                sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data);
-                ffi::av_packet_unref(self.packet);
-            }
+            ffi::drain(self.context, self.packet, "encoder failed", |packet, data| sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data))
         }
     }
 }
@@ -197,22 +186,9 @@ fn test_pattern() -> Option<(String, u32, u32)> {
     Some((card.to_string(), width.parse().ok()?, height.parse().ok()?))
 }
 
-/// Runs until `shared.stop` is set or capture fails. Reports through `ready`
-/// once, as soon as recording works or has failed to start.
-pub fn run(config: Config, shared: Arc<Shared>, ready: Sender<Result<VideoInfo, String>>) {
-    let mut ready = Some(ready);
-    if let Err(error) = record(&config, &shared, &mut ready) {
-        match ready.take() {
-            Some(ready) => {
-                let _ = ready.send(Err(error));
-            }
-            None => eprintln!("nvr: recording stopped: {error}"),
-        }
-        shared.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Result<VideoInfo, String>>>) -> Result<(), String> {
+/// Runs until `shared.stop` is set or capture fails. Takes `ready` to report
+/// through it, as soon as recording works.
+pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Result<VideoInfo, String>>>) -> Result<(), String> {
     // What recording one window needs, or why it cannot be done here.
     let (mut windows, mut desktop, mut broken) = match window::open() {
         Ok((capture, desktop)) => (Some(capture), Some(desktop), None),
@@ -224,9 +200,10 @@ fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resul
             // The frame takes the size of the monitor the game's window is
             // on now, and keeps it: a new size would start the encoder over
             // and empty the buffer.
+            let aim = *shared.aim.lock().unwrap();
             let on = match &mut desktop {
-                Some(desktop) if config.monitor.is_none() && shared.one_window.load(Ordering::Relaxed) => {
-                    desktop.windows().ok().and_then(|windows| window::target(&windows).map(|window| window.monitor.clone())).filter(|monitor| !monitor.is_empty())
+                Some(desktop) if config.monitor.is_none() && aim.one_window => {
+                    desktop.windows().ok().and_then(|windows| desktop.monitor(window::target(&windows, aim.picked)?))
                 }
                 _ => None,
             };
@@ -240,7 +217,7 @@ fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resul
     };
     let mut watcher = desktop.map(|desktop| {
         let shared = shared.clone();
-        Watcher::start(desktop, move || shared.one_window.load(Ordering::Relaxed))
+        Watcher::start(desktop, move || *shared.aim.lock().unwrap())
     });
     let fps = config.fps.min(refresh.max(1));
 
@@ -280,7 +257,10 @@ fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resul
         last_tick = tick;
 
         result = (|| {
-            let one_window = shared.one_window.load(Ordering::Relaxed);
+            let window::Aim { one_window, picked } = *shared.aim.lock().unwrap();
+            // A picked window that shows no picture stays black: the user
+            // asked for that window, not for what else is on the screen.
+            let wait = if picked.is_some() { Duration::MAX } else { wait };
             // The capture is asked on every frame, also for no window: that
             // is what reads the compositor's messages.
             let target = watcher.as_ref().filter(|_| one_window).and_then(Watcher::target);

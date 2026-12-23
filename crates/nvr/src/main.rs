@@ -29,8 +29,9 @@ mod video;
 mod window;
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -42,7 +43,7 @@ use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
-use window::Source;
+use window::{Aim, Picked, Source, Window};
 
 const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr --version
 
@@ -106,11 +107,8 @@ extern "C" fn on_signal(_signal: libc::c_int) {
 /// Sends `Event::Quit` when the daemon gets SIGTERM, SIGINT or SIGHUP, so
 /// that it can take its hotkeys back out of the compositor before it exits.
 fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
-    let mut pipe = [0; 2];
-    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(format!("cannot create a pipe: {}", std::io::Error::last_os_error()));
-    }
-    QUIT_PIPE.store(pipe[1], Ordering::Relaxed);
+    let (mut woken, waker) = std::io::pipe().map_err(|e| format!("cannot create a pipe: {e}"))?;
+    QUIT_PIPE.store(waker.into_raw_fd(), Ordering::Relaxed);
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -124,9 +122,9 @@ fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
         }
     }
     std::thread::spawn(move || {
-        let mut byte = 0u8;
-        while unsafe { libc::read(pipe[0], (&mut byte as *mut u8).cast(), 1) } != 1 {}
-        let _ = events.send(Event::Quit);
+        if woken.read_exact(&mut [0]).is_ok() {
+            let _ = events.send(Event::Quit);
+        }
     });
     Ok(())
 }
@@ -175,6 +173,8 @@ struct Daemon {
     /// The game that clips are filed under. It outlives the game by
     /// `STOP_DELAY`, like the recording does.
     game: Option<String>,
+    /// The window the user picked, until it closes.
+    picked: Option<Window>,
     last_game: Instant,
     retry_at: Instant,
     hotkeys: Hotkeys,
@@ -205,10 +205,49 @@ impl Daemon {
         self.always || self.config.always() || self.game.is_some()
     }
 
-    /// True when a recording holds the game's window only: whenever it is
-    /// the game that decides when to record.
-    fn one_window(&self) -> bool {
-        !self.always && !self.config.always()
+    /// What a recording holds: the picked window while there is one, else
+    /// the game's window whenever it is the game that decides when to record.
+    fn aim(&self) -> Aim {
+        let picked = self.picked.as_ref().map(Picked::of);
+        Aim { one_window: picked.is_some() || (!self.always && !self.config.always()), picked }
+    }
+
+    /// The window the user was in last, unless it is recorded already.
+    fn pickable(&self) -> Result<Option<Window>, String> {
+        let windows = window::desktop()?.windows()?;
+        let aim = self.aim();
+        let recorded = window::target(&windows, aim.picked).filter(|_| aim.one_window);
+        Ok(windows.iter().find(|window| window.focused).filter(|window| Some(*window) != recorded).cloned())
+    }
+
+    /// Records the window with the desktop's number `id` until it closes.
+    fn capture(&mut self, id: &str) -> Result<String, String> {
+        let id = u64::from_str_radix(id, 16).map_err(|_| "capture needs the number of a window")?;
+        let window = window::desktop()?.windows()?.into_iter().find(|window| window.id == id && window.pid != 0).ok_or("that window is closed")?;
+        let name = window.name.clone();
+        eprintln!("nvr: capturing the window of {name} until it closes");
+        self.picked = Some(window);
+        self.game = Some(name.clone());
+        self.last_game = Instant::now();
+        // The user asked, so try now, also after a failure.
+        self.retry_at = Instant::now();
+        self.compressor.set_game(true);
+        self.follow("no window to record");
+        self.steer();
+        match &self.failure {
+            Some(error) if self.recorder.is_none() => Err(format!("cannot record: {error}")),
+            _ => Ok(format!("capturing {name} until it closes")),
+        }
+    }
+
+    /// Lets go of the picked window. A game that runs is recorded again.
+    fn release(&mut self) -> String {
+        let Some(window) = self.picked.take() else { return "no window was being captured".to_string() };
+        self.game = detect::running_game();
+        self.compressor.set_game(self.game.is_some());
+        self.follow("capture stopped");
+        self.steer();
+        format!("stopped capturing {}", window.name)
     }
 
     /// Passes the mode on to a running recording, and tells the
@@ -216,7 +255,7 @@ impl Daemon {
     /// The recording is never started over for this.
     fn steer(&mut self) {
         let Some(recorder) = &self.recorder else { return };
-        recorder.set_one_window(self.one_window());
+        recorder.set_aim(self.aim());
         let source = recorder.source();
         let (told, now) = announce(self.told.take(), &source);
         self.told = told;
@@ -225,12 +264,12 @@ impl Daemon {
         }
     }
 
-    /// Starts recording when there is something to record and nothing does yet.
+    /// Starts recording unless it runs already or failed a moment ago.
     fn start_if_due(&mut self) {
-        if !self.wanted() || self.recorder.is_some() || Instant::now() < self.retry_at {
+        if self.recorder.is_some() || Instant::now() < self.retry_at {
             return;
         }
-        match Recorder::start(&self.config, self.one_window()) {
+        match Recorder::start(&self.config, self.aim()) {
             Ok(started) => {
                 eprintln!("nvr: {}", started.status());
                 self.recorder = Some(started);
@@ -253,6 +292,15 @@ impl Daemon {
             self.recorder.take().unwrap().stop();
             self.retry_at = Instant::now() + RETRY_DELAY;
         }
+        // A list that cannot be read says nothing about the window.
+        if let Some(window) = &self.picked
+            && let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows())
+            && Picked::of(window).find(&windows).is_none()
+        {
+            eprintln!("nvr: the captured window of {} closed", window.name);
+            self.picked = None;
+        }
+        let running = self.picked.as_ref().map(|window| window.name.clone()).or(running);
         if running.is_some() {
             self.game = running;
             self.last_game = Instant::now();
@@ -292,6 +340,14 @@ impl Daemon {
         self.recorder.as_ref().map(Recorder::source)
     }
 
+    /// `source` in words.
+    fn source_words(&self) -> Option<String> {
+        self.source().map(|source| match source {
+            Source::Window if self.picked.is_some() => "the window you picked only".to_string(),
+            source => source.words(),
+        })
+    }
+
     /// Reads the config file again and applies what changed. With `restart`
     /// set, recording starts over when `Config::needs_restart` says so, and
     /// stops when the new `record` leaves nothing to record. Without it a
@@ -327,7 +383,7 @@ impl Daemon {
     fn command(&mut self, command: &str, mut stream: UnixStream) {
         let reply = match command {
             "status" => {
-                let source = self.source().map(|source| format!("\nsource: {}", source.words())).unwrap_or_default();
+                let source = self.source_words().map(|words| format!("\nsource: {words}")).unwrap_or_default();
                 let hotkeys: Vec<String> = Action::ALL.into_iter().map(|action| self.hotkeys.line(action)).collect();
                 let problem = self.recorder.as_ref().and_then(Recorder::input_problem).map(|problem| format!("\nno input overlay: {problem}")).unwrap_or_default();
                 format!("{}{source}{problem}\n{}", self.status(), hotkeys.join("\n"))
@@ -362,8 +418,17 @@ impl Daemon {
                 }
                 // `source` names what is recorded, `source_detail` says it
                 // in words, with the reason when it is not what was asked.
-                if let Some(source) = self.source() {
-                    info += &format!("\nsource={}\nsource_detail={}", source.key(), source.words());
+                if let (Some(source), Some(words)) = (self.source(), self.source_words()) {
+                    info += &format!("\nsource={}\nsource_detail={words}", source.key());
+                }
+                // `picked` is the window that is captured until it closes,
+                // `window` the one that `capture` can be asked for.
+                let pickable = self.pickable();
+                info += &format!("\ncapture={}", if pickable.is_ok() { "known" } else { "missing" });
+                if let Some(window) = &self.picked {
+                    info += &format!("\npicked={}", window.name);
+                } else if let Ok(Some(window)) = pickable {
+                    info += &format!("\nwindow={:x} {}", window.id, window.name);
                 }
                 info
             }
@@ -399,7 +464,12 @@ impl Daemon {
                 }
                 None => format!("error: {}", idle_reason(&self.failure)),
             },
-            _ => "error: unknown command".to_string(),
+            "release" => self.release(),
+            _ => match command.strip_prefix("capture ").map(|id| self.capture(id)) {
+                Some(Ok(done)) => done,
+                Some(Err(error)) => format!("error: {error}"),
+                None => "error: unknown command".to_string(),
+            },
         };
         let _ = writeln!(stream, "{reply}");
     }
@@ -408,11 +478,7 @@ impl Daemon {
 fn daemon(always: bool) -> Result<(), String> {
     let config = Config::load()?;
     let path = ipc::socket_path();
-    if UnixStream::connect(&path).is_ok() {
-        return Err("the daemon is already running".to_string());
-    }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    let listener = ipc::claim(&path)?.ok_or("the daemon is already running")?;
 
     let (events, inbox) = mpsc::channel();
     quit_on_signals(events.clone())?;
@@ -442,7 +508,7 @@ fn daemon(always: bool) -> Result<(), String> {
         eprintln!("nvr: {text}");
         notify(text);
     });
-    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
+    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, picked: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
     daemon.hotkeys.apply(daemon.config.save_key(), daemon.config.overlay_key());
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));

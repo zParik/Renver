@@ -18,7 +18,6 @@ use nvr_input_helper::{Message, NOT_ALLOWED, NOT_NVR, WHEEL_DOWN, WHEEL_UP};
 use crate::config::Theme;
 use crate::gl::Compositor;
 use crate::kms::helper_path;
-use crate::overlay::canvas::Fonts;
 
 /// The program that reads the inputs. It is an optional part of an install.
 const HELPER: &str = "nvr-input-helper";
@@ -179,11 +178,9 @@ pub struct Overlay {
     frame: (u32, u32),
     /// The helper, or why there is none. Empty while the overlay is off.
     reader: Option<Result<Reader, String>>,
-    fonts: Fonts,
-    /// The overlay without the mouse's movement, and what it shows. Movement
-    /// changes with nearly every frame, and the rest does not.
-    still: Vec<u32>,
-    still_shows: Option<(u32, Theme)>,
+    /// The overlay without the mouse's movement. Empty until the first frame
+    /// that shows the overlay.
+    still: Option<picture::Still>,
     pixels: Vec<u32>,
     /// What `pixels` and the compositor's copy of them show.
     painted: Option<(Shown, Theme)>,
@@ -191,7 +188,7 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { frame: (width, height), reader: None, fonts: Fonts::new(), still: Vec::new(), still_shows: None, pixels: Vec::new(), painted: None }
+        Self { frame: (width, height), reader: None, still: None, pixels: Vec::new(), painted: None }
     }
 
     /// Starts or stops the helper to match the setting. Returns why there is
@@ -217,12 +214,8 @@ impl Overlay {
         let (width, height) = picture::size(self.frame.1);
         let fresh = self.painted != Some((shown, theme));
         if fresh {
-            if self.still_shows != Some((shown.inputs, theme)) {
-                self.still.resize(width * height, 0);
-                picture::paint(&mut self.still, self.frame.1, shown.inputs, theme, &mut self.fonts);
-                self.still_shows = Some((shown.inputs, theme));
-            }
-            self.pixels.clone_from(&self.still);
+            let still = self.still.get_or_insert_with(|| picture::Still::new(self.frame.1, theme));
+            still.show(&mut self.pixels, shown.inputs, theme);
             picture::paint_motion(&mut self.pixels, self.frame.1, shown.motion, theme);
             self.painted = Some((shown, theme));
         }

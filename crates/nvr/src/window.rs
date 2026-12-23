@@ -26,17 +26,47 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(500);
 /// One open window, as the desktop describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
+    /// What the program calls itself, on one line.
+    pub name: String,
     /// The desktop's number for the window. `Names` gives the same number to
     /// the window's handle on the capture protocol.
     pub id: u64,
     /// Process that owns the window, 0 when the desktop does not know it.
     pub pid: u32,
-    /// Connector of the monitor the window is on, for example `HDMI-A-1`.
-    pub monitor: String,
+    /// The desktop's number for the monitor the window is on.
+    pub monitor: i64,
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
     pub focused: bool,
+}
+
+/// A window that the user picked to be recorded until it closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picked {
+    pub id: u64,
+    pub pid: u32,
+}
+
+impl Picked {
+    pub fn of(window: &Window) -> Self {
+        Self { id: window.id, pid: window.pid }
+    }
+
+    /// The picked window among `windows`, `None` once it closed. The desktop
+    /// may give its number to a later window, so the process has to match.
+    pub fn find(self, windows: &[Window]) -> Option<&Window> {
+        windows.iter().find(|window| Self::of(window) == self)
+    }
+}
+
+/// What a recording is meant to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Aim {
+    /// One window only, not the whole screen.
+    pub one_window: bool,
+    /// The window the user picked. It goes before the game's.
+    pub picked: Option<Picked>,
 }
 
 /// The part of single-window capture that differs between desktops: listing
@@ -44,6 +74,9 @@ pub struct Window {
 pub trait Desktop: Send {
     /// The windows that are open now.
     fn windows(&mut self) -> Result<Vec<Window>, String>;
+
+    /// Connector of the monitor that `window` is on, for example `HDMI-A-1`.
+    fn monitor(&mut self, window: &Window) -> Option<String>;
 
     /// Binds what `Names` needs on the capture connection.
     fn names(&self, globals: &GlobalList, queue: &QueueHandle<State>) -> Result<Box<dyn Names>, String>;
@@ -56,16 +89,25 @@ pub trait Names {
     fn ask(&self, handle: &ExtForeignToplevelHandleV1, queue: &QueueHandle<State>);
 }
 
+/// The desktop that lists the windows here, or what is missing for that.
+pub fn desktop() -> Result<Box<dyn Desktop>, String> {
+    Ok(Box::new(hyprland::Hyprland::connect().ok_or("only Hyprland can be asked which window is the game's")?))
+}
+
 /// The capture of single windows and the desktop that lists them, or what is
 /// missing for recording one window here.
 pub fn open() -> Result<(WindowCapture, Box<dyn Desktop>), String> {
-    let desktop: Box<dyn Desktop> = Box::new(hyprland::Hyprland::connect().ok_or("only Hyprland can be asked which window is the game's")?);
+    let desktop = desktop()?;
     Ok((WindowCapture::connect(desktop.as_ref())?, desktop))
 }
 
-/// The window to record among `windows`: the game's, see `choose`.
-pub fn target(windows: &[Window]) -> Option<&Window> {
-    choose(windows, detect::is_game_process)
+/// The window to record among `windows`: the picked one and no other while
+/// there is a pick, else the game's, see `choose`.
+pub fn target(windows: &[Window], picked: Option<Picked>) -> Option<&Window> {
+    match picked {
+        Some(picked) => picked.find(windows),
+        None => choose(windows, detect::is_game_process),
+    }
 }
 
 /// Looks for the game's window on a thread of its own, so that a slow answer
@@ -78,16 +120,17 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// `wanted` says whether a window is looked for at all.
-    pub fn start(mut desktop: Box<dyn Desktop>, wanted: impl Fn() -> bool + Send + 'static) -> Self {
+    /// `aim` says whether a window is looked for at all, and which.
+    pub fn start(mut desktop: Box<dyn Desktop>, aim: impl Fn() -> Aim + Send + 'static) -> Self {
         let target = Arc::new(AtomicU64::new(0));
         let (stop, stopped) = mpsc::channel::<()>();
         let found = target.clone();
         std::thread::spawn(move || loop {
             // A list that cannot be read changes nothing: the window that
             // was found last stays.
-            if let Some(windows) = wanted().then(|| desktop.windows().ok()).flatten() {
-                found.store(self::target(&windows).map_or(0, |window| window.id), Ordering::Relaxed);
+            let aim = aim();
+            if let Some(windows) = aim.one_window.then(|| desktop.windows().ok()).flatten() {
+                found.store(self::target(&windows, aim.picked).map_or(0, |window| window.id), Ordering::Relaxed);
             }
             if stopped.recv_timeout(LOOK_INTERVAL) != Err(RecvTimeoutError::Timeout) {
                 break;
@@ -174,14 +217,15 @@ impl Source {
 }
 
 /// The line the settings panel shows under its Record row for the `source`
-/// value of an `info` reply. Each fits on one line of the panel.
-pub fn hint(key: &str) -> Option<&'static str> {
+/// value of an `info` reply, and whether that source is a fallback. Each fits
+/// on one line of the panel.
+pub fn hint(key: &str) -> Option<(&'static str, bool)> {
     match key {
-        "window" => Some("Records the game's window only"),
-        "waiting" => Some("Records black until the game opens a window"),
-        "screen" => Some("Records the whole screen"),
-        "no_window" => Some("Whole screen: the game has shown no window"),
-        "unsupported" => Some("Whole screen: this desktop cannot record one window"),
+        "window" => Some(("Records the game's window only", false)),
+        "waiting" => Some(("Records black until the game opens a window", false)),
+        "screen" => Some(("Records the whole screen", false)),
+        "no_window" => Some(("Whole screen: the game has shown no window", true)),
+        "unsupported" => Some(("Whole screen: this desktop cannot record one window", true)),
         _ => None,
     }
 }
@@ -226,7 +270,7 @@ mod tests {
     use super::*;
 
     fn window(id: u64, pid: u32, size: (u32, u32), fullscreen: bool, focused: bool) -> Window {
-        Window { id, pid, monitor: "DP-1".to_string(), width: size.0, height: size.1, fullscreen, focused }
+        Window { name: "game".to_string(), id, pid, monitor: 0, width: size.0, height: size.1, fullscreen, focused }
     }
 
     fn chosen(windows: &[Window], games: &[u32]) -> Option<u64> {
@@ -258,6 +302,17 @@ mod tests {
         let windows = [window(1, 10, (2560, 1440), true, false), window(2, 20, (2560, 1440), true, true), window(3, 30, (800, 600), false, true)];
         assert_eq!(chosen(&windows, &[40]), None);
         assert_eq!(chosen(&windows, &[]), None);
+    }
+
+    #[test]
+    fn a_picked_window_is_followed_until_it_closes_and_no_other_is_taken() {
+        // Two windows of one browser, the other one large and in front.
+        let windows = [window(1, 10, (800, 600), false, false), window(2, 10, (2560, 1440), true, true)];
+        let picked = Picked::of(&windows[0]);
+        assert_eq!(target(&windows, Some(picked)).map(|window| window.id), Some(1));
+        assert_eq!(target(&windows[1..], Some(picked)), None);
+        // A later window of another program got the number.
+        assert_eq!(target(&[window(1, 20, (800, 600), false, true)], Some(picked)), None);
     }
 
     #[test]
@@ -349,11 +404,11 @@ mod tests {
     fn the_panel_has_a_line_for_every_source() {
         let sources = [Source::Window, Source::Waiting, Source::Screen, Source::NoWindow, Source::Unsupported(Arc::from("x"))];
         for source in &sources {
-            assert!(hint(source.key()).is_some(), "{source:?}");
+            assert_eq!(hint(source.key()).map(|(_, fallback)| fallback), Some(source.is_fallback()), "{source:?}");
         }
-        assert_eq!(hint(Source::Window.key()), Some("Records the game's window only"));
-        assert_eq!(hint(Source::Screen.key()), Some("Records the whole screen"));
-        assert_eq!(hint("unsupported"), Some("Whole screen: this desktop cannot record one window"));
+        assert_eq!(hint(Source::Window.key()), Some(("Records the game's window only", false)));
+        assert_eq!(hint(Source::Screen.key()), Some(("Records the whole screen", false)));
+        assert_eq!(hint("unsupported"), Some(("Whole screen: this desktop cannot record one window", true)));
         assert_eq!(hint(""), None);
     }
 }

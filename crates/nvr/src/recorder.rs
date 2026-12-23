@@ -14,7 +14,7 @@ use crate::ffi;
 use crate::mux;
 use crate::ring::Ring;
 use crate::video;
-use crate::window::Source;
+use crate::window::{Aim, Source};
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
@@ -24,8 +24,8 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// Time zero of every timestamp in the ring.
     pub start: Instant,
-    /// The mode asks for the game's window only, not for the whole screen.
-    pub one_window: AtomicBool,
+    /// One window or the whole screen, and which window.
+    pub aim: Mutex<Aim>,
     /// Where the input overlay goes and its colours, as in
     /// `Config::input_overlay`. `None` while it is off.
     pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
@@ -83,15 +83,14 @@ pub struct Recorder {
 
 impl Recorder {
     /// Starts recording. Returns once frames are flowing, or with the reason
-    /// they are not. With `one_window` set the game's window is recorded,
-    /// else the whole screen.
-    pub fn start(config: &Config, one_window: bool) -> Result<Self, String> {
+    /// they are not. `aim` says what is recorded.
+    pub fn start(config: &Config, aim: Aim) -> Result<Self, String> {
         let tracks = config.audio_tracks.clone();
         let shared = Arc::new(Shared {
             ring: Mutex::new(Ring::new(config.duration_secs, tracks.len())),
             stop: AtomicBool::new(false),
             start: Instant::now(),
-            one_window: AtomicBool::new(one_window),
+            aim: Mutex::new(aim),
             input_overlay: Mutex::new(config.input_overlay()),
             input_problem: Mutex::new(None),
             source: Mutex::new(Source::Screen),
@@ -100,25 +99,18 @@ impl Recorder {
         let streams = (|| {
             let video = {
                 let (config, shared) = (config.clone(), shared.clone());
-                spawn(&mut threads, move |ready| video::run(config, shared, ready))?
+                spawn(&mut threads, shared, "recording", move |shared, ready| video::run(&config, shared, ready))?
             };
             let params = if tracks.is_empty() {
                 Vec::new()
             } else {
                 let (tracks, shared) = (tracks.clone(), shared.clone());
-                spawn(&mut threads, move |ready| audio::run(tracks, shared, ready))?
+                spawn(&mut threads, shared, "audio capture", move |shared, ready| audio::run(&tracks, shared, ready)).map_err(|error| format!("cannot capture audio: {error}"))?
             };
             Ok(Streams { video, audio: tracks.iter().copied().zip(params).collect() })
         })();
-        let recorder = |streams| Self {
-            shared: shared.clone(),
-            streams: Arc::new(streams),
-            threads: Vec::new(),
-            output_dir: config.output_dir(),
-            window_secs: config.duration_secs,
-        };
         match streams {
-            Ok(streams) => Ok(Self { threads, ..recorder(streams) }),
+            Ok(streams) => Ok(Self { shared, streams: Arc::new(streams), threads, output_dir: config.output_dir(), window_secs: config.duration_secs }),
             Err(error) => {
                 shared.stop.store(true, Ordering::Relaxed);
                 for thread in threads {
@@ -138,10 +130,10 @@ impl Recorder {
         self.output_dir = config.output_dir();
     }
 
-    /// Switches between the game's window and the whole screen. The encoder
-    /// and the buffer are not touched.
-    pub fn set_one_window(&self, one_window: bool) {
-        self.shared.one_window.store(one_window, Ordering::Relaxed);
+    /// Switches between one window and the whole screen, or to another
+    /// window. The encoder and the buffer are not touched.
+    pub fn set_aim(&self, aim: Aim) {
+        *self.shared.aim.lock().unwrap() = aim;
     }
 
     /// Why the input overlay is missing although it is on.
@@ -200,10 +192,28 @@ impl Recorder {
 }
 
 /// Starts a capture thread and waits until it reports that it works, or why
-/// it does not.
-fn spawn<T: Send + 'static>(threads: &mut Vec<JoinHandle<()>>, run: impl FnOnce(Sender<Result<T, String>>) + Send + 'static) -> Result<T, String> {
+/// it does not. `run` takes the sender out to report that it works. A later
+/// failure goes to the log, with `what` for the thing that stopped, and ends
+/// the whole session.
+fn spawn<T: Send + 'static>(
+    threads: &mut Vec<JoinHandle<()>>,
+    shared: Arc<Shared>,
+    what: &'static str,
+    run: impl FnOnce(&Arc<Shared>, &mut Option<Sender<Result<T, String>>>) -> Result<(), String> + Send + 'static,
+) -> Result<T, String> {
     let (ready, started) = mpsc::channel();
-    threads.push(std::thread::spawn(move || run(ready)));
+    threads.push(std::thread::spawn(move || {
+        let mut ready = Some(ready);
+        if let Err(error) = run(&shared, &mut ready) {
+            match ready {
+                Some(ready) => {
+                    let _ = ready.send(Err(error));
+                }
+                None => eprintln!("nvr: {what} stopped: {error}"),
+            }
+            shared.stop.store(true, Ordering::Relaxed);
+        }
+    }));
     started.recv().unwrap_or_else(|_| Err("a capture thread crashed".to_string()))
 }
 
@@ -233,6 +243,11 @@ fn clip_path(dir: &Path) -> PathBuf {
         libc::strftime(text.as_mut_ptr().cast(), text.len(), c"Replay_%Y-%m-%d_%H-%M-%S".as_ptr(), &tm)
     };
     let stem = String::from_utf8_lossy(&text[..len]).into_owned();
+    free_path(dir, &stem)
+}
+
+/// `stem.mp4` in `dir`, or with a number after `stem` when that is taken.
+pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.mp4"));
     let mut copy = 2;
     while path.exists() {

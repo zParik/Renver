@@ -23,8 +23,10 @@ set -euo pipefail
 
 REPO="zParik/Renver"
 # The release to install when GitHub's API does not answer.
-FALLBACK_VERSION="0.1.5-alpha"
+FALLBACK_VERSION="0.1.6-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
+# What an install puts into the program folder.
+PROGRAMS=(nvr nvr-kms-helper nvr-input-helper)
 STEPS=6
 # The comment the installer writes above its line in a Hyprland config. The
 # uninstaller removes that comment and the line under it, and no other line.
@@ -87,7 +89,7 @@ Options:
                    videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
   --no-context-menu
                    Leave it out without asking, and delete it if it is there.
-  --version X      Install release X, for example 0.1.5-alpha.
+  --version X      Install release X, for example 0.1.6-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
@@ -225,6 +227,8 @@ ok() { printf '    %s%s%s %s\n' "$PINK" "$G_OK" "$RESET" "$1"; }
 note() { printf '      %s%s%s\n' "$GREY" "$1" "$RESET"; }
 warn() { printf '    %s!%s %s\n' "$BLUSH$BOLD" "$RESET" "$1"; }
 
+warn_no_nvidia() { warn "No NVIDIA driver is loaded. Renver records on NVIDIA GPUs only so far."; }
+
 # Stops the installer. $1 says what failed, further arguments say what to do.
 die() {
   printf '\n    %s%s %s%s\n' "$PINK$BOLD" "$G_NO" "$1" "$RESET" >&2
@@ -244,9 +248,10 @@ short() {
 
 megabytes() { awk -v bytes="$1" 'BEGIN { printf "%.1f", bytes / 1048576 }'; }
 
-# Runs a command with its output in $LOG and a spinner beside $1.
+# Runs a command with its output in $LOG and a spinner beside $1. Shows the
+# end of that output when the command fails.
 quietly() {
-  local label=$1 pid i=0 frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+  local label=$1 pid i=0 status=0 frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
   shift
   if ((TTY && UTF)); then
     "$@" >"$LOG" 2>&1 &
@@ -258,10 +263,12 @@ quietly() {
       sleep 0.08
     done
     printf '\r\033[K\033[?25h'
-    wait "$pid"
+    wait "$pid" || status=$?
   else
-    "$@" >"$LOG" 2>&1
+    "$@" >"$LOG" 2>&1 || status=$?
   fi
+  if ((status)); then tail -n 8 "$LOG" >&2 || true; fi
+  return "$status"
 }
 
 # Asks a yes or no question. $2 is the answer when nobody can be asked.
@@ -320,7 +327,7 @@ check() {
   if [[ -r /sys/module/nvidia/version ]]; then
     ok "NVIDIA driver $(</sys/module/nvidia/version)"
   else
-    warn "No NVIDIA driver is loaded. Renver records on NVIDIA GPUs only so far."
+    warn_no_nvidia
   fi
 
   get_root "Root is needed for pacman, for $PREFIX and for setcap."
@@ -336,7 +343,6 @@ packages() {
     return 0
   fi
   if ! quietly "Installing ${missing[*]}" as_root pacman -S --needed --noconfirm "${missing[@]}"; then
-    tail -n 8 "$LOG" >&2 || true
     die "pacman could not install ${missing[*]}." "Run 'sudo pacman -Syu', then start the installer again."
   fi
   ok "Installed ${missing[*]}"
@@ -545,7 +551,7 @@ check_package() {
     die "nvr-kms-helper may not read the screen." "Install the package again: sudo pacman -S renver"
   fi
   if [[ ! -r /sys/module/nvidia/version ]]; then
-    warn "No NVIDIA driver is loaded. Renver records on NVIDIA GPUs only so far."
+    warn_no_nvidia
   fi
   old_copies
 }
@@ -556,7 +562,7 @@ old_copies() {
   local folder=/usr/local/bin file found=()
   # Without the helper beside it, an nvr there is some other program.
   if [[ ! -e $folder/nvr-kms-helper ]]; then return 0; fi
-  for file in "$folder"/nvr "$folder"/nvr-kms-helper "$folder"/nvr-input-helper; do
+  for file in "${PROGRAMS[@]/#/$folder/}"; do
     if [[ -e $file ]]; then found+=("$file"); fi
   done
   if ((!INTERACTIVE && !ASSUME_YES)); then
@@ -577,7 +583,6 @@ key_reader_package() {
     if [[ $present == n ]]; then
       get_root "Root is needed for pacman."
       if ! quietly "Installing $READER_PACKAGE" as_root pacman -S --needed --noconfirm "$READER_PACKAGE"; then
-        tail -n 8 "$LOG" >&2 || true
         die "pacman could not install $READER_PACKAGE." "Run 'sudo pacman -Syu $READER_PACKAGE', then run renver-setup again."
       fi
     fi
@@ -587,7 +592,6 @@ key_reader_package() {
   if [[ $present == y ]]; then
     get_root "Root is needed for pacman."
     if ! quietly "Removing $READER_PACKAGE" as_root pacman -R --noconfirm "$READER_PACKAGE"; then
-      tail -n 8 "$LOG" >&2 || true
       die "pacman could not remove $READER_PACKAGE."
     fi
   fi
@@ -641,10 +645,14 @@ ask_for_config() {
   done
 }
 
+check_config() {
+  if [[ ! -f $CONFIG ]]; then die "$CONFIG is not a file." "Give --config the path of your Hyprland config."; fi
+}
+
 choose_config() {
   local reply
   if [[ -n $CONFIG ]]; then
-    if [[ ! -f $CONFIG ]]; then die "$CONFIG is not a file." "Give --config the path of your Hyprland config."; fi
+    check_config
     return 0
   fi
   detect_config
@@ -670,11 +678,19 @@ choose_config() {
   esac
 }
 
+# Runs grep with the further arguments on the config files in folder $1. A
+# config is often split over files in one folder, so every .lua and .conf
+# there counts.
+grep_configs() {
+  local folder=$1
+  shift
+  find -L "$folder" -maxdepth 2 -type f \( -name '*.lua' -o -name '*.conf' \) -exec grep "$@" {} + 2>/dev/null
+}
+
 # Prints the first line that starts the daemon, as file:number:text, from
-# the config files in folder $1. A config is often split over files in one
-# folder, so every .lua and .conf there counts. Commented lines do not.
+# the config files in folder $1. Commented lines do not count.
 find_start_line() {
-  find -L "$1" -maxdepth 2 -type f \( -name '*.lua' -o -name '*.conf' \) -exec grep -HnF 'nvr daemon' {} + 2>/dev/null |
+  grep_configs "$1" -HnF 'nvr daemon' |
     grep -vE '^[^:]*:[0-9]+:[[:space:]]*(#|--)' | head -n 1 || true
 }
 
@@ -712,15 +728,18 @@ add_start_line() {
   note "The file as it was: $(short "$CONFIG.renver.bak")"
 }
 
+# Matches the command line of the daemon.
+DAEMON='(^|/)nvr daemon( |$)'
+
 daemon_running() {
-  pgrep -u "$(id -u)" -f '(^|/)nvr daemon( |$)' >/dev/null 2>&1
+  pgrep -u "$(id -u)" -f "$DAEMON" >/dev/null 2>&1
 }
 
 # Asks the daemon to stop and waits up to 5 seconds for it to go. On the
 # way out the daemon removes its socket and its Hyprland hotkeys.
 stop_daemon() {
   local i
-  pkill -u "$(id -u)" -f '(^|/)nvr daemon( |$)' || true
+  pkill -u "$(id -u)" -f "$DAEMON" || true
   for i in {1..25}; do
     if ! daemon_running; then return 0; fi
     sleep 0.2
@@ -817,7 +836,7 @@ remove_start_line() {
 # Deletes the programs that this installer put into $PREFIX.
 remove_programs() {
   local file found=() left
-  for file in "$PREFIX/nvr" "$PREFIX/nvr-kms-helper" "$PREFIX/nvr-input-helper"; do
+  for file in "${PROGRAMS[@]/#/$PREFIX/}"; do
     if [[ -e $file ]]; then found+=("$file"); fi
   done
   if ((${#found[@]} == 0)); then
@@ -863,7 +882,6 @@ uninstall() {
     mapfile -t found < <(pacman -Qq renver "$READER_PACKAGE" 2>/dev/null || true)
     get_root "Root is needed for pacman."
     if ! quietly "Removing ${found[*]}" as_root pacman -R --noconfirm "${found[@]}"; then
-      tail -n 8 "$LOG" >&2 || true
       die "pacman could not remove ${found[*]}."
     fi
     left="${found[*]}"
@@ -874,10 +892,9 @@ uninstall() {
   if remove_menus; then ok "Took Renver out of the context menu"; fi
 
   step 3 HYPRLAND
-  if [[ -n $CONFIG && ! -f $CONFIG ]]; then
-    die "$CONFIG is not a file." "Give --config the path of your Hyprland config."
-  fi
-  if [[ -z $CONFIG ]]; then
+  if [[ -n $CONFIG ]]; then
+    check_config
+  else
     detect_config
     CONFIG=$DETECTED
   fi
@@ -889,7 +906,7 @@ uninstall() {
     folder=$(dirname "$CONFIG")
     mapfile -t found < <({
       grep -lF -- "$MARK" "$CONFIG" 2>/dev/null || true
-      find -L "$folder" -maxdepth 2 -type f \( -name '*.lua' -o -name '*.conf' \) -exec grep -lF -- "$MARK" {} + 2>/dev/null || true
+      grep_configs "$folder" -lF -- "$MARK" || true
     } | sort -u)
     if ((${#found[@]} == 0)); then
       note "The installer's start line is not in $(short "$folder")."

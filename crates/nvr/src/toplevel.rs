@@ -19,6 +19,8 @@ use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_captu
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 
+use nvr_kms_helper::MODIFIER_INVALID;
+
 use crate::gbm::{Buffer, Device, Gbm};
 use crate::window::{Desktop, Names};
 
@@ -26,8 +28,6 @@ use crate::window::{Desktop, Names};
 /// transparency.
 const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
-/// `DRM_FORMAT_MOD_INVALID`: the layout is the driver's own business.
-const MODIFIER_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// How long a session that the compositor ended stays ended before the same
 /// window is asked for again.
 const RETRY: Duration = Duration::from_secs(1);

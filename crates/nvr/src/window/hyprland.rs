@@ -23,8 +23,7 @@ pub struct Hyprland {
 impl Hyprland {
     /// The Hyprland this process runs under, if there is one.
     pub fn connect() -> Option<Self> {
-        let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|value| !value.is_empty())?;
-        let socket = ipc::runtime_dir().join("hypr").join(signature).join(".socket.sock");
+        let socket = ipc::hyprland_dir()?.join(".socket.sock");
         socket.exists().then_some(Self { socket })
     }
 
@@ -35,7 +34,11 @@ impl Hyprland {
 
 impl Desktop for Hyprland {
     fn windows(&mut self) -> Result<Vec<Window>, String> {
-        parse(&self.request("j/clients")?, &self.request("j/monitors")?)
+        parse(&self.request("j/clients")?)
+    }
+
+    fn monitor(&mut self, window: &Window) -> Option<String> {
+        monitor_name(&self.request("j/monitors").ok()?, window.monitor)
     }
 
     fn names(&self, globals: &GlobalList, queue: &QueueHandle<State>) -> Result<Box<dyn Names>, String> {
@@ -69,6 +72,8 @@ impl Dispatch<HyprlandToplevelWindowMappingHandleV1, ExtForeignToplevelHandleV1>
 struct Client {
     address: String,
     #[serde(default)]
+    class: String,
+    #[serde(default)]
     pid: i64,
     #[serde(default)]
     monitor: i64,
@@ -95,15 +100,25 @@ struct Monitor {
     name: String,
 }
 
-/// The open windows in the replies to `j/clients` and `j/monitors`.
-fn parse(clients: &str, monitors: &str) -> Result<Vec<Window>, String> {
+/// The name of monitor `id` in the reply to `j/monitors`.
+fn monitor_name(monitors: &str, id: i64) -> Option<String> {
+    let monitors: Vec<Monitor> = serde_json::from_str(monitors).ok()?;
+    monitors.into_iter().find(|monitor| monitor.id == id).map(|monitor| monitor.name)
+}
+
+/// The open windows in the reply to `j/clients`.
+fn parse(clients: &str) -> Result<Vec<Window>, String> {
     let clients: Vec<Client> = serde_json::from_str(clients).map_err(|e| format!("Hyprland's window list is unreadable: {e}"))?;
-    let monitors: Vec<Monitor> = serde_json::from_str(monitors).map_err(|e| format!("Hyprland's monitor list is unreadable: {e}"))?;
     let windows = clients.into_iter().filter(|client| client.mapped).filter_map(|client| {
+        // The program chooses its class, and the name has to fit on one line
+        // of the daemon's replies.
+        let class: String = client.class.chars().filter(|c| !c.is_control()).collect();
+        let name = if class.trim().is_empty() { "Unnamed window".to_string() } else { class.trim().to_string() };
         Some(Window {
+            name,
             id: u64::from_str_radix(client.address.trim_start_matches("0x"), 16).ok()?,
             pid: u32::try_from(client.pid).unwrap_or(0),
-            monitor: monitors.iter().find(|monitor| monitor.id == client.monitor).map(|monitor| monitor.name.clone()).unwrap_or_default(),
+            monitor: client.monitor,
             width: u32::try_from(client.size[0]).unwrap_or(0),
             height: u32::try_from(client.size[1]).unwrap_or(0),
             fullscreen: client.fullscreen.as_bool().unwrap_or_else(|| client.fullscreen.as_i64().is_some_and(|mode| mode >= 2)),
@@ -120,14 +135,15 @@ mod tests {
     const MONITORS: &str = r#"[{"id": 1, "name": "eDP-1", "width": 1920}, {"id": 0, "name": "HDMI-A-3", "width": 2560}]"#;
 
     #[test]
-    fn windows_are_read_from_the_window_and_monitor_lists() {
+    fn windows_and_their_monitors_are_read_from_the_lists() {
         let clients = r#"[
             {"address": "0x55707806e560", "mapped": true, "hidden": false, "at": [965, 51], "size": [950, 1024], "monitor": 1, "class": "editor", "pid": 9622, "xwayland": false, "fullscreen": 0, "focusHistoryID": 1},
             {"address": "0x557077f9d3e0", "mapped": true, "hidden": false, "at": [1920, 0], "size": [2560, 1440], "monitor": 0, "class": "game", "pid": 396454, "xwayland": true, "fullscreen": 2, "focusHistoryID": 0}
         ]"#;
-        let windows = parse(clients, MONITORS).unwrap();
-        assert_eq!(windows[0], Window { id: 0x55707806e560, pid: 9622, monitor: "eDP-1".to_string(), width: 950, height: 1024, fullscreen: false, focused: false });
-        assert_eq!(windows[1], Window { id: 0x557077f9d3e0, pid: 396454, monitor: "HDMI-A-3".to_string(), width: 2560, height: 1440, fullscreen: true, focused: true });
+        let windows = parse(clients).unwrap();
+        assert_eq!(windows[0], Window { name: "editor".to_string(), id: 0x55707806e560, pid: 9622, monitor: 1, width: 950, height: 1024, fullscreen: false, focused: false });
+        assert_eq!(windows[1], Window { name: "game".to_string(), id: 0x557077f9d3e0, pid: 396454, monitor: 0, width: 2560, height: 1440, fullscreen: true, focused: true });
+        assert_eq!(windows.iter().map(|window| monitor_name(MONITORS, window.monitor).unwrap()).collect::<Vec<_>>(), ["eDP-1", "HDMI-A-3"]);
     }
 
     #[test]
@@ -136,20 +152,21 @@ mod tests {
         // true-or-false fullscreen, a monitor that is gone, a bad address.
         let clients = r#"[
             {"address": "0x1", "mapped": false, "size": [10, 10], "monitor": 0, "pid": 5, "fullscreen": 2, "focusHistoryID": 0},
-            {"address": "0x2", "mapped": true, "size": [10, 10], "monitor": 0, "pid": -1, "fullscreen": 1, "focusHistoryID": 3},
+            {"address": "0x2", "mapped": true, "size": [10, 10], "monitor": 0, "class": " a\nb ", "pid": -1, "fullscreen": 1, "focusHistoryID": 3},
             {"address": "0x3", "mapped": true, "size": [10, 10], "monitor": 7, "pid": 6, "fullscreen": true},
             {"address": "window", "mapped": true}
         ]"#;
-        let windows = parse(clients, MONITORS).unwrap();
+        let windows = parse(clients).unwrap();
         assert_eq!(windows.iter().map(|window| window.id).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!((windows[0].name.as_str(), windows[1].name.as_str()), ("ab", "Unnamed window"));
         assert_eq!((windows[0].pid, windows[0].fullscreen, windows[0].focused), (0, false, false));
-        assert_eq!((windows[1].monitor.as_str(), windows[1].fullscreen, windows[1].focused), ("", true, false));
+        assert_eq!((monitor_name(MONITORS, windows[1].monitor), windows[1].fullscreen, windows[1].focused), (None, true, false));
     }
 
     #[test]
     fn a_reply_that_is_not_a_list_is_an_error() {
-        assert!(parse("unknown request", MONITORS).unwrap_err().starts_with("Hyprland's window list is unreadable"));
-        assert!(parse("[]", "").unwrap_err().starts_with("Hyprland's monitor list is unreadable"));
-        assert_eq!(parse("[]", "[]").unwrap(), []);
+        assert!(parse("unknown request").unwrap_err().starts_with("Hyprland's window list is unreadable"));
+        assert_eq!(monitor_name("", 0), None);
+        assert_eq!(parse("[]").unwrap(), []);
     }
 }

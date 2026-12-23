@@ -31,7 +31,7 @@
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Game recorder",
   "operatingSystem": "Linux",
-  "softwareVersion": "0.1.5-alpha",
+  "softwareVersion": "0.1.6-alpha",
   "softwareRequirements": "NVIDIA GPU with NVENC, PipeWire, FFmpeg",
   "downloadUrl": "https://github.com/zParik/Renver/releases",
   "releaseNotes": "https://github.com/zParik/Renver/releases",
@@ -50,7 +50,7 @@
   "sameAs": "https://github.com/zParik/Renver",
   "featureList": [
     "Replay buffer of 5 seconds to 5 minutes, held in memory",
-    "Starts by itself with Steam, Heroic and Lutris games",
+    "Starts by itself with Steam, Heroic, Lutris and Prism Launcher games",
     "H.264, HEVC and AV1 encoding with NVENC",
     "Separate audio tracks for the game, Discord, the microphone and everything else",
     "Records the game's window only on Hyprland",
@@ -90,7 +90,7 @@
       <h1>Clip it after it happens.</h1>
       <p class="lede">Renver is an instant-replay recorder for Linux gamers. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
       <p class="actions">
-        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.5-alpha/renver-0.1.5-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.5-alpha</span></a>
+        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.6-alpha/renver-0.1.6-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.6-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
     </div>
@@ -135,7 +135,7 @@
     <ol class="steps">
       <li>
         <h3>A game starts</h3>
-        <p>Renver sees a process launched by Steam, Heroic or Lutris and begins encoding with NVENC, the encoder chip on NVIDIA cards. On Hyprland it records the game's window and not the rest of the screen.</p>
+        <p>Renver sees a process launched by Steam, Heroic, Lutris or Prism Launcher and begins encoding with NVENC, the encoder chip on NVIDIA cards. On Hyprland it records the game's window and not the rest of the screen.</p>
       </li>
       <li>
         <h3>You keep playing</h3>
@@ -196,7 +196,7 @@
 │   └── Replay_2026-12-23_20-41-17.mp4
 └── <b>Desktop</b>
     └── Replay_2026-12-24_09-02-33.mp4</pre>
-    <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Clips saved while no game runs go to <code>Desktop</code>.</p>
+    <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Minecraft uses the name of its Prism Launcher instance. Clips saved while no game runs go to <code>Desktop</code>.</p>
   </div>
 </section>
 
@@ -244,8 +244,8 @@ renver-setup</code></pre>
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-<span data-version>0.1.5-alpha</span>-x86_64-archlinux.tar.gz
-cd renver-<span data-version>0.1.5-alpha</span>-x86_64-archlinux
+tar -xzf renver-<span data-version>0.1.6-alpha</span>-x86_64-archlinux.tar.gz
+cd renver-<span data-version>0.1.6-alpha</span>-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -284,12 +284,12 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
   <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
   <div class="band__text">
     <h2>Status</h2>
-    <p>Version <span data-version>0.1.5-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <p>Version <span data-version>0.1.6-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
     <ul class="plain">
       <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
       <li>No drop in frame rate has been noticed in games. It has not been benchmarked.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
-      <li>Games started outside Steam, Heroic and Lutris are not detected. To record regardless, set Record to All the time in the settings panel or run <code>nvr daemon --always</code>.</li>
+      <li>Games started outside Steam, Heroic, Lutris and Prism Launcher are not detected. Open the settings panel in such a game and press "Capture until it closes" (Hyprland only), or set Record to All the time in the settings panel or run <code>nvr daemon --always</code>.</li>
     </ul>
     <p class="actions">
       <a class="btn" href="https://github.com/zParik/Renver/issues">Report a problem</a>

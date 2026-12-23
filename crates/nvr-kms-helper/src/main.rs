@@ -52,13 +52,6 @@ struct PlaneProps {
 const PLANE_TYPE_PRIMARY: u64 = 1;
 const PLANE_TYPE_CURSOR: u64 = 2;
 
-/// Why a frame could not be grabbed.
-enum GrabError {
-    /// The kernel withheld the buffer handles: the capability is missing.
-    NoCapability,
-    Other(String),
-}
-
 fn open_card(index: u32) -> Option<(Card, String)> {
     let path = format!("/dev/dri/card{index}");
     let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
@@ -191,7 +184,7 @@ impl Grabber {
     }
 
     /// Exports every plane that is visible on the output, bottom plane first.
-    fn grab(&self) -> Result<Vec<(PlaneMeta, Vec<OwnedFd>)>, GrabError> {
+    fn grab(&self) -> Result<Vec<(PlaneMeta, Vec<OwnedFd>)>, String> {
         let mut grabbed: Vec<(u64, PlaneMeta, Vec<OwnedFd>)> = Vec::new();
         for (handle, props) in &self.planes {
             let Ok(info) = self.card.get_plane(*handle) else {
@@ -225,7 +218,8 @@ impl Grabber {
 
             let buffers = fb.buffers();
             if buffers[0].is_none() {
-                return Err(GrabError::NoCapability);
+                // The kernel withheld the buffer handles.
+                return Err(capability_hint());
             }
             let mut fds = Vec::new();
             let mut export_error = None;
@@ -246,7 +240,7 @@ impl Grabber {
                 }
             }
             if let Some(e) = export_error {
-                return Err(GrabError::Other(format!("cannot export framebuffer: {e}")));
+                return Err(format!("cannot export framebuffer: {e}"));
             }
 
             let meta = PlaneMeta {
@@ -324,8 +318,7 @@ fn dump() -> ExitCode {
                         );
                     }
                 }
-                Err(GrabError::NoCapability) => println!("    {}", capability_hint()),
-                Err(GrabError::Other(e)) => println!("    {e}"),
+                Err(e) => println!("    {e}"),
             }
         }
     }
@@ -344,11 +337,7 @@ fn prepare(wanted: Option<&str>) -> Result<(Grabber, Hello), String> {
         None => "no active output found".to_string(),
     })?;
     let grabber = Grabber::new(card, output.crtc)?;
-    match grabber.grab() {
-        Err(GrabError::NoCapability) => return Err(capability_hint()),
-        Err(GrabError::Other(e)) => return Err(e),
-        Ok(_) => {}
-    }
+    grabber.grab()?;
     let hello = Hello {
         card: path,
         connector: output.name,

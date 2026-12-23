@@ -15,7 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::config::{Config, Encoder, Track};
+use crate::config::{self, Config, Encoder, Track};
+use crate::recorder::free_path;
 
 /// Part of the size that the streams may fill. The rest is for the container
 /// and for an encoder that lands above its target.
@@ -30,8 +31,6 @@ const MAX_FPS: u32 = 60;
 const MAX_THREADS: usize = 4;
 /// How far the length of the copy may be from that of the clip, in seconds.
 const LENGTH_TOLERANCE: f64 = 1.0;
-/// The longest replay buffer, in seconds.
-const LONGEST_CLIP: u32 = 300;
 /// How often a running encode is looked at.
 const POLL: Duration = Duration::from_millis(50);
 /// Longest name of a copy without its size and ending, in bytes. File systems
@@ -47,7 +46,7 @@ const COPY: &str = "copy.mp4";
 /// when every clip does.
 pub fn good_secs(size_mb: u32) -> Option<u32> {
     let secs = size_mb * 3;
-    (secs < LONGEST_CLIP).then_some(secs)
+    (secs < config::MAX_SECS).then_some(secs)
 }
 
 /// How to make the small copy of one clip.
@@ -88,8 +87,7 @@ fn parse_job(line: &str) -> Option<Job> {
 
 /// Where the daemon keeps the list of waiting clips.
 pub fn list_path() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    state.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")).join("nvr/small-copies")
+    config::xdg_dir("XDG_STATE_HOME", ".local/state").join("nvr/small-copies")
 }
 
 struct Waiting {
@@ -107,8 +105,7 @@ impl Waiting {
             std::fs::remove_file(&self.list).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
         } else {
             let lines: String = self.jobs.iter().map(|job| job_line(job) + "\n").collect();
-            let partial = self.list.with_extension("partial");
-            self.list.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&partial, lines)).and_then(|()| std::fs::rename(&partial, &self.list))
+            config::write_whole(&self.list, &lines)
         };
         if let Err(error) = written {
             eprintln!("nvr: cannot write {}: {error}", self.list.display());
@@ -592,9 +589,7 @@ fn clear_leftovers(clips: &Path) {
 fn copy_path(clip: &Path, size_mb: u32) -> PathBuf {
     let mut stem = clip.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     stem.truncate(stem.floor_char_boundary(MAX_STEM));
-    let name = format!("{stem}_{size_mb}MB");
-    let numbered = (2..).map(|number| format!("{name}_{number}.mp4"));
-    std::iter::once(format!("{name}.mp4")).chain(numbered).map(|name| clip.with_file_name(name)).find(|path| !path.exists()).unwrap()
+    free_path(clip.parent().unwrap_or(Path::new("")), &format!("{stem}_{size_mb}MB"))
 }
 
 /// Makes the small copy of `clip` and says so in words for the user. `None`

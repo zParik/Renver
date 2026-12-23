@@ -18,13 +18,13 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.5-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.6-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
 
-- Recording starts when a game launched by Steam, Heroic or Lutris appears,
-  and stops about 10 seconds after it exits. Games it has picked up so far:
+- Recording starts when a game launched by Steam, Heroic, Lutris or Prism
+  Launcher (Minecraft) appears, and stops about 10 seconds after it exits. Games it has picked up so far:
   War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and
   World War Z.
 - H.264, HEVC and AV1 video at the monitor's resolution, up to its refresh
@@ -151,8 +151,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.5-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.5-alpha-x86_64-archlinux
+tar -xzf renver-0.1.6-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.6-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -262,6 +262,7 @@ The folder name comes from the game:
 | Steam    | The game's title, read from the manifest Steam writes at install time. A shortcut to a non-Steam game has no manifest and gets its numeric id. |
 | Lutris   | The game's title, which Lutris exports as `GAME_NAME`. |
 | Heroic   | The game's title, looked up in Heroic's own library files by the app name that Heroic exports as `HEROIC_APP_NAME`. Run with one Epic game. For GOG, Amazon and hand-added games the files are read the same way, and that has not been run. A game those files do not list gets the app name. |
+| Prism    | The name of the Minecraft instance, which Prism exports as `INST_NAME`. |
 | none     | `Desktop`, for clips saved while no game runs, when the daemon records all the time. |
 
 Characters that Windows-formatted drives reject (`/ \ : * ? " < > |`) are
@@ -339,6 +340,7 @@ closes it, and so does Esc.
 | Setting       | What the panel offers                                     |
 |---------------|-----------------------------------------------------------|
 | Record        | During games, or all the time                             |
+| This window   | Capture the window below the panel until it closes        |
 | Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds             |
 | Frame rate    | 30, 60, 120, 144 or 240                                   |
 | Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5              |
@@ -350,7 +352,15 @@ closes it, and so does Esc.
 | Panel key     | Click it, then press the new combination                  |
 
 The panel also shows whether the daemon is recording and for which game, and
-has a "Save clip" button that does what `nvr save` does.
+has a "Save clip" button that does what `nvr save` does. "Report a bug" opens
+the issue page on GitHub in your browser.
+
+"Capture until it closes" is for a game that Renver does not detect, and works
+for any other window too, such as a browser. Open the panel while you are in
+that window and press it. The clips then hold that window only, and the sound
+of its program goes to the `game` track. Clips go to a folder named after the
+program. It ends when the window closes or when you press "Stop capturing".
+This needs Hyprland.
 
 With the keyboard: Tab and Shift+Tab move between the settings and the
 buttons, the left and right arrows change the selected setting, and Enter or
@@ -646,7 +656,7 @@ settings.
 | Message | Cause and fix |
 |---------|---------------|
 | `missing CAP_SYS_ADMIN` | The helper lost its capability, usually after an update. Run the `setcap` line again. |
-| `not recording, no game is running` | No process carries a Steam, Heroic or Lutris marker. Games started another way need `nvr daemon --always`. |
+| `not recording, no game is running` | No process carries a Steam, Heroic, Lutris or Prism marker. For a game started another way, press "Capture until it closes" in the settings panel, or run `nvr daemon --always`. |
 | `cannot open the NVIDIA GPU for encoding` | The NVIDIA driver or its CUDA library is missing or does not match the loaded kernel module. Reboot after a driver update. |
 | `no active output named ...` | The `monitor` setting names a connector that is off or absent. `hyprctl monitors` lists the valid names. |
 

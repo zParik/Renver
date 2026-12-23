@@ -34,7 +34,7 @@ const EGL_DMA_BUF_PLANE: [[isize; 5]; 4] = [
     [0x3440, 0x3441, 0x3442, 0x3449, 0x344A],
 ];
 
-const GL_TEXTURE_2D: u32 = 0x0DE1;
+pub const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_RGBA8: i32 = 0x8058;
 const GL_BGRA: u32 = 0x80E1;
 const GL_RGBA: u32 = 0x1908;
@@ -201,6 +201,20 @@ fn inode(fd: &OwnedFd) -> Result<u64, String> {
             return Err(format!("cannot identify screen buffer: {}", std::io::Error::last_os_error()));
         }
         Ok(stat.st_ino)
+    }
+}
+
+/// Makes the bound texture scale smoothly and end at its edges.
+///
+/// # Safety
+/// An OpenGL context is current and has a texture bound.
+unsafe fn smooth_texture() {
+    // SAFETY: the caller vouches for the context.
+    unsafe {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 }
 
@@ -372,12 +386,27 @@ impl Compositor {
                 eglDestroyImage(self.display, image);
                 return Err(format!("cannot use screen buffer as texture (GL error {error:#x})"));
             }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            smooth_texture();
             self.imports.push(Import { inode, layout, _fds: plane.fds, image, texture, last_used: self.frame });
             Ok(texture)
+        }
+    }
+
+    /// Makes the next picture cover `size` pixels of the frame from `at` on.
+    ///
+    /// # Safety
+    /// The context made in `new` is current on this thread.
+    unsafe fn place(&self, at: (f32, f32), size: (f32, f32)) {
+        let (width, height) = (self.width as f32, self.height as f32);
+        // SAFETY: the caller vouches for the context.
+        unsafe {
+            glUniform4f(
+                self.dst,
+                at.0 / width * 2.0 - 1.0,
+                at.1 / height * 2.0 - 1.0,
+                (at.0 + size.0) / width * 2.0 - 1.0,
+                (at.1 + size.1) / height * 2.0 - 1.0,
+            );
         }
     }
 
@@ -393,19 +422,12 @@ impl Compositor {
         for (index, plane) in planes.into_iter().enumerate() {
             let meta = plane.meta;
             let texture = self.import(plane)?;
-            let (width, height) = (self.width as f32, self.height as f32);
             let (fb_width, fb_height) = (meta.width as f32, meta.height as f32);
             let blend = index > 0 && has_alpha(meta.fourcc);
             // SAFETY: as above, and `texture` is a live texture of this context.
             unsafe {
                 glBindTexture(GL_TEXTURE_2D, texture);
-                glUniform4f(
-                    self.dst,
-                    meta.crtc_x as f32 / width * 2.0 - 1.0,
-                    meta.crtc_y as f32 / height * 2.0 - 1.0,
-                    (meta.crtc_x as f32 + meta.crtc_w as f32) / width * 2.0 - 1.0,
-                    (meta.crtc_y as f32 + meta.crtc_h as f32) / height * 2.0 - 1.0,
-                );
+                self.place((meta.crtc_x as f32, meta.crtc_y as f32), (meta.crtc_w as f32, meta.crtc_h as f32));
                 glUniform4f(
                     self.src,
                     meta.src_x as f32 / fb_width,
@@ -445,29 +467,20 @@ impl Compositor {
     /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
     /// byte. Without them the picture of the last call is used again.
     pub fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
-        let (width, height) = (self.width as f32, self.height as f32);
         // SAFETY: the context made current in `new` is still current on this
         // thread, and the assertion keeps the upload inside `pixels`.
         unsafe {
             if self.layer == 0 {
                 glGenTextures(1, &mut self.layer);
+                glBindTexture(GL_TEXTURE_2D, self.layer);
+                smooth_texture();
             }
             glBindTexture(GL_TEXTURE_2D, self.layer);
             if let Some(pixels) = pixels {
                 assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.0, size.1, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels.as_ptr().cast());
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             }
-            glUniform4f(
-                self.dst,
-                at.0 as f32 / width * 2.0 - 1.0,
-                at.1 as f32 / height * 2.0 - 1.0,
-                (at.0 + size.0) as f32 / width * 2.0 - 1.0,
-                (at.1 + size.1) as f32 / height * 2.0 - 1.0,
-            );
+            self.place((at.0 as f32, at.1 as f32), (size.0 as f32, size.1 as f32));
             glUniform4f(self.src, 0.0, 0.0, 1.0, 1.0);
             glUniform1f(self.opaque, 0.0);
             glEnable(GL_BLEND);
