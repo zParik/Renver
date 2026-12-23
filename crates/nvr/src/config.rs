@@ -165,6 +165,16 @@ pub enum Scope {
     All,
 }
 
+#[cfg(not(windows))]
+const SAVE_KEY: &str = "ALT+F10";
+#[cfg(not(windows))]
+const OVERLAY_KEY: &str = "ALT+Z";
+// NVIDIA's overlay takes ALT+F10 and ALT+Z on Windows.
+#[cfg(windows)]
+const SAVE_KEY: &str = "CTRL+F10";
+#[cfg(windows)]
+const OVERLAY_KEY: &str = "CTRL+F9";
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -177,8 +187,8 @@ impl Default for Config {
             monitor: None,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
-            save_key: "ALT+F10".to_string(),
-            overlay_key: "ALT+Z".to_string(),
+            save_key: SAVE_KEY.to_string(),
+            overlay_key: OVERLAY_KEY.to_string(),
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_theme: Theme::Standard,
@@ -460,10 +470,10 @@ mod tests {
     }
 
     #[test]
-    fn hotkeys_default_to_alt_f10_and_alt_z_and_may_be_empty() {
+    fn hotkeys_have_defaults_and_may_be_empty() {
         let config = Config::default();
-        assert_eq!(config.save_key().unwrap().to_string(), "ALT+F10");
-        assert_eq!(config.overlay_key().unwrap().to_string(), "ALT+Z");
+        let expected = if cfg!(windows) { ["CTRL+F10", "CTRL+F9"] } else { ["ALT+F10", "ALT+Z"] };
+        assert_eq!([config.save_key().unwrap().to_string(), config.overlay_key().unwrap().to_string()], expected);
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
         assert_eq!(config.save_key(), None);
         assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
@@ -502,7 +512,7 @@ mod tests {
     fn bad_and_duplicate_hotkeys_are_rejected() {
         assert!(Config::parse("save_key = \"ALT+NoSuchKey\"").unwrap_err().starts_with("save_key: "));
         assert!(Config::parse("overlay_key = \"HYPER+Z\"").unwrap_err().starts_with("overlay_key: "));
-        assert!(Config::parse("save_key = \"ALT+Z\"").is_err());
+        assert!(Config::parse(&format!("save_key = \"{OVERLAY_KEY}\"")).is_err());
         assert!(Config::parse("save_key = \"\"\noverlay_key = \"\"").is_ok());
     }
 
@@ -579,7 +589,7 @@ mod tests {
     #[test]
     fn a_write_of_the_mode_changes_record_and_no_other_key() {
         let text = "fps = 120 # set by hand\nduration_secs = 60\n";
-        let asked = Config { record: "always".to_string(), duration_secs: 30, fps: 144, save_key: "CTRL+F9".to_string(), ..Config::default() };
+        let asked = Config { record: "always".to_string(), duration_secs: 30, fps: 144, save_key: "CTRL+F8".to_string(), ..Config::default() };
         let written = asked.merged_into(text, Scope::Mode).unwrap();
         assert_eq!(written, "fps = 120 # set by hand\nduration_secs = 60\nrecord = \"always\"\n");
         // Back to the default: the key stays and says so.
