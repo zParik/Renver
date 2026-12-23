@@ -4,7 +4,6 @@
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
-#[cfg(not(windows))]
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
@@ -14,11 +13,7 @@ use crate::keys::{Combo, Mods};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
-#[cfg(not(windows))]
 pub const WIDTH: f32 = 2.0 * PAD + 2.0 * SIDE + GUTTER;
-// The Windows version has nothing for the right side yet.
-#[cfg(windows)]
-pub const WIDTH: f32 = 2.0 * PAD + SIDE;
 /// Space between the panel's edge and its content.
 const PAD: f32 = 36.0;
 /// Width of each of the two sides the settings are split over. What a clip
@@ -168,6 +163,9 @@ const REPORT: &str = "Report a bug";
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// Shown in place of the switch for small copies while they cannot be made.
+#[cfg(windows)]
+const COMPRESS_MISSING: &str = "ffmpeg.exe or ffprobe.exe is missing";
 /// Shown in place of the input overlay's switch while its helper is missing.
 const INPUTS_MISSING: &str = "The key reader is not installed";
 /// The small screen fits into this many units.
@@ -721,7 +719,10 @@ impl Panel {
     /// before them does not read a config file that names them.
     fn compress_hint(&self) -> Option<&'static str> {
         match &self.daemon {
+            #[cfg(not(windows))]
             Daemon::Running(info) => (!info.compress).then_some(DAEMON_OLD),
+            #[cfg(windows)]
+            Daemon::Running(info) => (!info.compress).then_some(COMPRESS_MISSING),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
@@ -1047,7 +1048,6 @@ impl Panel {
         y += 1.0 + 24.0;
 
         // The left side.
-        #[cfg(not(windows))]
         let top = y;
         let right = PAD + SIDE;
         let running = &self.applied;
@@ -1207,14 +1207,16 @@ impl Panel {
             }
             y += ROW - CONTROL - 6.0;
         }
+        let left_end = y;
+
+        // The right side.
+        y = top;
+        sketch.side = RIGHT_SIDE;
+        let column = RIGHT_SIDE + LABELS;
+        // The Windows version has no input overlay yet.
         #[cfg(not(windows))]
         {
-            let left_end = y;
-
-            // The right side.
-            y = top;
-            sketch.side = RIGHT_SIDE;
-            let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+            let right = RIGHT_SIDE + SIDE;
             sketch.label(y, "Input overlay");
             match self.inputs_hint() {
                 Some(why) => {
@@ -1251,40 +1253,40 @@ impl Panel {
                 sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
             }
             y += ROW;
-
-            sketch.label(y, "Auto-compress");
-            match self.compress_hint() {
-                Some(why) => {
-                    sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
-                }
-                None => {
-                    sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
-                }
-            }
-            if self.compresses() {
-                let size = self.config.compress_size_mb;
-                if let Some(secs) = good_secs(size) {
-                    sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
-                    y += 18.0;
-                }
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
-                y += 18.0;
-                y += ROW;
-                sketch.label(y, "Fit into");
-                sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
-                y += ROW;
-                sketch.label(y, "Encode on");
-                let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
-                sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
-                y += ROW + 18.0;
-                sketch.label(y, "Original");
-                sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
-            }
-            y += ROW;
-
-            y = y.max(left_end);
         }
+
+        sketch.label(y, "Auto-compress");
+        match self.compress_hint() {
+            Some(why) => {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
+            }
+        }
+        if self.compresses() {
+            let size = self.config.compress_size_mb;
+            if let Some(secs) = good_secs(size) {
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
+                y += 18.0;
+            }
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
+            y += 18.0;
+            y += ROW;
+            sketch.label(y, "Fit into");
+            sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
+            y += ROW;
+            sketch.label(y, "Encode on");
+            let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
+            sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
+            y += ROW + 18.0;
+            sketch.label(y, "Original");
+            sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
+        }
+        y += ROW;
+
+        y = y.max(left_end);
         let right = WIDTH - PAD;
 
         y += 10.0;

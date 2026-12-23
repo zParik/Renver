@@ -260,7 +260,7 @@ pub fn clip_path(dir: &Path) -> PathBuf {
 }
 
 /// `stem.mp4` in `dir`, numbered if a clip of that name is already there.
-fn free_path(dir: &Path, stem: &str) -> PathBuf {
+pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.mp4"));
     let mut copy = 2;
     while path.exists() {

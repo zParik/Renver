@@ -269,8 +269,7 @@ impl Overlay {
                     self.panel.set_note("saving the clip", false);
                     self.send(Event::Save);
                 }
-                // This version makes no small copies.
-                Effect::CancelCopies => {}
+                Effect::CancelCopies => self.send(Event::CancelCopies),
                 Effect::Capture(_) => {
                     if let Some(exe) = self.target.clone() {
                         let recorded = self.state.program.as_ref().map(|program| &program.name);
@@ -366,6 +365,8 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         picked: picked.map(|program| program.name.clone()),
         window: below.filter(|_| picked.is_none()).map(|(window, name, _)| (window, name.clone())),
         remembered,
+        compress: state.compress,
+        copies: state.copies,
         ..Info::default()
     };
     (info, target)
@@ -472,6 +473,7 @@ mod tests {
             Event::Quit => "quit".to_string(),
             Event::RecordUntilClosed(exe) => format!("record {}", exe.display()),
             Event::StopCapturing => "stop".to_string(),
+            Event::CancelCopies => "cancel copies".to_string(),
             Event::Autodetect(exe, on) => format!("detect {} {on}", exe.display()),
             Event::Change(config, scope, done) => {
                 let _ = done(Ok("settings applied".to_string()));

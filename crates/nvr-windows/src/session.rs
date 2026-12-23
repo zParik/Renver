@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use crate::child;
+use crate::compress::{self, Compressor};
 use crate::config::{Config, Scope};
 use crate::detectable::{self, List};
 use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
@@ -53,6 +55,8 @@ pub enum Event {
     /// Write these settings into the config file, as far as the scope covers
     /// them, and use them. Only `Scope::All` starts a recording over.
     Change(Box<Config>, Scope, Done),
+    /// Make none of the small copies that are left.
+    CancelCopies,
 }
 
 /// Told on the session's thread what became of a change, so it must not wait.
@@ -77,6 +81,10 @@ pub struct State {
     pub games: Vec<String>,
     /// The folder of the clips.
     pub clips: PathBuf,
+    /// Whether the programs that make small copies are there.
+    pub compress: bool,
+    /// How many clips wait for one, with the one that is being made.
+    pub copies: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,6 +402,9 @@ struct Session {
     recorded_with: Config,
     /// Whether a game is followed. Read by the thread that keeps the list.
     busy: Arc<AtomicBool>,
+    /// Makes the small copies. There is none until the settings say where the
+    /// clips are.
+    compressor: Option<Compressor>,
 }
 
 /// Records until `Event::Quit`, or until nobody can send one.
@@ -416,12 +427,18 @@ pub fn run_with(config: &Path, lists: Option<PathBuf>, events: Receiver<Event>, 
         let _ = forward.send(Note::From(Event::Quit));
     });
 
+    let waiting = lists.as_deref().or(config.parent()).unwrap_or(Path::new("")).join("small-copies");
     let mut session = Session::new(config, sender, ui);
     if let Some(dir) = lists {
         let notes = session.notes.clone();
         detectable::keep_fresh(dir, session.busy.clone(), move |list| drop(notes.send(Note::Listed(list))));
     }
     session.read_settings();
+    let notes_of = session.notes.clone();
+    session.compressor = Some(Compressor::start(waiting, paths::clips(&session.settings.config), move |text| {
+        log!("{text}");
+        let _ = notes_of.send(Note::Tell(text));
+    }));
     let mut next_look = Instant::now();
     loop {
         match notes.recv_timeout(next_look.saturating_duration_since(Instant::now())) {
@@ -460,6 +477,7 @@ impl Session {
             keys: None,
             recorded_with: Config::default(),
             busy: Arc::new(AtomicBool::new(true)),
+            compressor: None,
         }
     }
 
@@ -478,6 +496,7 @@ impl Session {
                     self.ui.tell(&format!("Renver could not save the settings. {error}"));
                 }
             }
+            Note::From(Event::CancelCopies) => self.cancel_copies(),
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
@@ -641,7 +660,11 @@ impl Session {
         }
         self.use_next_list();
         // Before the first look nobody knows whether a game runs.
-        self.busy.store(self.libraries_at.is_none() || self.follow.game().is_some(), Ordering::Relaxed);
+        let busy = self.libraries_at.is_none() || self.follow.game().is_some();
+        self.busy.store(busy, Ordering::Relaxed);
+        if let Some(compressor) = &self.compressor {
+            compressor.set_game(busy);
+        }
         self.report();
     }
 
@@ -673,6 +696,8 @@ impl Session {
             program,
             games: config.games.clone(),
             clips: paths::clips(config),
+            compress: child::installed(),
+            copies: self.compressor.as_ref().map_or(0, Compressor::count),
         }
     }
 
@@ -770,12 +795,27 @@ impl Session {
         let (frozen, captured) = (recorder.shared.frozen.load(Ordering::Relaxed), recorder.shared.has_picture.load(Ordering::Relaxed));
         let fullscreen = recorder.shared.fullscreen.load(Ordering::Relaxed);
         let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
+        let small = compress::Settings::of(&self.settings.config).zip(self.compressor.as_ref().map(Compressor::queue));
         self.saves += 1;
         recorder.save(&game.name, move |result| {
             // Dropped once the player knows.
             let _saving = saving;
+            let clip = result.as_ref().ok().cloned();
             answer(&*ui, result, frozen, captured, fullscreen);
+            if let Some((clip, (settings, queue))) = clip.zip(small) {
+                queue.add(clip, settings);
+            }
         });
+    }
+
+    fn cancel_copies(&mut self) {
+        let text = match self.compressor.as_ref().map_or(0, Compressor::drop_all) {
+            0 => "No small copies were left to cancel.".to_string(),
+            1 => "Cancelled 1 small copy, the clip is kept.".to_string(),
+            count => format!("Cancelled {count} small copies, the clips are kept."),
+        };
+        log!("{text}");
+        self.ui.tell(&text);
     }
 
     fn record_until_closed(&mut self, exe: &str) {
@@ -844,6 +884,10 @@ impl Session {
     /// written.
     fn quit(mut self, notes: &Receiver<Note>) {
         let asked = Instant::now();
+        // The clips that wait get their copies at the next start.
+        if let Some(compressor) = &self.compressor {
+            compressor.cancel();
+        }
         // A start that is under way is of no use any more.
         self.round += 1;
         self.stop_running();
@@ -859,6 +903,9 @@ impl Session {
                 }
             }
         }
+        if let Some(compressor) = self.compressor.take() {
+            compressor.stop();
+        }
         log!("quit");
     }
 }
@@ -871,6 +918,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use crate::compress::{self, Compressor};
     use crate::config::{Config, Scope};
     use crate::detectable::List;
     use crate::games::Game;
@@ -1249,7 +1297,7 @@ mod tests {
 
     /// What the player is told when `events` have come before the first look.
     fn told(name: &str, config: &str, events: Vec<Event>) -> (Arc<Notes>, String) {
-        let dir = std::env::temp_dir().join(format!("renver-session-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("renver-told-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(&path, config).unwrap();
@@ -1462,6 +1510,39 @@ mod tests {
         let state = session.state();
         assert_eq!((state.text.as_str(), state.detail.as_str()), ("a: the recording starts", "the recording starts"));
         assert_eq!(state.program.unwrap().name, "a");
+    }
+
+    #[test]
+    fn copies_wait_for_the_first_look_and_the_end_of_a_game_and_can_be_cancelled() {
+        let dir = std::env::temp_dir().join(format!("renver-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("Replay 1.mp4");
+        std::fs::write(&clip, "no video").unwrap();
+        let (reports, inbox) = mpsc::channel();
+        let (mut session, notes) = idle();
+        session.compressor = Some(Compressor::start(dir.join("small-copies"), dir.clone(), move |text| drop(reports.send(text))));
+        let add = |session: &Session| {
+            let config = Config { compress: true, ..Config::default() };
+            session.compressor.as_ref().unwrap().queue().add(clip.clone(), compress::Settings::of(&config).unwrap());
+        };
+        add(&session);
+        session.advance();
+        assert!(inbox.recv_timeout(Duration::from_millis(200)).is_err(), "nobody has looked for a game");
+        session.libraries_at = Some(Instant::now());
+        session.follow.scan(Instant::now(), &[game("a")]);
+        session.advance();
+        assert!(inbox.recv_timeout(Duration::from_millis(200)).is_err(), "a game runs");
+        assert_eq!(session.state().copies, 1);
+        session.take(Note::From(Event::CancelCopies));
+        assert_eq!(notes.starting("tell"), ["tell Cancelled 1 small copy, the clip is kept."]);
+        assert_eq!(session.state().copies, 0);
+
+        add(&session);
+        session.follow = Follow::default();
+        session.advance();
+        assert!(inbox.recv_timeout(secs(30)).unwrap().contains("The original is kept"));
+        session.compressor.take().unwrap().stop();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

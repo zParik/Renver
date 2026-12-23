@@ -105,6 +105,11 @@ pub(super) fn start(command: &Command, program: &str, game: bool) -> Result<Chil
     low_priority(command, game).spawn().map_err(|e| format!("cannot start {program}: {e}"))
 }
 
+/// Whether a game runs, for copies that nobody has wait.
+pub(super) fn game_runs() -> bool {
+    crate::detect::running_game().is_some()
+}
+
 /// A number that belongs to this file, whatever it is called.
 pub(super) fn file_id(path: &Path) -> io::Result<u64> {
     Ok(std::fs::metadata(path)?.ino())

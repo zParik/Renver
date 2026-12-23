@@ -23,6 +23,7 @@ fn info(recording: bool) -> Info {
         record: Some("games".to_string()),
         buffered: recording.then_some(12),
         capture: Some(true),
+        compress: true,
         ..Info::default()
     }
 }
@@ -59,14 +60,27 @@ fn texts(panel: &Panel) -> Vec<String> {
 fn rows_that_windows_does_not_have_are_absent() {
     for panel in panels() {
         let texts = texts(&panel);
-        for row in ["Record", "Input overlay", "Overlay theme", "Auto-compress", "Fit into", "Encode on", "Original"] {
+        for row in ["Record", "Input overlay", "Overlay theme"] {
             assert!(!texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
-        for row in ["Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Save clip"] {
+        for row in ["Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip"] {
             assert!(texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
         assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(*track))), "{texts:?}");
     }
+}
+
+#[test]
+fn small_copies_are_set_up_and_a_missing_program_is_said() {
+    let details = ["Fit into", "Encode on", "Original"];
+    let mut panel = panel(info(true));
+    assert!(!texts(&panel).iter().any(|text| details.contains(&text.as_str())));
+    panel.config.compress = true;
+    panel.rebuild();
+    assert!(details.iter().all(|row| texts(&panel).iter().any(|text| text == row)));
+    panel.set_daemon(Daemon::Running(Info { compress: false, ..info(true) }));
+    let texts = texts(&panel);
+    assert!(texts.iter().any(|text| text == COMPRESS_MISSING) && !texts.iter().any(|text| details.contains(&text.as_str())), "{texts:?}");
 }
 
 #[test]

@@ -246,7 +246,6 @@ impl Shared {
 /// Makes a small copy of each of `files` now, for `nvr compress`. Always keeps
 /// the originals. Passes each step to `report`, in words for the user, and
 /// fails when any file got no copy it needed.
-#[cfg(not(windows))]
 pub fn compress_files(files: &[PathBuf], size_mb: u32, encoder: Encoder, stop: &AtomicBool, report: impl Fn(&str)) -> Result<(), String> {
     let settings = Settings { size_mb, encoder, keep_original: true };
     let mut failed = 0;
@@ -254,7 +253,7 @@ pub fn compress_files(files: &[PathBuf], size_mb: u32, encoder: Encoder, stop: &
         let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
         report(&format!("Compressing {name} to fit into {size_mb} MB"));
         // Nothing waits here, so a game may run.
-        let outcome = compress(file, settings, crate::detect::running_game().is_some(), stop);
+        let outcome = compress(file, settings, system::game_runs(), stop);
         if stop.load(Ordering::Relaxed) && outcome.is_err() {
             return Err("stopped".to_string());
         }
@@ -691,11 +690,11 @@ mod tests {
     /// A folder with a clip of about 3 MB and 3 s, with one sine per
     /// frequency as its audio tracks. `None` where `ffmpeg` is missing.
     fn folder(name: &str, tones: &[u32]) -> Option<(PathBuf, PathBuf)> {
-        Command::new("ffmpeg").arg("-version").output().ok()?;
+        system::tool("ffmpeg").arg("-version").output().ok()?;
         let dir = std::env::temp_dir().join(format!("nvr-compress-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("Replay 1.mp4");
-        let mut command = Command::new("ffmpeg");
+        let mut command = system::tool("ffmpeg");
         command.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=120:d=3,noise=alls=40:allf=t"]);
         for tone in tones {
             command.args(["-f", "lavfi", "-i", &format!("sine=f={tone}:d=3")]);
@@ -720,7 +719,7 @@ mod tests {
 
     /// Mean loudness of `path` around a frequency, in decibels.
     fn loudness(path: &Path, tone: u32) -> f64 {
-        let output = Command::new("ffmpeg").arg("-i").arg(path).args(["-vn", "-af", &format!("bandpass=f={tone}:width_type=h:w=50,volumedetect"), "-f", "null", "-"]).output().unwrap();
+        let output = system::tool("ffmpeg").arg("-i").arg(path).args(["-vn", "-af", &format!("bandpass=f={tone}:width_type=h:w=50,volumedetect"), "-f", "null", "-"]).output().unwrap();
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
         text.split("mean_volume: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
     }
@@ -764,13 +763,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn files_from_a_file_manager_are_copied_one_by_one_and_kept() {
         let Some((dir, clip)) = folder("menu", &[400]) else { return };
         // A kind of video that no GPU decodes, with a name like an option.
         let other = dir.join("-old [1] 100%.mkv");
-        let output = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "ffv1", "-c:a", "copy"]).arg(&other).output().unwrap();
+        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "ffv1", "-c:a", "copy"]).arg(&other).output().unwrap();
         assert!(output.status.success());
         let said = std::cell::RefCell::new(Vec::new());
         let files = [clip.clone(), dir.join("missing.mp4"), other];
@@ -799,7 +797,7 @@ mod tests {
     fn only_the_first_track_of_other_videos_is_used() {
         let Some((dir, clip)) = folder("dubs", &[400, 1500]) else { return };
         let film = dir.join("film.mp4");
-        let output = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-map", "0", "-c", "copy", "-metadata:s:a", "handler_name=SoundHandler"]).arg(&film).output().unwrap();
+        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-map", "0", "-c", "copy", "-metadata:s:a", "handler_name=SoundHandler"]).arg(&film).output().unwrap();
         assert!(output.status.success());
         compress(&film, KEEP, false, &NEVER).unwrap().unwrap();
         let copy = dir.join("film_1MB.mp4");
@@ -818,11 +816,14 @@ mod tests {
         std::fs::copy(&clip, &long).unwrap();
         compress(&long, KEEP, false, &NEVER).unwrap().unwrap();
         assert!(names(&dir).iter().any(|name| name.starts_with('é') && name.ends_with("é_1MB.mp4")));
-        let links = dir.join("links");
-        std::fs::create_dir(&links).unwrap();
-        std::os::unix::fs::symlink(&clip, links.join("link.mp4")).unwrap();
-        compress(&links.join("link.mp4"), KEEP, false, &NEVER).unwrap().unwrap();
-        assert_eq!(names(&links), ["link.mp4", "link_1MB.mp4"]);
+        #[cfg(not(windows))]
+        {
+            let links = dir.join("links");
+            std::fs::create_dir(&links).unwrap();
+            std::os::unix::fs::symlink(&clip, links.join("link.mp4")).unwrap();
+            compress(&links.join("link.mp4"), KEEP, false, &NEVER).unwrap().unwrap();
+            assert_eq!(names(&links), ["link.mp4", "link_1MB.mp4"]);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -890,6 +891,10 @@ mod tests {
         let others = [game.join(".renver-notes"), game.join("renver-3-10MB.partial"), clips.join("elsewhere")];
         others.iter().for_each(|other| std::fs::create_dir(other).unwrap());
         std::fs::write(game.join(".renver-4-10MB.partial"), "a file").unwrap();
+        // Windows lets only some users make a link, so a file stands in.
+        #[cfg(windows)]
+        std::fs::write(game.join(".renver-5-10MB.partial"), "a file").unwrap();
+        #[cfg(not(windows))]
         std::os::unix::fs::symlink(clips.join("elsewhere"), game.join(".renver-5-10MB.partial")).unwrap();
         std::fs::write(game.join("Replay 1.mp4"), "clip").unwrap();
 

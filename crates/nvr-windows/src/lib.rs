@@ -3,6 +3,9 @@
 
 // The shared files also serve Linux, so not all of each is used here.
 #[allow(dead_code)]
+#[path = "../../nvr/src/compress.rs"]
+pub mod compress;
+#[allow(dead_code)]
 #[path = "../../nvr/src/config.rs"]
 pub mod config;
 #[allow(dead_code)]
@@ -21,6 +24,7 @@ pub mod ring;
 pub mod aac;
 pub mod audio;
 pub mod capture;
+pub mod child;
 pub mod detectable;
 pub mod encode;
 pub mod front;
