@@ -60,6 +60,42 @@ Not tried yet:
 - Discord clients other than the official one.
 - Hotkeys with a classic `hyprland.conf`, and after `hyprctl reload`.
 
+## Install with pacman
+
+On Arch Linux, add Renver's package repository once. The first three commands
+fetch the key that signs the packages and tell pacman to trust it:
+
+```sh
+curl -fsSLO https://zparik.github.io/Renver/renver.asc
+sudo pacman-key --add renver.asc
+sudo pacman-key --lsign-key 96CA9A77D45C2E8E6D098010FFDD690AB9A1625F
+printf '\n[renver]\nServer = https://github.com/zParik/Renver/releases/latest/download\n' | sudo tee -a /etc/pacman.conf
+```
+
+Then install Renver and set it up:
+
+```sh
+sudo pacman -Syu renver
+renver-setup
+```
+
+`renver-setup` asks before each change: whether to install the key reader for
+the [input overlay](#the-input-overlay), which Hyprland config should start the
+daemon, and whether to start it now. If the installer below put an older Renver
+into `/usr/local/bin`, it offers to delete that. Run it again to change an
+answer.
+
+New versions come with `sudo pacman -Syu`. The packages are built against
+Arch's current FFmpeg, and a daily job builds them again when Arch moves to a
+new one. Until that is done, pacman can refuse a system update that brings the
+new FFmpeg.
+
+The package cannot be installed next to `neovim-remote`, because both have a
+program named `nvr`.
+
+`renver-setup --uninstall` removes the packages and the start line, and keeps
+your clips and settings.
+
 ## Install from the release
 
 The release archive is built on Arch Linux and links against Arch's FFmpeg and
@@ -146,7 +182,7 @@ daemon. The daemon runs as your normal user.
 Two things follow from this:
 
 - Replacing the helper file removes the capability. Run `setcap` again after
-  every update.
+  every update. The installer and the pacman package do that themselves.
 - Any local user who can run `nvr-kms-helper` can read the screen through it.
   On a shared machine, restrict who can execute it.
 
@@ -465,13 +501,15 @@ therefore needs a program that reads the keyboard and the mouse from
 `/dev/input`: `nvr-input-helper`. It is optional. Without it Renver cannot
 read your keys, and everything except the overlay works.
 
-To install it by hand, next to `nvr`:
+With the pacman package, run `renver-setup --key-reader`, or
+`renver-setup --no-key-reader` to remove it. To install it by hand, next to
+`nvr`:
 
 ```sh
 sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin
 ```
 
-To remove it, delete `/usr/local/bin/nvr-input-helper`.
+To remove that one, delete `/usr/local/bin/nvr-input-helper`.
 
 What it does, all of it in
 [crates/nvr-input-helper](crates/nvr-input-helper/src):
