@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
+use crate::compress;
 use crate::config::Config;
 use crate::front::{self, Program, Watch};
 use crate::hotkeys::Action;
@@ -365,7 +366,7 @@ impl App {
             }
             News::Tell(text) => {
                 self.notify("Renver", &text, NIIF_NONE, None);
-                self.to_panel(|panel| panel.note(&text, true));
+                self.to_panel(|panel| panel.note(&text, !text.starts_with(compress::SAVED)));
             }
             News::State(state) => {
                 self.to_panel(|panel| panel.state(&state));
@@ -807,8 +808,10 @@ mod tests {
         app.panel.replace(Some(panel));
         app.hear(News::State(State { text: "Under test".to_string(), ..State::default() }));
         app.hear(News::Tell("Paint is not running any more.".to_string()));
+        app.hear(News::Tell("Small copy saved: a.mp4 (9.8 MB)".to_string()));
         app.hear(News::Ended);
-        assert_eq!(everything(heard)[..3], ["state Under test", "note Paint is not running any more. true", "close"]);
+        let expected = ["state Under test", "note Paint is not running any more. true", "note Small copy saved: a.mp4 (9.8 MB) false", "close"];
+        assert_eq!(everything(heard)[..4], expected);
     }
 
     #[test]

@@ -559,7 +559,7 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     // On the disk before the original can go.
     let target = copy_path(&clip, settings.size_mb);
     system::sync(&copy).and_then(|()| std::fs::rename(&copy, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-    let mut done = format!("Small copy saved: {} ({:.1} MB)", target.display(), made.bytes as f64 / (1024.0 * 1024.0));
+    let mut done = format!("{SAVED}: {} ({:.1} MB)", target.display(), made.bytes as f64 / (1024.0 * 1024.0));
     if !settings.keep_original && damaged {
         done += ". The original is kept, because parts of it could not be read.";
     } else if !settings.keep_original {
@@ -570,6 +570,10 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     }
     Ok(Some(done))
 }
+
+/// How the message about a finished copy starts. Windows tells by it that the
+/// message is not a problem.
+pub const SAVED: &str = "Small copy saved";
 
 /// How much of the processor an encode may use.
 #[derive(Clone, Copy)]
