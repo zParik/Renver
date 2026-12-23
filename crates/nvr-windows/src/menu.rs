@@ -101,7 +101,7 @@ mod tests {
     }
 
     fn recorded(by_hand: bool, in_games: bool) -> Option<Recorded> {
-        Some(Recorded { exe: OSU.to_string(), by_hand, in_games })
+        Some(Recorded { name: "osu!".to_string(), exe: OSU.to_string(), by_hand, in_games })
     }
 
     /// The texts as a player sees them.

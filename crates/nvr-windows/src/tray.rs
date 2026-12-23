@@ -1,4 +1,4 @@
-//! The icon beside the clock, its menu, the save key, the sounds and the
+//! The icon beside the clock, its menu, the hotkeys, the sounds and the
 //! notifications. All of it lives on one thread, that of a hidden window.
 //!
 //! Windows can call `procedure` again while a call in it waits, for example
@@ -30,13 +30,15 @@ use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::config::Config;
 use crate::front::{self, Watch};
+use crate::hotkeys::Action;
 use crate::keys::Combo;
 use crate::menu::{self, Choice, Entry};
+use crate::overlay::{self, Handle};
 use crate::session::{Event, State, Ui};
 use crate::{log, paths, report, settings, shell};
 
 /// The page for a new report on GitHub, the same as in the Linux version.
-const BUG: &str = "https://github.com/zParik/Renver/issues/new";
+pub(crate) const BUG: &str = "https://github.com/zParik/Renver/issues/new";
 
 static SAVED: &[u8] = include_bytes!("../assets/saved.wav");
 static FAILED: &[u8] = include_bytes!("../assets/failed.wav");
@@ -55,8 +57,8 @@ const NEWS: u32 = WM_APP;
 const ICON: u32 = WM_APP + 1;
 /// Enter or space on the icon.
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
-/// The save key among the hotkeys.
-const SAVE_KEY: i32 = 1;
+/// What to do when nothing records any more.
+const START_AGAIN: &str = "Renver stopped after a fault. Quit it from its menu and start it again";
 /// The timer that adds the icon again.
 const RETRY: usize = 1;
 
@@ -69,7 +71,7 @@ enum News {
     Failed(String),
     Tell(String),
     State(State),
-    SaveKey(Option<Combo>),
+    Keys([Option<Combo>; 2]),
     /// The session is over.
     Ended,
 }
@@ -108,8 +110,8 @@ impl Ui for Link {
         self.send(News::State(state.clone()));
     }
 
-    fn save_key(&self, key: Option<Combo>) {
-        self.send(News::SaveKey(key));
+    fn keys(&self, keys: [Option<Combo>; 2]) {
+        self.send(News::Keys(keys));
     }
 }
 
@@ -138,6 +140,12 @@ struct App {
     last_press: Cell<Option<Instant>>,
     last_sound: Cell<Option<Instant>>,
     menu_open: Cell<bool>,
+    /// The hotkeys as the config file has them, in the order of `Action::ALL`,
+    /// and which of them belong to another program.
+    keys: RefCell<[Option<Combo>; 2]>,
+    taken: Cell<[bool; 2]>,
+    /// The settings panel, from when it was first opened.
+    panel: RefCell<Option<Handle>>,
     quitting: Cell<bool>,
     /// The session is over. Something else may still hold its end of `events`.
     ended: Cell<bool>,
@@ -222,6 +230,9 @@ impl App {
             last_press: Cell::default(),
             last_sound: Cell::default(),
             menu_open: Cell::default(),
+            keys: RefCell::default(),
+            taken: Cell::default(),
+            panel: RefCell::default(),
             quitting: Cell::default(),
             ended: Cell::default(),
             // SAFETY: the name ends with a zero.
@@ -233,12 +244,10 @@ impl App {
     fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         match message {
             NEWS => self.news.try_iter().for_each(|news| self.hear(news)),
-            WM_HOTKEY if wparam.0 as i32 == SAVE_KEY => {
-                let mut last = self.last_press.get();
-                if counts(&mut last, Instant::now()) {
-                    self.send(Event::Save);
+            WM_HOTKEY => {
+                if let Some(action) = Action::ALL.into_iter().find(|action| hotkey_id(*action) == wparam.0 as i32) {
+                    self.pressed(action);
                 }
-                self.last_press.set(last);
             }
             // With version 4 of the icon the event is in the lower half, and
             // the place on the screen in the other argument.
@@ -284,6 +293,54 @@ impl App {
         true
     }
 
+    fn pressed(&self, action: Action) {
+        // Windows gives these keys to nobody else, so the panel cannot see them
+        // when the player presses them as the new ones.
+        if let Some(panel) = self.panel.borrow().as_ref().filter(|panel| panel.takes_keys())
+            && let Some(keys) = self.keys.borrow()[action as usize].clone()
+        {
+            return panel.press(keys);
+        }
+        match action {
+            Action::Save => {
+                let mut last = self.last_press.get();
+                if counts(&mut last, Instant::now()) {
+                    self.send(Event::Save);
+                }
+                self.last_press.set(last);
+            }
+            Action::Overlay => self.switch_panel(),
+        }
+    }
+
+    /// Opens the settings panel, or closes the open one.
+    fn switch_panel(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref().filter(|panel| panel.is_open()) {
+            return panel.close();
+        }
+        if self.quitting.get() {
+            return;
+        }
+        if self.ended.get() {
+            return self.notify("Renver", &sentence(START_AGAIN), NIIF_NONE, None);
+        }
+        let link = self.link.clone();
+        match overlay::open(front::now(), self.state.borrow().clone(), self.taken.get(), self.events.clone(), move |error| link.tell(&error)) {
+            Ok(panel) => drop(self.panel.replace(Some(panel))),
+            Err(error) => {
+                log!("the panel did not open: {error}");
+                self.notify("Renver", &format!("The settings panel did not open: {error}"), NIIF_NONE, None);
+            }
+        }
+    }
+
+    /// Tells the panel something, if it is open.
+    fn to_panel(&self, tell: impl FnOnce(&Handle)) {
+        if let Some(panel) = self.panel.borrow().as_ref().filter(|panel| panel.is_open()) {
+            tell(panel);
+        }
+    }
+
     fn hear(&self, news: News) {
         match news {
             News::Saved(path, note) => {
@@ -291,22 +348,32 @@ impl App {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
                 let text = note.map_or_else(|| file.to_string(), |note| format!("{file}\n{}", sentence(&note)));
                 self.notify("Clip saved", &text, NIIF_NOSOUND, Some(path.clone()));
+                self.to_panel(|panel| panel.note(&format!("saved {}", text.replace('\n', ". ")), false));
             }
             News::Failed(reason) => {
                 self.play(FAILED);
                 self.notify("Clip not saved", &sentence(&reason), NIIF_NOSOUND, None);
+                self.to_panel(|panel| panel.note(&sentence(&reason), true));
             }
-            News::Tell(text) => self.notify("Renver", &text, NIIF_NONE, None),
+            News::Tell(text) => {
+                self.notify("Renver", &text, NIIF_NONE, None);
+                self.to_panel(|panel| panel.note(&text, true));
+            }
             News::State(state) => {
+                self.to_panel(|panel| panel.state(&state));
                 self.state.replace(state);
                 self.notify_icon(NIM_MODIFY, &self.data(NIF_TIP | NIF_SHOWTIP));
             }
-            News::SaveKey(key) => self.set_key(SAVE_KEY, key),
+            News::Keys(keys) => {
+                self.set_keys(keys);
+                self.to_panel(|panel| panel.taken(self.taken.get()));
+            }
             // SAFETY: ends the loop of this thread.
             News::Ended if self.quitting.get() => unsafe { PostQuitMessage(0) },
             News::Ended => {
                 self.ended.set(true);
                 log!("the session ended by itself");
+                self.to_panel(Handle::close);
                 let clips = self.state.borrow().clips.clone();
                 self.hear(News::State(State { text: "Stopped by a fault. Please start Renver again".to_string(), clips, ..State::default() }));
                 let text = "Something went wrong. Quit Renver from its menu and start it again. \"Create report\" collects what is needed to find out why.";
@@ -319,7 +386,7 @@ impl App {
     /// of the save key gets an answer.
     fn send(&self, event: Event) {
         if (self.ended.get() || self.events.send(event).is_err()) && !self.quitting.get() {
-            self.link.failed("Renver stopped after a fault. Quit it from its menu and start it again");
+            self.link.failed(START_AGAIN);
         }
     }
 
@@ -330,6 +397,7 @@ impl App {
         if self.quitting.replace(true) {
             return !self.ended.get();
         }
+        self.to_panel(Handle::close);
         let waits = !self.ended.get() && self.events.send(Event::Quit).is_ok();
         if !waits {
             // SAFETY: ends the loop of this thread.
@@ -338,18 +406,33 @@ impl App {
         waits
     }
 
-    /// Gives a hotkey to Renver, or none, in place of the one it had.
-    fn set_key(&self, id: i32, key: Option<Combo>) {
-        // SAFETY: the window is of this thread. There may be no such key yet.
-        let _ = unsafe { UnregisterHotKey(Some(self.window), id) };
-        let Some(key) = key else { return };
+    /// Gives these hotkeys to Renver in place of the ones it had.
+    fn set_keys(&self, keys: [Option<Combo>; 2]) {
+        let before = self.keys.replace(keys.clone());
+        let changed = || Action::ALL.into_iter().filter(|action| before[*action as usize] != keys[*action as usize]);
+        // Both first, because one may take over the keys of the other.
+        for action in changed() {
+            // SAFETY: the window is of this thread. There may be no such key yet.
+            let _ = unsafe { UnregisterHotKey(Some(self.window), hotkey_id(action)) };
+        }
+        let mut taken = self.taken.get();
+        for action in changed() {
+            taken[action as usize] = keys[action as usize].as_ref().is_some_and(|key| !self.register(action, key));
+        }
+        self.taken.set(taken);
+    }
+
+    /// Whether Windows gave Renver the hotkey.
+    fn register(&self, action: Action, key: &Combo) -> bool {
         let mods = [(key.mods.ctrl, MOD_CONTROL), (key.mods.alt, MOD_ALT), (key.mods.shift, MOD_SHIFT), (key.mods.logo, MOD_WIN)];
         let mods = mods.into_iter().filter(|(held, _)| *held).fold(MOD_NOREPEAT, |all, (_, one)| HOT_KEY_MODIFIERS(all.0 | one.0));
-        // SAFETY: as above.
-        if let Err(error) = unsafe { RegisterHotKey(Some(self.window), id, mods, key.virtual_key()) } {
+        // SAFETY: the window is of this thread.
+        let given = unsafe { RegisterHotKey(Some(self.window), hotkey_id(action), mods, key.virtual_key()) };
+        if let Err(error) = &given {
             log!("{key} cannot be used: {error}");
-            self.notify("Renver", &key_taken(&key), NIIF_NONE, None);
+            self.notify("Renver", &key_taken(action, key), NIIF_NONE, None);
         }
+        given.is_ok()
     }
 
     fn open_menu(&self, at: POINT) {
@@ -546,9 +629,18 @@ fn counts(last: &mut Option<Instant>, now: Instant) -> bool {
     first
 }
 
+/// The number of a hotkey for Windows, which counts from 1.
+fn hotkey_id(action: Action) -> i32 {
+    action as i32 + 1
+}
+
 /// What to say when Windows does not give the key to Renver.
-fn key_taken(key: &Combo) -> String {
-    format!("{key} is used by another program. Set save_key in the config file, or save from the tray menu.")
+fn key_taken(action: Action, key: &Combo) -> String {
+    let way_out = match action {
+        Action::Save => "Set save_key in the config file, or save from the tray menu.",
+        Action::Overlay => "Set overlay_key in the config file to open the settings panel.",
+    };
+    format!("{key} is used by another program. {way_out}")
 }
 
 /// Copies `text` into a field of fixed size that ends with a zero.
@@ -586,11 +678,13 @@ mod tests {
 
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Shell::NIIF_NONE;
-    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_QUIT};
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_HOTKEY, WM_QUIT};
 
     use super::{App, News, counts, fill, key_taken, sentence};
+    use crate::hotkeys::Action;
     use crate::keys::Combo;
-    use crate::session::Event;
+    use crate::overlay::Handle;
+    use crate::session::{Event, State};
 
     /// Whether the loop of this thread is told to end.
     fn told_to_end() -> bool {
@@ -655,6 +749,52 @@ mod tests {
         }
     }
 
+    fn everything(mut heard: impl FnMut() -> Option<String>) -> Vec<String> {
+        std::iter::from_fn(|| heard()).collect()
+    }
+
+    #[test]
+    fn the_hotkeys_go_to_a_panel_that_waits_for_new_keys() {
+        for waits in [true, false] {
+            let (events, wishes) = mpsc::channel();
+            let app = App::new(events).unwrap();
+            app.keys.replace(["CTRL+F10", "CTRL+F9"].map(|key| Combo::parse(key).unwrap()));
+            let (panel, heard) = Handle::idle(waits);
+            app.panel.replace(Some(panel));
+            app.handle(WM_HOTKEY, WPARAM(1), LPARAM(0));
+            app.handle(WM_HOTKEY, WPARAM(2), LPARAM(0));
+            if waits {
+                assert_eq!(everything(heard), ["press CTRL+F10", "press CTRL+F9"]);
+                assert!(wishes.try_recv().is_err());
+            } else {
+                // The second press of the panel key closes the panel.
+                assert_eq!(everything(heard), ["close"]);
+                assert!(matches!(wishes.try_recv(), Ok(Event::Save)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_panel_hears_what_the_player_is_told() {
+        let app = App::new(mpsc::channel().0).unwrap();
+        let (panel, heard) = Handle::idle(false);
+        app.panel.replace(Some(panel));
+        app.hear(News::State(State { text: "Under test".to_string(), ..State::default() }));
+        app.hear(News::Tell("Paint is not running any more.".to_string()));
+        app.hear(News::Ended);
+        assert_eq!(everything(heard)[..3], ["state Under test", "note Paint is not running any more. true", "close"]);
+    }
+
+    #[test]
+    fn without_a_session_the_panel_key_says_so() {
+        let app = App::new(mpsc::channel().0).unwrap();
+        app.hear(News::Ended);
+        app.unshown.replace(None);
+        app.handle(WM_HOTKEY, WPARAM(2), LPARAM(0));
+        assert!(app.panel.borrow().is_none());
+        assert!(app.unshown.borrow().as_ref().is_some_and(|notice| notice.text.contains("start it again")));
+    }
+
     #[test]
     fn the_last_notification_is_kept_until_there_is_an_icon() {
         let app = App::new(mpsc::channel().0).unwrap();
@@ -675,8 +815,8 @@ mod tests {
     #[test]
     fn a_taken_key_is_named_with_what_to_do() {
         let key = |text| Combo::parse(text).unwrap().unwrap();
-        assert_eq!(key_taken(&key("ctrl + f10")), "CTRL+F10 is used by another program. Set save_key in the config file, or save from the tray menu.");
-        assert!(key_taken(&key("ALT+F8")).starts_with("ALT+F8 is used"));
+        assert_eq!(key_taken(Action::Save, &key("ctrl + f10")), "CTRL+F10 is used by another program. Set save_key in the config file, or save from the tray menu.");
+        assert_eq!(key_taken(Action::Overlay, &key("ALT+Z")), "ALT+Z is used by another program. Set overlay_key in the config file to open the settings panel.");
     }
 
     #[test]

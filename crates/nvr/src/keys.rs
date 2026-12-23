@@ -85,6 +85,12 @@ impl Combo {
         KEYS.iter().find(|(name, _)| *name == self.key).expect("`new` only takes names from the table").1
     }
 
+    /// The name in `KEYS` of a virtual-key code.
+    #[cfg(windows)]
+    pub fn name_of(code: u32) -> Option<&'static str> {
+        KEYS.iter().find(|(_, known)| *known == code).map(|(name, _)| *name)
+    }
+
     /// Reads the config-file form: modifiers and one key joined by `+`, in
     /// any letter case. An empty string means no hotkey.
     pub fn parse(text: &str) -> Result<Option<Self>, String> {

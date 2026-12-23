@@ -40,7 +40,7 @@ fn the_tray_passes_on_the_key_and_waits_for_the_session_to_end() {
         // SAFETY: the class name ends with a zero.
         let window = unsafe { FindWindowW(tray::CLASS, None) }.unwrap();
         ui.state(&State { text: "Under test".to_string(), ..State::default() });
-        ui.save_key(Combo::parse("CTRL+ALT+SHIFT+F24").unwrap());
+        ui.keys([Combo::parse("CTRL+ALT+SHIFT+F24").unwrap(), None]);
         // 20 presses at once are one.
         (0..20).for_each(|_| post(window, WM_HOTKEY, 1));
         // The key of nobody.

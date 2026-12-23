@@ -49,10 +49,19 @@ impl Watch {
     /// The program that was last in front and is neither Renver nor a part of
     /// the desktop. `None` when it has closed.
     pub fn last(&self) -> Option<Program> {
-        let window = LAST.get();
-        let (pid, exe) = program(window)?;
-        counts(&exe, &own()).then(|| Program { window, pid, exe: exe.into() })
+        recordable(LAST.get())
     }
+}
+
+/// The program that is in front now, on the same terms.
+pub fn now() -> Option<Program> {
+    // SAFETY: takes nothing.
+    recordable(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
+fn recordable(window: isize) -> Option<Program> {
+    let (pid, exe) = program(window)?;
+    counts(&exe, &own()).then(|| Program { window, pid, exe: exe.into() })
 }
 
 impl Drop for Watch {

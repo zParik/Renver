@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use toml_edit::{Array, DocumentMut, RawString, Value};
 
-use crate::config::{CODECS, Config, MAX_SECS, MIN_SECS};
+use crate::config::{CODECS, Config, MAX_SECS, MIN_SECS, Scope};
 use crate::games::{listed, plain};
 
 /// Some editors put it at the start of a file. TOML does not know it.
@@ -66,9 +66,19 @@ impl Settings {
     /// in the file and takes it out of `not_games`, or takes it out of `games`.
     /// A file that cannot be understood stays as it is.
     pub fn autodetect(&self, exe: &str, on: bool) -> Result<(), String> {
+        self.rewrite(|text| with_autodetect(text, exe, on))
+    }
+
+    /// Writes what the panel changed, as far as `scope` covers it. The rest of
+    /// the file stays as it is.
+    pub fn change(&self, config: &Config, scope: Scope) -> Result<(), String> {
+        self.rewrite(|text| Ok(with_line_ends_of(text, config.merged_into(text, scope)?)))
+    }
+
+    fn rewrite(&self, change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
         let text = read(&self.path).map_err(|(Unread::Blocked(error) | Unread::Encoding(error))| error)?;
         let bare = without_mark(&text);
-        let changed = with_autodetect(bare, exe, on).map_err(|error| self.named(error))?;
+        let changed = change(bare).map_err(|error| self.named(error))?;
         if changed == bare {
             return Ok(());
         }
@@ -142,6 +152,8 @@ fn defaults() -> String {
 
 # The key that saves a clip.
 #save_key = \"{}\"
+# The key that opens the settings panel over the game.
+#overlay_key = \"{}\"
 
 # Programs that are recorded although Renver does not know them as games, and
 # programs that never are. Write a file name, or a full path in single quotes:
@@ -157,6 +169,7 @@ fn defaults() -> String {
         config.output_dir,
         tracks.join(", "),
         config.save_key,
+        config.overlay_key,
     );
     text.replace('\n', "\r\n")
 }
@@ -236,16 +249,17 @@ fn with_autodetect(text: &str, exe: &str, on: bool) -> Result<String, String> {
             None => document["games"] = toml_edit::value(Array::from_iter([exe])),
         }
     }
-    let mut changed = document.to_string();
-    // The library writes its own line ends.
-    if text.contains("\r\n") {
-        changed = changed.replace("\r\n", "\n").replace('\n', "\r\n");
-    }
+    let changed = with_line_ends_of(text, document.to_string());
     match Config::parse(&changed) {
         Ok(written) if written == expected => Ok(changed),
         Ok(_) => Err("the settings did not survive being written".to_string()),
         Err(error) => Err(error),
     }
+}
+
+/// `changed` with the line ends of `text`: the library writes its own.
+fn with_line_ends_of(text: &str, changed: String) -> String {
+    if text.contains("\r\n") { changed.replace("\r\n", "\n").replace('\n', "\r\n") } else { changed }
 }
 
 /// A list in the file: each entry with the space and comments before it, and
@@ -317,7 +331,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Settings, create, ignored, one_line, with_autodetect};
-    use crate::config::Config;
+    use crate::config::{Config, Scope};
 
     const OSU: &str = r"C:\Games\osu!\osu!.exe";
 
@@ -458,6 +472,23 @@ mod tests {
             assert!(line.starts_with(r"C:\a\config.toml: line 2: ") && line.contains(reason) && !line.contains(['\n', '|', '^']), "{line}");
         }
         assert_eq!(one_line("a: fps must be between 1 and 240, not 1000"), "a: fps must be between 1 and 240, not 1000");
+    }
+
+    #[test]
+    fn a_change_from_the_panel_keeps_the_rest_of_the_file() {
+        let folder = Folder::new("panel");
+        folder.write("\u{feff}# mine\r\nfps = 30 # smooth\r\nrecord = \"always\"\r\ngames = ['C:\\a.exe']\r\n");
+        let mut settings = folder.settings();
+        settings.refresh();
+        let changed = Config { fps: 60, duration_secs: 45, ..settings.config.clone() };
+        settings.change(&changed, Scope::InPlace).unwrap();
+        assert_eq!(folder.read(), "\u{feff}# mine\r\nfps = 30 # smooth\r\nrecord = \"always\"\r\ngames = ['C:\\a.exe']\r\nduration_secs = 45\r\n");
+        settings.change(&changed, Scope::All).unwrap();
+        assert!(folder.read().contains("fps = 60 # smooth\r\nrecord = \"always\"\r\n"), "{}", folder.read());
+
+        folder.write("fps = \n");
+        assert!(settings.change(&changed, Scope::All).unwrap_err().contains("config.toml"));
+        assert_eq!(folder.read(), "fps = \n");
     }
 
     #[test]

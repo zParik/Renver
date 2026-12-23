@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use crate::config::Config;
+use crate::config::{Config, Scope};
 use crate::detectable::{self, List};
 use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
 use crate::keys::Combo;
@@ -50,13 +50,26 @@ pub enum Event {
     /// Record the program with this path whenever it runs, or no longer. Goes
     /// into the config file, and leaves alone what is being recorded.
     Autodetect(PathBuf, bool),
+    /// Write these settings into the config file, as far as the scope covers
+    /// them, and use them. Only `Scope::All` starts a recording over.
+    Change(Box<Config>, Scope, Done),
 }
 
+/// Told on the session's thread what became of a change, so it must not wait.
+pub type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
+
 /// What Renver does at the moment.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// In one line, for the player.
     pub text: String,
+    /// The same without the name of the game.
+    pub detail: String,
+    /// Seconds in the buffer, while something is recorded.
+    pub buffered: Option<u32>,
+    /// The settings of the config file, and those a recording runs with.
+    pub config: Config,
+    pub applied: Config,
     /// The program that is recorded, or about to be.
     pub program: Option<Recorded>,
     /// `games` of the config file.
@@ -67,6 +80,8 @@ pub struct State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
+    /// What the player knows it as.
+    pub name: String,
     /// Its full path.
     pub exe: String,
     /// Whether the player picked it. `Event::StopCapturing` ends only that.
@@ -85,8 +100,9 @@ pub trait Ui: Send + Sync {
     fn tell(&self, text: &str);
     /// What Renver does at the moment. Called when it changes.
     fn state(&self, state: &State);
-    /// The key that saves, at start and when it changes.
-    fn save_key(&self, key: Option<Combo>);
+    /// The hotkeys in the order of `Action::ALL`, at start and when one of them
+    /// changes. A state always comes before them.
+    fn keys(&self, keys: [Option<Combo>; 2]);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +385,9 @@ struct Session {
     saves: usize,
     /// What the player was last told.
     state: State,
-    save_key: Option<Option<Combo>>,
+    keys: Option<[Option<Combo>; 2]>,
+    /// The settings of the last recording that was started.
+    recorded_with: Config,
     /// Whether a game is followed. Read by the thread that keeps the list.
     busy: Arc<AtomicBool>,
 }
@@ -435,7 +453,8 @@ impl Session {
             named_ignored: false,
             saves: 0,
             state: State::default(),
-            save_key: None,
+            keys: None,
+            recorded_with: Config::default(),
             busy: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -446,6 +465,7 @@ impl Session {
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
             Note::From(Event::StopCapturing) => self.stop_capturing(),
             Note::From(Event::Autodetect(exe, on)) => self.autodetect(&exe.to_string_lossy(), on),
+            Note::From(Event::Change(config, scope, done)) => done(self.change(&config, scope)),
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
@@ -472,6 +492,7 @@ impl Session {
             Some(Ok(())) => {
                 log!("the config file was read");
                 self.known.clear();
+                self.fit_buffer();
                 if !std::mem::replace(&mut self.named_ignored, true) {
                     ignored(&self.settings.config).iter().for_each(|name| log!("{name} has no effect on Windows"));
                 }
@@ -482,11 +503,20 @@ impl Session {
             }
             None => {}
         }
-        // `Config` has checked the key.
-        let key = Combo::parse(&self.settings.config.save_key).ok().flatten();
-        if self.save_key.as_ref() != Some(&key) {
-            self.ui.save_key(key.clone());
-            self.save_key = Some(key);
+        self.report();
+        // `Config` has checked the keys.
+        let config = &self.settings.config;
+        let keys = [&config.save_key, &config.overlay_key].map(|key| Combo::parse(key).ok().flatten());
+        if self.keys.as_ref() != Some(&keys) {
+            self.ui.keys(keys.clone());
+            self.keys = Some(keys);
+        }
+    }
+
+    /// Gives a running recording the buffer length of the config file.
+    fn fit_buffer(&mut self) {
+        if let Stage::Running(recorder) = &mut self.stage {
+            recorder.set_window(self.settings.config.duration_secs);
         }
     }
 
@@ -600,6 +630,11 @@ impl Session {
         self.use_next_list();
         // Before the first look nobody knows whether a game runs.
         self.busy.store(self.libraries_at.is_none() || self.follow.game().is_some(), Ordering::Relaxed);
+        self.report();
+    }
+
+    /// Says how things are, if that is news.
+    fn report(&mut self) {
         let state = self.state();
         if state != self.state {
             self.ui.state(&state);
@@ -609,25 +644,47 @@ impl Session {
 
     fn state(&self) -> State {
         let config = &self.settings.config;
+        let recorder = if let Stage::Running(recorder) = &self.stage { Some(recorder) } else { None };
         let program = self.follow.game().map(|game| Recorded {
+            name: game.name.clone(),
             exe: game.exe.clone(),
             by_hand: self.follow.by_hand(),
             in_games: listed(&config.games, &plain(&game.exe)),
         });
-        State { text: self.describe(), program, games: config.games.clone(), clips: paths::clips(config) }
+        State {
+            text: self.describe(),
+            detail: self.detail(),
+            buffered: recorder.map(Recorder::buffered),
+            config: config.clone(),
+            applied: recorder.map_or(config, |_| &self.recorded_with).clone(),
+            program,
+            games: config.games.clone(),
+            clips: paths::clips(config),
+        }
     }
 
+    /// `detail` with the name of the game, unless it is about a failure.
     fn describe(&self) -> String {
         match (&self.stage, self.follow.game(), &self.attempts.failure) {
-            (Stage::Running(recorder), Some(game), _) => format!("{}: {}", game.name, recorder.status()),
+            (Stage::Running(_), Some(game), _) | (_, Some(game), None) => format!("{}: {}", game.name, self.detail()),
+            _ => self.detail(),
+        }
+    }
+
+    fn detail(&self) -> String {
+        match (&self.stage, self.follow.game(), &self.attempts.failure) {
+            (Stage::Running(recorder), Some(_), _) => recorder.status(),
             (_, Some(_), Some(error)) => format!("Cannot record: {error}"),
-            (_, Some(game), None) => format!("{}: the recording starts", game.name),
+            (_, Some(_), None) => "the recording starts".to_string(),
+            // Before the first look nobody knows whether a game runs.
+            (_, None, _) if self.libraries_at.is_none() => "Starting".to_string(),
             (_, None, _) => format!("Not recording, {NO_GAME}"),
         }
     }
 
     fn start(&mut self) {
         self.stage = Stage::Busy;
+        self.recorded_with = self.settings.config.clone();
         let (config, pids, round, notes) = (self.settings.config.clone(), self.pids(), self.round, self.notes.clone());
         std::thread::spawn(move || {
             let teller = notes.clone();
@@ -650,6 +707,7 @@ impl Session {
                 recorder.set_game(&self.pids());
                 self.attempts.started();
                 self.stage = Stage::Running(recorder);
+                self.fit_buffer();
             }
             Err(error) => {
                 log!("cannot record: {error}");
@@ -747,6 +805,28 @@ impl Session {
         }
     }
 
+    fn change(&mut self, config: &Config, scope: Scope) -> Result<String, String> {
+        self.settings.change(config, scope).map_err(|error| {
+            log!("the settings were not written: {error}");
+            one_line(&error)
+        })?;
+        self.read_settings();
+        let restarts = self.follow.game().is_some() && !matches!(self.stage, Stage::Idle) && self.recorded_with.needs_restart(&self.settings.config);
+        if scope != Scope::All {
+            return Ok(if restarts { "settings applied, except those that restart recording" } else { "settings applied" }.to_string());
+        }
+        // New settings are a reason to try now, also after a failure.
+        self.attempts.reset();
+        if !restarts {
+            return Ok("settings applied".to_string());
+        }
+        log!("the recording starts over with new settings");
+        // One that is just starting has the old settings.
+        self.round += 1;
+        self.stop_running();
+        Ok("settings applied, recording restarted with an empty buffer".to_string())
+    }
+
     /// Ends the recording, and waits for it and for clips that are still being
     /// written.
     fn quit(mut self, notes: &Receiver<Note>) {
@@ -778,6 +858,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use crate::config::{Config, Scope};
     use crate::detectable::List;
     use crate::games::Game;
     use crate::keys::Combo;
@@ -1116,8 +1197,8 @@ mod tests {
             self.add(format!("state {}", state.text));
         }
 
-        fn save_key(&self, key: Option<Combo>) {
-            self.add(format!("key {}", key.map(|key| key.spaced()).unwrap_or_default()));
+        fn keys(&self, keys: [Option<Combo>; 2]) {
+            self.add(format!("keys {}", keys.map(|key| key.map(|key| key.to_string()).unwrap_or_default()).join(" ")));
         }
     }
 
@@ -1172,7 +1253,7 @@ mod tests {
     fn a_save_without_a_game_fails_once() {
         let (notes, _) = told("save", "save_key = \"CTRL+F8\"\n", vec![Event::Save, Event::Quit]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
-        assert_eq!(notes.starting("key"), ["key CTRL + F8"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F8 CTRL+F9"]);
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
     }
 
@@ -1181,7 +1262,7 @@ mod tests {
         let (notes, _) = told("broken", "fps = 1000\n", vec![Event::Save, Event::Save, Event::Quit]);
         let told = notes.starting("tell");
         assert!(told.len() == 1 && told[0].contains("fps must be between 1 and 240, not 1000"), "{told:?}");
-        assert_eq!(notes.starting("key"), ["key CTRL + F10"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9"]);
     }
 
     #[test]
@@ -1216,7 +1297,7 @@ mod tests {
         assert_eq!(session.state().text, session.describe());
         assert!(session.state().clips.ends_with(r"Videos\clips"), "{:?}", session.state().clips);
 
-        let program = |by_hand, in_games| Some(Recorded { exe: game("a").exe, by_hand, in_games });
+        let program = |by_hand, in_games| Some(Recorded { name: "a".to_string(), exe: game("a").exe, by_hand, in_games });
         session.follow.scan(Instant::now(), &[game("a")]);
         assert_eq!(session.state().program, program(false, false));
         session.settings.config.games = vec!["A.EXE".to_string()];
@@ -1237,7 +1318,7 @@ mod tests {
         let round = session.round;
         for on in [true, false] {
             session.take(Note::From(Event::Autodetect(game("b").exe.into(), on)));
-            assert_eq!(session.state().program, Some(Recorded { exe: game("b").exe, by_hand: true, in_games: on }));
+            assert_eq!(session.state().program, Some(Recorded { name: "b".to_string(), exe: game("b").exe, by_hand: true, in_games: on }));
         }
         assert_eq!((session.round, notes.starting("tell").len()), (round, 0));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1249,6 +1330,105 @@ mod tests {
         let told = notes.starting("tell");
         assert_eq!(told.len(), 2);
         assert!(told.iter().all(|text| text.contains("config.toml: line 2: ") && !text.contains('\n')), "{told:?}");
+    }
+
+    /// Sends the session a change as the panel does. What it answered, and the
+    /// session after it.
+    fn change(session: &mut Session, config: Config, scope: Scope) -> Result<String, String> {
+        let (sender, answer) = mpsc::channel();
+        session.take(Note::From(Event::Change(Box::new(config), scope, Box::new(move |result| sender.send(result).unwrap()))));
+        answer.try_recv().unwrap()
+    }
+
+    /// A folder for a config file, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            Self(std::env::temp_dir().join(format!("renver-session-{name}-{}", std::process::id())))
+        }
+
+        fn session(&self) -> (Session, Arc<Notes>) {
+            let notes = Arc::new(Notes::default());
+            let (sender, _) = mpsc::channel();
+            (Session::new(&self.0.join("config.toml"), sender, notes.clone()), notes)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_change_in_place_is_written_and_leaves_the_recording_alone() {
+        let folder = Folder::new("in-place");
+        let (mut session, notes) = folder.session();
+        session.read_settings();
+        session.follow.scan(Instant::now(), &[game("a")]);
+        let round = session.round;
+        let wanted = Config { duration_secs: 45, fps: 30, overlay_key: "ALT+Z".to_string(), ..Config::default() };
+        assert_eq!(change(&mut session, wanted, Scope::InPlace).unwrap(), "settings applied");
+        let state = session.state();
+        assert_eq!((state.config.duration_secs, state.config.fps), (45, Config::default().fps));
+        assert_eq!(session.round, round, "the recording started over");
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9", "keys CTRL+F10 ALT+Z"]);
+    }
+
+    #[test]
+    fn a_change_of_the_picture_starts_the_recording_over() {
+        let folder = Folder::new("over");
+        let (mut session, _) = folder.session();
+        session.follow.scan(Instant::now(), &[game("a")]);
+        // As while a recording starts, which is then of no use any more.
+        session.stage = super::Stage::Busy;
+        session.attempts.failed(Instant::now(), "no encoder".to_string());
+        let round = session.round;
+        let wanted = Config { fps: 30, ..Config::default() };
+        assert!(change(&mut session, wanted.clone(), Scope::All).unwrap().contains("empty buffer"));
+        assert_eq!(session.state().config, wanted);
+        assert!(session.round > round);
+        assert!(session.attempts.due(Instant::now()), "it waits after a failure that the change may have ended");
+
+        // Nothing that a recording depends on.
+        let round = session.round;
+        session.recorded_with = wanted.clone();
+        assert_eq!(change(&mut session, Config { duration_secs: 45, ..wanted }, Scope::All).unwrap(), "settings applied");
+        assert_eq!(session.round, round);
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_written_is_answered_in_one_line() {
+        let folder = Folder::new("broken");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        std::fs::write(folder.0.join("config.toml"), "fps = \n").unwrap();
+        let (mut session, notes) = folder.session();
+        let error = change(&mut session, Config { fps: 30, ..Config::default() }, Scope::All).unwrap_err();
+        assert!(error.contains("line 1") && !error.contains('\n'), "{error}");
+        assert_eq!(std::fs::read_to_string(folder.0.join("config.toml")).unwrap(), "fps = \n");
+        assert_eq!(notes.starting("tell"), Vec::<String>::new(), "the panel says it already");
+    }
+
+    #[test]
+    fn the_state_says_what_the_panel_shows() {
+        let (mut session, _) = idle();
+        session.libraries_at = Some(Instant::now());
+        let state = session.state();
+        assert_eq!((state.detail.as_str(), state.buffered), ("Not recording, no game is running", None));
+        assert_eq!((state.text.as_str(), state.config, state.applied), (state.detail.as_str(), Config::default(), Config::default()));
+        session.follow.scan(Instant::now(), &[game("a")]);
+        let state = session.state();
+        assert_eq!((state.text.as_str(), state.detail.as_str()), ("a: the recording starts", "the recording starts"));
+        assert_eq!(state.program.unwrap().name, "a");
+    }
+
+    #[test]
+    fn the_settings_are_known_before_the_keys() {
+        let (notes, _) = told("order", "fps = 30\n", vec![Event::Quit]);
+        let kinds: Vec<String> = notes.0.lock().unwrap().iter().map(|note| note.split(' ').next().unwrap().to_string()).collect();
+        assert_eq!(kinds, ["state", "keys"]);
+        assert_eq!(notes.starting("state"), ["state Starting"]);
     }
 
     #[test]

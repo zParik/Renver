@@ -163,8 +163,18 @@ impl Recorder {
     /// One line for the tray menu.
     pub fn status(&self) -> String {
         let (width, height) = self.video.size;
-        let held = self.shared.ring.lock().unwrap().buffered_secs().min(f64::from(self.window_secs)).round();
-        format!("Recording {width}x{height} at {} FPS, {held} of {} s", self.video.fps, self.window_secs)
+        format!("Recording {width}x{height} at {} FPS, {} of {} s", self.video.fps, self.buffered(), self.window_secs)
+    }
+
+    /// Seconds in the buffer.
+    pub fn buffered(&self) -> u32 {
+        self.shared.ring.lock().unwrap().buffered_secs().min(f64::from(self.window_secs)).round() as u32
+    }
+
+    /// Changes the length of the buffer while it is in use.
+    pub fn set_window(&mut self, secs: u32) {
+        self.window_secs = secs;
+        self.shared.ring.lock().unwrap().set_window(secs);
     }
 
     /// Writes the current buffer to a new clip in the folder of `game`, on a

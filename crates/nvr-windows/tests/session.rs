@@ -70,7 +70,7 @@ impl Ui for Notes {
         self.add(format!("state {}", state.text));
     }
 
-    fn save_key(&self, _: Option<Combo>) {}
+    fn keys(&self, _: [Option<Combo>; 2]) {}
 }
 
 /// A session with a config file of its own, ended when dropped.

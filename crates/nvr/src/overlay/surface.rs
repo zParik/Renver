@@ -5,10 +5,14 @@
 //! into and passes it pointer and keyboard input. The panel itself (`App`)
 //! knows nothing about the windowing system. The one backend so far is
 //! `layer_shell`, for Wayland compositors with the wlr-layer-shell protocol.
+//! The Windows version shares what is not under a `cfg` and has a window of its
+//! own.
 
+#[cfg(not(windows))]
 use std::os::fd::RawFd;
 use std::time::Instant;
 
+#[cfg(not(windows))]
 use super::layer_shell;
 use crate::keys::Mods;
 
@@ -94,6 +98,7 @@ pub trait App {
 
     /// File descriptors to watch for the app. `wake` is called when one
     /// becomes readable.
+    #[cfg(not(windows))]
     fn wake_fds(&self) -> Vec<RawFd>;
 
     /// When `wake` should be called next, whatever else happens.
@@ -107,6 +112,7 @@ pub trait App {
 }
 
 /// How to show the panel.
+#[cfg(not(windows))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
     /// Name of the output to show the panel on. The compositor picks one
@@ -116,12 +122,14 @@ pub struct Options {
     pub no_keyboard: bool,
 }
 
+#[cfg(not(windows))]
 pub trait Backend {
     /// Shows the panel and runs it until it closes.
     fn run(self: Box<Self>, app: &mut dyn App) -> Result<(), String>;
 }
 
 /// Picks the backend for the running session.
+#[cfg(not(windows))]
 pub fn open(options: &Options) -> Result<Box<dyn Backend>, String> {
     Ok(Box::new(layer_shell::LayerShell::open(options)?))
 }

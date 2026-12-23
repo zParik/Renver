@@ -4,15 +4,21 @@
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
+#[cfg(not(windows))]
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
+#[cfg(not(windows))]
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
+#[cfg(not(windows))]
 pub const WIDTH: f32 = 2.0 * PAD + 2.0 * SIDE + GUTTER;
+// The Windows version has nothing for the right side yet.
+#[cfg(windows)]
+pub const WIDTH: f32 = 2.0 * PAD + SIDE;
 /// Space between the panel's edge and its content.
 const PAD: f32 = 36.0;
 /// Width of each of the two sides the settings are split over. What a clip
@@ -762,6 +768,7 @@ impl Panel {
     }
 
     /// Size of the input overlay on the small screen.
+    #[cfg(not(windows))]
     fn small_inputs(&self) -> (f32, f32) {
         let scale = self.small_screen().1 / picture::FRAME_HEIGHT;
         (picture::WIDTH * scale, picture::HEIGHT * scale)
@@ -772,11 +779,18 @@ impl Panel {
     }
 
     /// Moves the overlay's middle to a point of the panel.
+    #[cfg(not(windows))]
     fn set_position_at(&mut self, x: f32, y: f32) -> bool {
         let Some(screen) = self.scene.stop(Stop::Position) else { return false };
         let inputs = self.small_inputs();
         let share = |at: f32, length: f32, inputs: f32| ((at - inputs / 2.0) / (length - inputs).max(1.0) * 100.0).round().clamp(0.0, 100.0) as u8;
         self.set_position([share(x - screen.x, screen.w, inputs.0), share(y - screen.y, screen.h, inputs.1)])
+    }
+
+    /// The Windows version has no small screen yet.
+    #[cfg(windows)]
+    fn set_position_at(&mut self, _: f32, _: f32) -> bool {
+        false
     }
 
     /// The next corner of the screen, clockwise from the one the overlay is
@@ -973,7 +987,10 @@ impl Panel {
         match (&info.picked, source) {
             (Some(_), "window") => Some(("Records only the window you picked", false)),
             (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
+            #[cfg(not(windows))]
             _ => crate::window::hint(source),
+            #[cfg(windows)]
+            _ => None,
         }
     }
 
@@ -1030,34 +1047,39 @@ impl Panel {
         y += 1.0 + 24.0;
 
         // The left side.
+        #[cfg(not(windows))]
         let top = y;
         let right = PAD + SIDE;
         let running = &self.applied;
-        sketch.label(y, "Record");
-        match self.lock() {
-            // Nothing to press: what runs, when that is known, and why.
-            Some((always, why)) => {
-                let mut x = COLUMN;
-                if always {
-                    let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
-                    sketch.pill(rect, PINK);
-                    sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
-                    x = rect.right() + 12.0;
+        // The Windows version always records during games.
+        #[cfg(not(windows))]
+        {
+            sketch.label(y, "Record");
+            match self.lock() {
+                // Nothing to press: what runs, when that is known, and why.
+                Some((always, why)) => {
+                    let mut x = COLUMN;
+                    if always {
+                        let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
+                        sketch.pill(rect, PINK);
+                        sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
+                        x = rect.right() + 12.0;
+                    }
+                    sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
                 }
-                sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
+                None => {
+                    let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
+                    sketch.choices(y, Stop::Record, modes.collect());
+                }
             }
-            None => {
-                let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
-                sketch.choices(y, Stop::Record, modes.collect());
+            y += CONTROL + 6.0;
+            // The line is kept free while nothing records, so the controls below
+            // do not move when a recording starts.
+            if let Some((note, problem)) = self.source_note() {
+                sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
             }
+            y += 18.0 + 16.0;
         }
-        y += CONTROL + 6.0;
-        // The line is kept free while nothing records, so the controls below
-        // do not move when a recording starts.
-        if let Some((note, problem)) = self.source_note() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
-        }
-        y += 18.0 + 16.0;
 
         let (offer, text) = self.capture_offer();
         if let Some(offer) = offer {
@@ -1185,81 +1207,84 @@ impl Panel {
             }
             y += ROW - CONTROL - 6.0;
         }
-        let left_end = y;
+        #[cfg(not(windows))]
+        {
+            let left_end = y;
 
-        // The right side.
-        y = top;
-        sketch.side = RIGHT_SIDE;
-        let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
-        sketch.label(y, "Input overlay");
-        match self.inputs_hint() {
-            Some(why) => {
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            // The right side.
+            y = top;
+            sketch.side = RIGHT_SIDE;
+            let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+            sketch.label(y, "Input overlay");
+            match self.inputs_hint() {
+                Some(why) => {
+                    sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+                }
+                None => {
+                    sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+                }
             }
-            None => {
-                sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+            if self.places_inputs() {
+                y += CONTROL + 6.0;
+                let problem = match &self.daemon {
+                    Daemon::Running(info) => info.input_problem.as_deref(),
+                    _ => None,
+                };
+                let (note, ink) = match problem {
+                    Some(problem) => (capitalized(problem), PALE_PINK),
+                    None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
+                };
+                y = sketch.note(column, y, right - column, ink, &note) + 8.0;
+                let (width, height) = self.small_screen();
+                let screen = Rect::new(column, y, width, height);
+                let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
+                sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
+                let (w, h) = self.small_inputs();
+                let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
+                sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
+                sketch.control(Control::Position, screen);
+                sketch.scene.stops.push((Stop::Position, screen));
+                sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
+                y += height + ROW - CONTROL;
+                sketch.label(y, "Overlay theme");
+                let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
+                sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
             }
-        }
-        if self.places_inputs() {
-            y += CONTROL + 6.0;
-            let problem = match &self.daemon {
-                Daemon::Running(info) => info.input_problem.as_deref(),
-                _ => None,
-            };
-            let (note, ink) = match problem {
-                Some(problem) => (capitalized(problem), PALE_PINK),
-                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
-            };
-            y = sketch.note(column, y, right - column, ink, &note) + 8.0;
-            let (width, height) = self.small_screen();
-            let screen = Rect::new(column, y, width, height);
-            let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
-            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
-            let (w, h) = self.small_inputs();
-            let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
-            sketch.control(Control::Position, screen);
-            sketch.scene.stops.push((Stop::Position, screen));
-            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
-            y += height + ROW - CONTROL;
-            sketch.label(y, "Overlay theme");
-            let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
-            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
-        }
-        y += ROW;
+            y += ROW;
 
-        sketch.label(y, "Auto-compress");
-        match self.compress_hint() {
-            Some(why) => {
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+            sketch.label(y, "Auto-compress");
+            match self.compress_hint() {
+                Some(why) => {
+                    sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
+                }
+                None => {
+                    sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
+                }
             }
-            None => {
-                sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
-            }
-        }
-        if self.compresses() {
-            let size = self.config.compress_size_mb;
-            if let Some(secs) = good_secs(size) {
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
+            if self.compresses() {
+                let size = self.config.compress_size_mb;
+                if let Some(secs) = good_secs(size) {
+                    sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
+                    y += 18.0;
+                }
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
                 y += 18.0;
+                y += ROW;
+                sketch.label(y, "Fit into");
+                sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
+                y += ROW;
+                sketch.label(y, "Encode on");
+                let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
+                sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
+                y += ROW + 18.0;
+                sketch.label(y, "Original");
+                sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
             }
-            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
-            y += 18.0;
             y += ROW;
-            sketch.label(y, "Fit into");
-            sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
-            y += ROW;
-            sketch.label(y, "Encode on");
-            let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
-            sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
-            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
-            y += ROW + 18.0;
-            sketch.label(y, "Original");
-            sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
-        }
-        y += ROW;
 
-        y = y.max(left_end);
+            y = y.max(left_end);
+        }
         let right = WIDTH - PAD;
 
         y += 10.0;
@@ -1523,7 +1548,10 @@ impl Panel {
         match stop {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
+            #[cfg(not(windows))]
             Stop::Record => self.lock().is_none(),
+            #[cfg(windows)]
+            Stop::Record => false,
             Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
@@ -1657,7 +1685,12 @@ impl Panel {
     }
 }
 
-#[cfg(test)]
+// The rows and texts differ, and with them the tests.
+#[cfg(all(test, windows))]
+#[path = "../../../nvr-windows/src/overlay/panel_tests.rs"]
+mod tests;
+
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
