@@ -15,6 +15,27 @@ pub struct AVCUDADeviceContext {
     pub cuda_ctx: *mut std::ffi::c_void,
 }
 
+/// Hands every packet that the encoder `context` has finished to `sink`.
+/// `what` starts the error message.
+///
+/// # Safety
+/// `context` is an opened encoder and `packet` an allocated packet.
+pub unsafe fn drain(context: *mut AVCodecContext, packet: *mut AVPacket, what: &str, mut sink: impl FnMut(&AVPacket, &[u8])) -> Result<(), String> {
+    loop {
+        // SAFETY: the caller vouches for both pointers. The data is only read
+        // while the packet holds it.
+        unsafe {
+            let code = avcodec_receive_packet(context, packet);
+            if code == AVERROR_EAGAIN || code == AVERROR_EOF {
+                return Ok(());
+            }
+            check(code, what)?;
+            sink(&*packet, std::slice::from_raw_parts((*packet).data, (*packet).size as usize));
+            av_packet_unref(packet);
+        }
+    }
+}
+
 /// Turns a negative FFmpeg return code into an error message.
 pub fn check(code: i32, what: &str) -> Result<i32, String> {
     if code >= 0 {

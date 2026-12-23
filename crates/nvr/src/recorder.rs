@@ -100,25 +100,18 @@ impl Recorder {
         let streams = (|| {
             let video = {
                 let (config, shared) = (config.clone(), shared.clone());
-                spawn(&mut threads, move |ready| video::run(config, shared, ready))?
+                spawn(&mut threads, shared, "recording", move |shared, ready| video::run(&config, shared, ready))?
             };
             let params = if tracks.is_empty() {
                 Vec::new()
             } else {
                 let (tracks, shared) = (tracks.clone(), shared.clone());
-                spawn(&mut threads, move |ready| audio::run(tracks, shared, ready))?
+                spawn(&mut threads, shared, "audio capture", move |shared, ready| audio::run(&tracks, shared, ready)).map_err(|error| format!("cannot capture audio: {error}"))?
             };
             Ok(Streams { video, audio: tracks.iter().copied().zip(params).collect() })
         })();
-        let recorder = |streams| Self {
-            shared: shared.clone(),
-            streams: Arc::new(streams),
-            threads: Vec::new(),
-            output_dir: config.output_dir(),
-            window_secs: config.duration_secs,
-        };
         match streams {
-            Ok(streams) => Ok(Self { threads, ..recorder(streams) }),
+            Ok(streams) => Ok(Self { shared, streams: Arc::new(streams), threads, output_dir: config.output_dir(), window_secs: config.duration_secs }),
             Err(error) => {
                 shared.stop.store(true, Ordering::Relaxed);
                 for thread in threads {
@@ -200,10 +193,28 @@ impl Recorder {
 }
 
 /// Starts a capture thread and waits until it reports that it works, or why
-/// it does not.
-fn spawn<T: Send + 'static>(threads: &mut Vec<JoinHandle<()>>, run: impl FnOnce(Sender<Result<T, String>>) + Send + 'static) -> Result<T, String> {
+/// it does not. `run` takes the sender out to report that it works. A later
+/// failure goes to the log, with `what` for the thing that stopped, and ends
+/// the whole session.
+fn spawn<T: Send + 'static>(
+    threads: &mut Vec<JoinHandle<()>>,
+    shared: Arc<Shared>,
+    what: &'static str,
+    run: impl FnOnce(&Arc<Shared>, &mut Option<Sender<Result<T, String>>>) -> Result<(), String> + Send + 'static,
+) -> Result<T, String> {
     let (ready, started) = mpsc::channel();
-    threads.push(std::thread::spawn(move || run(ready)));
+    threads.push(std::thread::spawn(move || {
+        let mut ready = Some(ready);
+        if let Err(error) = run(&shared, &mut ready) {
+            match ready {
+                Some(ready) => {
+                    let _ = ready.send(Err(error));
+                }
+                None => eprintln!("nvr: {what} stopped: {error}"),
+            }
+            shared.stop.store(true, Ordering::Relaxed);
+        }
+    }));
     started.recv().unwrap_or_else(|_| Err("a capture thread crashed".to_string()))
 }
 
@@ -233,6 +244,11 @@ fn clip_path(dir: &Path) -> PathBuf {
         libc::strftime(text.as_mut_ptr().cast(), text.len(), c"Replay_%Y-%m-%d_%H-%M-%S".as_ptr(), &tm)
     };
     let stem = String::from_utf8_lossy(&text[..len]).into_owned();
+    free_path(dir, &stem)
+}
+
+/// `stem.mp4` in `dir`, or with a number after `stem` when that is taken.
+pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.mp4"));
     let mut copy = 2;
     while path.exists() {

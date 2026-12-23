@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+use crate::config;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Launcher {
     Steam,
@@ -121,7 +123,7 @@ fn vdf_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> +
 
 /// Folders where a Steam client keeps its data: the native one, then Flatpak.
 fn steam_roots() -> Vec<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = config::home();
     vec![home.join(".steam/steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")]
 }
 
@@ -143,9 +145,7 @@ fn steam_title(app_id: &str, roots: &[PathBuf]) -> Option<String> {
 
 /// Folders where Heroic keeps its data: the native one, then Flatpak.
 fn heroic_roots() -> Vec<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".config"), PathBuf::from);
-    vec![config.join("heroic"), home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic")]
+    vec![config::xdg_dir("XDG_CONFIG_HOME", ".config").join("heroic"), config::home().join(".var/app/com.heroicgameslauncher.hgl/config/heroic")]
 }
 
 /// The `title` of the entry whose `app_name` is `app_name`, wherever it is

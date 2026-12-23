@@ -29,8 +29,9 @@ mod video;
 mod window;
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -106,11 +107,8 @@ extern "C" fn on_signal(_signal: libc::c_int) {
 /// Sends `Event::Quit` when the daemon gets SIGTERM, SIGINT or SIGHUP, so
 /// that it can take its hotkeys back out of the compositor before it exits.
 fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
-    let mut pipe = [0; 2];
-    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(format!("cannot create a pipe: {}", std::io::Error::last_os_error()));
-    }
-    QUIT_PIPE.store(pipe[1], Ordering::Relaxed);
+    let (mut woken, waker) = std::io::pipe().map_err(|e| format!("cannot create a pipe: {e}"))?;
+    QUIT_PIPE.store(waker.into_raw_fd(), Ordering::Relaxed);
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -124,9 +122,9 @@ fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
         }
     }
     std::thread::spawn(move || {
-        let mut byte = 0u8;
-        while unsafe { libc::read(pipe[0], (&mut byte as *mut u8).cast(), 1) } != 1 {}
-        let _ = events.send(Event::Quit);
+        if woken.read_exact(&mut [0]).is_ok() {
+            let _ = events.send(Event::Quit);
+        }
     });
     Ok(())
 }
@@ -225,9 +223,9 @@ impl Daemon {
         }
     }
 
-    /// Starts recording when there is something to record and nothing does yet.
+    /// Starts recording unless it runs already or failed a moment ago.
     fn start_if_due(&mut self) {
-        if !self.wanted() || self.recorder.is_some() || Instant::now() < self.retry_at {
+        if self.recorder.is_some() || Instant::now() < self.retry_at {
             return;
         }
         match Recorder::start(&self.config, self.one_window()) {
@@ -408,11 +406,7 @@ impl Daemon {
 fn daemon(always: bool) -> Result<(), String> {
     let config = Config::load()?;
     let path = ipc::socket_path();
-    if UnixStream::connect(&path).is_ok() {
-        return Err("the daemon is already running".to_string());
-    }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    let listener = ipc::claim(&path)?.ok_or("the daemon is already running")?;
 
     let (events, inbox) = mpsc::channel();
     quit_on_signals(events.clone())?;

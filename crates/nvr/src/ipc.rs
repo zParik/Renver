@@ -3,8 +3,8 @@
 //! connection.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 
 /// The user's runtime folder, where sockets live.
 pub fn runtime_dir() -> PathBuf {
@@ -15,9 +15,26 @@ pub fn socket_path() -> PathBuf {
     runtime_dir().join("nvr.sock")
 }
 
+/// Where the Hyprland this process runs under has its sockets.
+pub fn hyprland_dir() -> Option<PathBuf> {
+    let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|value| !value.is_empty())?;
+    Some(runtime_dir().join("hypr").join(signature))
+}
+
+/// Listens on the socket at `path`. `None` when a running program does so
+/// already.
+pub fn claim(path: &Path) -> Result<Option<UnixListener>, String> {
+    if UnixStream::connect(path).is_ok() {
+        return Ok(None);
+    }
+    // Nothing answers, so a socket file here is left over.
+    let _ = std::fs::remove_file(path);
+    UnixListener::bind(path).map(Some).map_err(|e| format!("cannot create {}: {e}", path.display()))
+}
+
 /// Sends `request` to the Unix socket at `path` and returns everything it
 /// answers.
-pub fn exchange(path: &std::path::Path, request: &str) -> std::io::Result<String> {
+pub fn exchange(path: &Path, request: &str) -> std::io::Result<String> {
     let mut stream = UnixStream::connect(path)?;
     stream.write_all(request.as_bytes())?;
     let mut reply = String::new();

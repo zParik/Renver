@@ -1,10 +1,10 @@
 [package]
 name = "nvr-input-helper"
-version = "0.1.5-alpha"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Renver: the helper that reads the keys of the input overlay"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/zParik/Renver"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 libc = "0.2"

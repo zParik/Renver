@@ -1,6 +1,6 @@
 //! User settings, read from `~/.config/nvr/config.toml`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Value};
@@ -35,6 +35,10 @@ impl Track {
             Track::Mic => "mic",
             Track::Discord => "discord",
         }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|track| track.key() == key)
     }
 
     /// Name of the track inside a clip.
@@ -140,6 +144,11 @@ pub struct Config {
 /// The sizes a small copy can be made for: the upload limits of Discord.
 pub const COMPRESS_SIZES: [u32; 3] = [10, 50, 500];
 
+/// Limits of `duration_secs` and `bitrate_mbps`.
+pub const MIN_SECS: u32 = 5;
+pub const MAX_SECS: u32 = 300;
+pub const MAX_BITRATE: u32 = 300;
+
 pub const CODECS: [&str; 3] = ["h264", "hevc", "av1"];
 
 /// The values of `record`: only while a game runs, or all the time.
@@ -183,17 +192,31 @@ impl Default for Config {
     }
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+/// The folder that the XDG setting `variable` names, else `fallback` in the
+/// home folder.
+pub fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(variable).filter(|dir| !dir.is_empty()).map_or_else(|| home().join(fallback), PathBuf::from)
+}
+
+/// Writes `text` to `path` and creates its folder if there is none. The text is
+/// written beside the file and renamed, so a reader never sees half of it.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, path)
 }
 
 impl Config {
     pub fn path() -> PathBuf {
-        match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-            _ => home().join(".config"),
-        }
-        .join("nvr/config.toml")
+        xdg_dir("XDG_CONFIG_HOME", ".config").join("nvr/config.toml")
     }
 
     /// Loads the config file. A missing file means default settings.
@@ -211,14 +234,14 @@ impl Config {
         if !RECORD_MODES.contains(&config.record.as_str()) {
             return Err(format!("record must be games or always, not {}", config.record));
         }
-        if !(5..=300).contains(&config.duration_secs) {
-            return Err(format!("duration_secs must be between 5 and 300, not {}", config.duration_secs));
+        if !(MIN_SECS..=MAX_SECS).contains(&config.duration_secs) {
+            return Err(format!("duration_secs must be between {MIN_SECS} and {MAX_SECS}, not {}", config.duration_secs));
         }
         if !(1..=240).contains(&config.fps) {
             return Err(format!("fps must be between 1 and 240, not {}", config.fps));
         }
-        if !(1..=300).contains(&config.bitrate_mbps) {
-            return Err(format!("bitrate_mbps must be between 1 and 300, not {}", config.bitrate_mbps));
+        if !(1..=MAX_BITRATE).contains(&config.bitrate_mbps) {
+            return Err(format!("bitrate_mbps must be between 1 and {MAX_BITRATE}, not {}", config.bitrate_mbps));
         }
         if !CODECS.contains(&config.codec.as_str()) {
             return Err(format!("codec must be h264, hevc or av1, not {}", config.codec));
@@ -266,11 +289,11 @@ impl Config {
     /// with `new`. The buffer length, the output folder, the
     /// input overlay and the small copies change in place.
     pub fn needs_restart(&self, new: &Config) -> bool {
-        (self.fps, self.bitrate_mbps, &self.codec, &self.monitor, &self.audio_tracks) != (new.fps, new.bitrate_mbps, &new.codec, &new.monitor, &new.audio_tracks)
+        self.clone().with_recording_of(new) != *self
     }
 
-    /// `self` with the settings that `needs_restart` looks at taken from
-    /// `other`: what `self` asks for that a recording running with `other`
+    /// `self` with the settings that restart a recording taken from `other`:
+    /// what `self` asks for that a recording running with `other`
     /// can take without starting again.
     pub fn with_recording_of(mut self, other: &Config) -> Config {
         (self.fps, self.bitrate_mbps) = (other.fps, other.bitrate_mbps);
@@ -357,12 +380,7 @@ impl Config {
         if merged == text {
             return Ok(());
         }
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(failed)?;
-        }
-        // Written beside the file and renamed, so a reader never sees half of it.
-        let partial = path.with_extension("toml.partial");
-        std::fs::write(&partial, merged).and_then(|()| std::fs::rename(&partial, &path)).map_err(failed)
+        write_whole(&path, &merged).map_err(failed)
     }
 
     pub fn output_dir(&self) -> PathBuf {

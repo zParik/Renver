@@ -31,8 +31,8 @@ pub struct Window {
     pub id: u64,
     /// Process that owns the window, 0 when the desktop does not know it.
     pub pid: u32,
-    /// Connector of the monitor the window is on, for example `HDMI-A-1`.
-    pub monitor: String,
+    /// The desktop's number for the monitor the window is on.
+    pub monitor: i64,
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
@@ -44,6 +44,9 @@ pub struct Window {
 pub trait Desktop: Send {
     /// The windows that are open now.
     fn windows(&mut self) -> Result<Vec<Window>, String>;
+
+    /// Connector of the monitor that `window` is on, for example `HDMI-A-1`.
+    fn monitor(&mut self, window: &Window) -> Option<String>;
 
     /// Binds what `Names` needs on the capture connection.
     fn names(&self, globals: &GlobalList, queue: &QueueHandle<State>) -> Result<Box<dyn Names>, String>;
@@ -174,14 +177,15 @@ impl Source {
 }
 
 /// The line the settings panel shows under its Record row for the `source`
-/// value of an `info` reply. Each fits on one line of the panel.
-pub fn hint(key: &str) -> Option<&'static str> {
+/// value of an `info` reply, and whether that source is a fallback. Each fits
+/// on one line of the panel.
+pub fn hint(key: &str) -> Option<(&'static str, bool)> {
     match key {
-        "window" => Some("Records the game's window only"),
-        "waiting" => Some("Records black until the game opens a window"),
-        "screen" => Some("Records the whole screen"),
-        "no_window" => Some("Whole screen: the game has shown no window"),
-        "unsupported" => Some("Whole screen: this desktop cannot record one window"),
+        "window" => Some(("Records the game's window only", false)),
+        "waiting" => Some(("Records black until the game opens a window", false)),
+        "screen" => Some(("Records the whole screen", false)),
+        "no_window" => Some(("Whole screen: the game has shown no window", true)),
+        "unsupported" => Some(("Whole screen: this desktop cannot record one window", true)),
         _ => None,
     }
 }
@@ -226,7 +230,7 @@ mod tests {
     use super::*;
 
     fn window(id: u64, pid: u32, size: (u32, u32), fullscreen: bool, focused: bool) -> Window {
-        Window { id, pid, monitor: "DP-1".to_string(), width: size.0, height: size.1, fullscreen, focused }
+        Window { id, pid, monitor: 0, width: size.0, height: size.1, fullscreen, focused }
     }
 
     fn chosen(windows: &[Window], games: &[u32]) -> Option<u64> {
@@ -349,11 +353,11 @@ mod tests {
     fn the_panel_has_a_line_for_every_source() {
         let sources = [Source::Window, Source::Waiting, Source::Screen, Source::NoWindow, Source::Unsupported(Arc::from("x"))];
         for source in &sources {
-            assert!(hint(source.key()).is_some(), "{source:?}");
+            assert_eq!(hint(source.key()).map(|(_, fallback)| fallback), Some(source.is_fallback()), "{source:?}");
         }
-        assert_eq!(hint(Source::Window.key()), Some("Records the game's window only"));
-        assert_eq!(hint(Source::Screen.key()), Some("Records the whole screen"));
-        assert_eq!(hint("unsupported"), Some("Whole screen: this desktop cannot record one window"));
+        assert_eq!(hint(Source::Window.key()), Some(("Records the game's window only", false)));
+        assert_eq!(hint(Source::Screen.key()), Some(("Records the whole screen", false)));
+        assert_eq!(hint("unsupported"), Some(("Whole screen: this desktop cannot record one window", true)));
         assert_eq!(hint(""), None);
     }
 }

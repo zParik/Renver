@@ -5,7 +5,7 @@
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
-use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, RECORD_MODES, Scope, Theme, Track};
+use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
@@ -44,10 +44,7 @@ const KNOB: f32 = 20.0;
 const KNOB_START: f32 = PAD + KNOB / 2.0;
 const KNOB_TRAVEL: f32 = SIDE - KNOB;
 
-pub const MIN_SECS: u32 = 5;
-pub const MAX_SECS: u32 = 300;
 pub const STEP_SECS: u32 = 5;
-const MAX_BITRATE: u32 = 300;
 /// Frame rates offered. The one in the config file is added when it is not
 /// among them.
 const FPS_CHOICES: [u32; 5] = [30, 60, 120, 144, 240];
@@ -223,9 +220,9 @@ impl Info {
                 Some(("fps", value)) => info.fps = value.parse().ok(),
                 Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
                 Some(("codec", value)) => info.codec = CODECS.contains(&value).then(|| value.to_string()),
-                Some(("audio_tracks", value)) => info.audio_tracks = value.split(',').filter(|name| !name.is_empty()).map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect(),
+                Some(("audio_tracks", value)) => info.audio_tracks = value.split(',').filter(|name| !name.is_empty()).map(Track::from_key).collect(),
                 // A newer daemon may list tracks that this panel does not know.
-                Some(("known_tracks", value)) => info.known_tracks = Some(value.split(',').filter_map(|name| Track::ALL.into_iter().find(|track| track.key() == name)).collect()),
+                Some(("known_tracks", value)) => info.known_tracks = Some(value.split(',').filter_map(Track::from_key).collect()),
                 Some(("record", value)) => info.record = RECORD_MODES.contains(&value).then(|| value.to_string()),
                 Some(("always", value)) => info.always = value == "true",
                 Some(("buffered", value)) => info.buffered = value.parse().ok(),
@@ -432,6 +429,51 @@ impl Sketch<'_> {
         }
         self.scene.stops.push((stop, Rect::new(column, y, x - 4.0 - column, CONTROL)));
     }
+
+    /// `choices` for a setting that is never staged: `current` is the one
+    /// that is taken.
+    fn plain_choices<T: PartialEq + Copy, S: Into<String>>(&mut self, y: f32, stop: Stop, control: fn(T) -> Control, current: T, options: impl IntoIterator<Item = (T, S)>) {
+        let choices = options.into_iter().map(|(option, text)| (control(option), text.into(), if option == current { Mark::On } else { Mark::Off }));
+        self.choices(y, stop, choices.collect());
+    }
+
+    /// An outlined button.
+    fn button(&mut self, stop: Stop, control: Control, rect: Rect, text: &str) {
+        self.ring(rect, 1.0, if self.hovers(control) { WHITE } else { LINE });
+        self.centered(Face::SemiBold, 14.0, rect, WHITE, text);
+        self.control(control, rect);
+        self.scene.stops.push((stop, rect));
+    }
+
+    /// Small text in up to three lines below `y`. Returns where it ends.
+    fn note(&mut self, x: f32, mut y: f32, width: f32, color: Color, text: &str) -> f32 {
+        for line in self.fonts.wrap(Face::Regular, 13.0, text, width, 3) {
+            self.text(Face::Regular, 13.0, x, y + 9.0, color, &line);
+            y += 18.0;
+        }
+        y
+    }
+}
+
+/// Sets `value` and says whether that changed it.
+fn change<T: PartialEq>(value: &mut T, new: T) -> bool {
+    let changed = *value != new;
+    *value = new;
+    changed
+}
+
+/// Applies a changed setting that never restarts recording.
+fn apply_if(changed: bool, effects: &mut Vec<Effect>) {
+    if changed {
+        effects.push(Effect::Apply(Scope::InPlace));
+    }
+}
+
+/// `apply_if` for a setting that is still moving.
+fn apply_soon_if(changed: bool, effects: &mut Vec<Effect>) {
+    if changed {
+        effects.push(Effect::ApplySoon(Scope::InPlace));
+    }
 }
 
 /// How a choice or a toggle stands.
@@ -550,29 +592,20 @@ impl Panel {
         if !waits || self.lock().is_some() {
             self.config.record = self.applied.record.clone();
         }
-        if self.lock().is_some() && self.focus == Some(Stop::Record) {
-            self.focus = Some(Stop::Length);
-        }
-        // The controls of the input overlay may be gone now.
-        if (self.focus == Some(Stop::Inputs) && self.inputs_hint().is_some()) || (matches!(self.focus, Some(Stop::Position | Stop::Theme)) && !self.places_inputs()) {
-            self.focus = Some(Stop::Key(Action::Save));
-        }
-        if self.focus == Some(Stop::Cancel) && self.copies() == 0 {
-            self.focus = Some(Stop::Close);
-        }
-        // And so may those of the small copies.
-        if self.focus == Some(Stop::Compress) && self.compress_hint().is_some() || matches!(self.focus, Some(Stop::Size | Stop::Encoder | Stop::Original)) && !self.compresses() {
-            self.focus = Some(Stop::Key(Action::Save));
-        }
         // A track that the daemon does not know leaves the panel's settings,
         // so that no write names it.
         if self.lacks_discord() {
             self.config.audio_tracks.retain(|track| *track != Track::Discord);
-            if self.focus == Some(Stop::Track(Track::Discord)) {
-                self.focus = Some(Stop::Key(Action::Save));
-            }
         }
         self.settle();
+        // The control that had the focus may be gone now.
+        if let Some(stop) = self.focus.filter(|stop| !self.shown(*stop)) {
+            self.focus = Some(match stop {
+                Stop::Record => Stop::Length,
+                Stop::Cancel => Stop::Close,
+                _ => Stop::Key(Action::Save),
+            });
+        }
         self.rebuild();
     }
 
@@ -583,7 +616,7 @@ impl Panel {
 
     /// A setting that can wait differs from what is in effect.
     fn differs(&self) -> bool {
-        self.in_effect() != self.config
+        self.mode_differs() || self.applied.needs_restart(&self.config)
     }
 
     /// The mode in the panel is not the one the daemon runs with.
@@ -675,12 +708,8 @@ impl Panel {
         (picture::WIDTH * scale, picture::HEIGHT * scale)
     }
 
-    fn set_inputs(&mut self, on: bool) -> bool {
-        std::mem::replace(&mut self.config.input_overlay, on) != on
-    }
-
     fn set_position(&mut self, position: [u8; 2]) -> bool {
-        std::mem::replace(&mut self.config.input_overlay_position, position) != position
+        change(&mut self.config.input_overlay_position, position)
     }
 
     /// Moves the overlay's middle to a point of the panel.
@@ -806,7 +835,7 @@ impl Panel {
 
     /// The staged settings start the recording over once they are applied.
     fn restarts(&self) -> bool {
-        self.guards() && self.config.clone().with_recording_of(&self.applied) != self.config
+        self.guards() && self.applied.needs_restart(&self.config)
     }
 
     /// What applying the staged settings costs, in words.
@@ -857,15 +886,14 @@ impl Panel {
         }
     }
 
-    /// The headline, the game, the detail below them, and whether the
-    /// recording light is on.
-    fn status(&self) -> (&'static str, String, String, bool) {
+    /// The headline, the game, and the detail below them.
+    fn status(&self) -> (&'static str, String, String) {
         match &self.daemon {
-            Daemon::Unknown => ("Idle", String::new(), String::new(), false),
-            Daemon::NotRunning => ("Daemon not running", String::new(), "Start it with: nvr daemon. Settings are saved now and apply when it starts.".to_string(), false),
+            Daemon::Unknown => ("Idle", String::new(), String::new()),
+            Daemon::NotRunning => ("Daemon not running", String::new(), "Start it with: nvr daemon. Settings are saved now and apply when it starts.".to_string()),
             Daemon::Running(info) => {
                 let detail = capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status));
-                (if info.recording { "Recording" } else { "Idle" }, info.game.clone(), detail, info.recording)
+                (if info.recording { "Recording" } else { "Idle" }, info.game.clone(), detail)
             }
         }
     }
@@ -883,7 +911,7 @@ impl Panel {
     fn source_note(&self) -> Option<(&'static str, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         let source = info.source.as_deref().filter(|_| info.recording)?;
-        Some((crate::window::hint(source)?, matches!(source, "no_window" | "unsupported")))
+        crate::window::hint(source)
     }
 
     fn compose(&self) -> Scene {
@@ -895,15 +923,12 @@ impl Panel {
 
         sketch.text(Face::Wordmark, 34.0, PAD, y + 18.0, WHITE, "Renver");
         let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
-        sketch.ring(close, 1.0, if sketch.hovers(Control::Close) { WHITE } else { LINE });
-        sketch.centered(Face::SemiBold, 14.0, close, WHITE, "Close");
-        sketch.control(Control::Close, close);
-        sketch.scene.stops.push((Stop::Close, close));
+        sketch.button(Stop::Close, Control::Close, close, "Close");
         y += 36.0 + 18.0;
 
-        let (headline, game, detail, lit) = self.status();
+        let (headline, game, detail) = self.status();
         let light = Rect::new(PAD, y + 5.0, 10.0, 10.0);
-        if lit {
+        if self.recording() {
             sketch.pill(light, PINK);
         } else {
             sketch.ring(light, 2.0, WHITE);
@@ -926,10 +951,7 @@ impl Panel {
         }
         if copies > 0 {
             let cancel = Rect::new((end + 20.0).max(COLUMN), y - 4.0, button, 28.0);
-            sketch.ring(cancel, 1.0, if sketch.hovers(Control::Cancel) { WHITE } else { LINE });
-            sketch.centered(Face::SemiBold, 14.0, cancel, WHITE, CANCEL);
-            sketch.control(Control::Cancel, cancel);
-            sketch.scene.stops.push((Stop::Cancel, cancel));
+            sketch.button(Stop::Cancel, Control::Cancel, cancel, CANCEL);
             sketch.text(Face::Regular, 13.0, cancel.right() + 12.0, y + 10.0, GREY, &left);
         }
         y += 20.0 + 8.0;
@@ -1074,10 +1096,7 @@ impl Panel {
                 false => self.key_note(action),
             };
             if let Some((note, problem)) = note {
-                for line in fonts.wrap(Face::Regular, 13.0, &note, right - COLUMN, 3) {
-                    sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, &line);
-                    y += 18.0;
-                }
+                y = sketch.note(COLUMN, y, right - COLUMN, if problem { PALE_PINK } else { GREY }, &note);
             }
             y += ROW - CONTROL - 6.0;
         }
@@ -1093,11 +1112,7 @@ impl Panel {
                 sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             }
             None => {
-                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
-                    let chosen = on == self.config.input_overlay;
-                    (Control::Inputs(on), text.to_string(), Mark::of(chosen, chosen))
-                });
-                sketch.choices(y, Stop::Inputs, marks.into());
+                sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
             }
         }
         if self.places_inputs() {
@@ -1110,11 +1125,7 @@ impl Panel {
                 Some(problem) => (capitalized(problem), PALE_PINK),
                 None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
             };
-            for line in fonts.wrap(Face::Regular, 13.0, &note, right - column, 3) {
-                sketch.text(Face::Regular, 13.0, column, y + 9.0, ink, &line);
-                y += 18.0;
-            }
-            y += 8.0;
+            y = sketch.note(column, y, right - column, ink, &note) + 8.0;
             let (width, height) = self.small_screen();
             let screen = Rect::new(column, y, width, height);
             let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
@@ -1127,16 +1138,10 @@ impl Panel {
             sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
             y += height + ROW - CONTROL;
             sketch.label(y, "Overlay theme");
-            let themes = Theme::ALL.map(|theme| {
-                let chosen = theme == self.config.input_overlay_theme;
-                let text = if theme == Theme::Standard { "Standard" } else { "Custom" };
-                (Control::Theme(theme), text.to_string(), Mark::of(chosen, chosen))
-            });
-            sketch.choices(y, Stop::Theme, themes.into());
-            y += ROW;
-        } else {
-            y += ROW;
+            let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
+            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
         }
+        y += ROW;
 
         sketch.label(y, "Auto-compress");
         match self.compress_hint() {
@@ -1144,11 +1149,7 @@ impl Panel {
                 sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             }
             None => {
-                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
-                    let chosen = on == self.config.compress;
-                    (Control::Compress(on), text.to_string(), Mark::of(chosen, chosen))
-                });
-                sketch.choices(y, Stop::Compress, marks.into());
+                sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
             }
         }
         if self.compresses() {
@@ -1161,27 +1162,15 @@ impl Panel {
             y += 18.0;
             y += ROW;
             sketch.label(y, "Fit into");
-            let sizes = COMPRESS_SIZES.map(|size| {
-                let chosen = size == self.config.compress_size_mb;
-                (Control::Size(size), format!("{size} MB"), Mark::of(chosen, chosen))
-            });
-            sketch.choices(y, Stop::Size, sizes.into());
+            sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
             y += ROW;
             sketch.label(y, "Encode on");
-            let encoders = Encoder::ALL.map(|encoder| {
-                let chosen = encoder == self.config.compress_encoder;
-                let text = if encoder == Encoder::Cpu { "CPU" } else { "GPU" };
-                (Control::Encoder(encoder), text.to_string(), Mark::of(chosen, chosen))
-            });
-            sketch.choices(y, Stop::Encoder, encoders.into());
+            let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
+            sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
             sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
             y += ROW + 18.0;
             sketch.label(y, "Original");
-            let kept = [(true, "Keep"), (false, "Discard")].map(|(keep, text)| {
-                let chosen = keep == self.config.keep_original;
-                (Control::Original(keep), text.to_string(), Mark::of(chosen, chosen))
-            });
-            sketch.choices(y, Stop::Original, kept.into());
+            sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
         }
         y += ROW;
 
@@ -1210,10 +1199,7 @@ impl Panel {
             sketch.control(Control::Apply, apply);
             sketch.scene.stops.push((Stop::Apply, apply));
             let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, "Discard changes") + 36.0, CONTROL + 4.0);
-            sketch.ring(discard, 1.0, if sketch.hovers(Control::Discard) { WHITE } else { LINE });
-            sketch.centered(Face::SemiBold, 14.0, discard, WHITE, "Discard changes");
-            sketch.control(Control::Discard, discard);
-            sketch.scene.stops.push((Stop::Discard, discard));
+            sketch.button(Stop::Discard, Control::Discard, discard, "Discard changes");
             y += apply.h + 22.0;
         }
 
@@ -1343,9 +1329,7 @@ impl Panel {
             }
             Control::Length => {
                 self.drag = Some(control);
-                if self.set_length_at(x) {
-                    effects.push(Effect::ApplySoon(Scope::InPlace));
-                }
+                apply_soon_if(self.set_length_at(x), effects);
             }
             Control::Fps(fps) => {
                 if fps != self.config.fps {
@@ -1368,42 +1352,15 @@ impl Panel {
                 toggle_track(&mut self.config.audio_tracks, track);
                 self.changed_recording(false, effects);
             }
-            Control::Inputs(on) => {
-                if self.set_inputs(on) {
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
-            Control::Theme(theme) => {
-                if theme != self.config.input_overlay_theme {
-                    self.config.input_overlay_theme = theme;
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
-            Control::Compress(on) => {
-                if std::mem::replace(&mut self.config.compress, on) != on {
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
-            Control::Size(size) => {
-                if std::mem::replace(&mut self.config.compress_size_mb, size) != size {
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
-            Control::Encoder(encoder) => {
-                if std::mem::replace(&mut self.config.compress_encoder, encoder) != encoder {
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
-            Control::Original(keep) => {
-                if std::mem::replace(&mut self.config.keep_original, keep) != keep {
-                    effects.push(Effect::Apply(Scope::InPlace));
-                }
-            }
+            Control::Inputs(on) => apply_if(change(&mut self.config.input_overlay, on), effects),
+            Control::Theme(theme) => apply_if(change(&mut self.config.input_overlay_theme, theme), effects),
+            Control::Compress(on) => apply_if(change(&mut self.config.compress, on), effects),
+            Control::Size(size) => apply_if(change(&mut self.config.compress_size_mb, size), effects),
+            Control::Encoder(encoder) => apply_if(change(&mut self.config.compress_encoder, encoder), effects),
+            Control::Original(keep) => apply_if(change(&mut self.config.keep_original, keep), effects),
             Control::Position => {
                 self.drag = Some(control);
-                if self.set_position_at(x, y) {
-                    effects.push(Effect::ApplySoon(Scope::InPlace));
-                }
+                apply_soon_if(self.set_position_at(x, y), effects);
             }
             Control::Apply => effects.push(Effect::Restart),
             Control::Discard => self.discard(),
@@ -1417,32 +1374,50 @@ impl Panel {
 
     /// Left and right arrows on the focused stop.
     fn adjust(&mut self, by: i32, effects: &mut Vec<Effect>) {
-        if self.focus == Some(Stop::Length) {
-            if self.step_length(by) {
-                effects.push(Effect::ApplySoon(Scope::InPlace));
+        let neighbour = match self.focus {
+            Some(Stop::Length) => return apply_soon_if(self.step_length(by), effects),
+            Some(Stop::Position) => {
+                let [x, y] = self.config.input_overlay_position;
+                return apply_soon_if(self.set_position([(x as i32 + by * 5).clamp(0, 100) as u8, y]), effects);
             }
-            return;
-        }
-        if self.focus == Some(Stop::Record) {
-            if let Some(mode) = Self::step_choice(&RECORD_MODES, &self.config.record.as_str(), by) {
-                self.config.record = mode.to_string();
-                self.changed_mode(effects);
+            Some(Stop::Record) => {
+                if let Some(mode) = Self::step_choice(&RECORD_MODES, &self.config.record.as_str(), by) {
+                    self.config.record = mode.to_string();
+                    self.changed_mode(effects);
+                }
+                return;
             }
-            return;
-        }
-        if self.focus == Some(Stop::Inputs) {
-            if self.set_inputs(by > 0) {
-                effects.push(Effect::Apply(Scope::InPlace));
+            // The arrows can pass several values on the way to the one that
+            // is wanted, so unlike a click they do not apply each at once.
+            Some(Stop::Bitrate) => {
+                if self.step_bitrate(by) {
+                    self.changed_recording(true, effects);
+                }
+                return;
             }
-            return;
-        }
-        if self.focus == Some(Stop::Theme) {
-            if let Some(theme) = Self::step_choice(&Theme::ALL, &self.config.input_overlay_theme, by) {
-                self.press(Control::Theme(theme), 0.0, 0.0, effects);
+            Some(Stop::Fps) => {
+                if let Some(fps) = Self::step_choice(&fps_choices(self.config.fps), &self.config.fps, by) {
+                    self.config.fps = fps;
+                    self.changed_recording(true, effects);
+                }
+                return;
             }
-            return;
-        }
-        let compress = match self.focus {
+            Some(Stop::Codec) => {
+                if let Some(codec) = Self::step_choice(&CODECS, &self.config.codec.as_str(), by) {
+                    self.config.codec = codec.to_string();
+                    self.changed_recording(true, effects);
+                }
+                return;
+            }
+            Some(Stop::Track(track)) => {
+                let offered: Vec<Track> = Track::ALL.into_iter().filter(|track| self.offers(*track)).collect();
+                if let Some(next) = Self::step_choice(&offered, &track, by) {
+                    self.focus = Some(Stop::Track(next));
+                }
+                return;
+            }
+            Some(Stop::Inputs) => Some(Control::Inputs(by > 0)),
+            Some(Stop::Theme) => Self::step_choice(&Theme::ALL, &self.config.input_overlay_theme, by).map(Control::Theme),
             Some(Stop::Compress) => Some(Control::Compress(by > 0)),
             Some(Stop::Size) => Self::step_choice(&COMPRESS_SIZES, &self.config.compress_size_mb, by).map(Control::Size),
             Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
@@ -1450,59 +1425,28 @@ impl Panel {
             Some(Stop::Original) => Some(Control::Original(by < 0)),
             _ => None,
         };
-        if let Some(control) = compress {
-            return self.press(control, 0.0, 0.0, effects);
-        }
-        if self.focus == Some(Stop::Position) {
-            let [x, y] = self.config.input_overlay_position;
-            if self.set_position([(x as i32 + by * 5).clamp(0, 100) as u8, y]) {
-                effects.push(Effect::ApplySoon(Scope::InPlace));
-            }
-            return;
-        }
-        let changed = match self.focus {
-            Some(Stop::Bitrate) => self.step_bitrate(by),
-            Some(Stop::Fps) => match Self::step_choice(&fps_choices(self.config.fps), &self.config.fps, by) {
-                Some(fps) => {
-                    self.config.fps = fps;
-                    true
-                }
-                None => false,
-            },
-            Some(Stop::Codec) => match Self::step_choice(&CODECS, &self.config.codec.as_str(), by) {
-                Some(codec) => {
-                    self.config.codec = codec.to_string();
-                    true
-                }
-                None => false,
-            },
-            Some(Stop::Track(track)) => {
-                let offered: Vec<Track> = Track::ALL.into_iter().filter(|track| self.offers(*track)).collect();
-                if let Some(next) = Self::step_choice(&offered, &track, by) {
-                    self.focus = Some(Stop::Track(next));
-                }
-                false
-            }
-            _ => false,
-        };
-        if changed {
-            self.changed_recording(true, effects);
+        if let Some(control) = neighbour {
+            self.press(control, 0.0, 0.0, effects);
         }
     }
 
-    fn move_focus(&mut self, by: i32) {
-        let shown = |stop: &Stop| match stop {
+    /// Whether `stop` is on the panel at the moment.
+    fn shown(&self, stop: Stop) -> bool {
+        match stop {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
             Stop::Record => self.lock().is_none(),
-            Stop::Track(track) => self.offers(*track),
+            Stop::Track(track) => self.offers(track),
             Stop::Inputs => self.inputs_hint().is_none(),
             Stop::Position | Stop::Theme => self.places_inputs(),
             Stop::Compress => self.compress_hint().is_none(),
             Stop::Size | Stop::Encoder | Stop::Original => self.compresses(),
             _ => true,
-        };
-        let stops: Vec<Stop> = STOPS.into_iter().filter(shown).collect();
+        }
+    }
+
+    fn move_focus(&mut self, by: i32) {
+        let stops: Vec<Stop> = STOPS.into_iter().filter(|stop| self.shown(*stop)).collect();
         let count = stops.len() as i32;
         let next = match self.focus.and_then(|stop| stops.iter().position(|other| *other == stop)) {
             Some(at) => (at as i32 + by).rem_euclid(count),
@@ -1548,27 +1492,24 @@ impl Panel {
             Key::Left => self.adjust(-1, effects),
             Key::Right => self.adjust(1, effects),
             Key::Home | Key::End if self.focus == Some(Stop::Length) => {
-                if self.set_length(if press.key == Key::Home { MIN_SECS } else { MAX_SECS } as i64) {
-                    effects.push(Effect::ApplySoon(Scope::InPlace));
-                }
+                apply_soon_if(self.set_length(if press.key == Key::Home { MIN_SECS } else { MAX_SECS } as i64), effects);
             }
-            Key::Enter | Key::Space => match self.focus {
-                Some(Stop::Track(track)) => self.press(Control::Track(track), 0.0, 0.0, effects),
-                Some(Stop::Key(action)) => self.press(Control::Key(action), 0.0, 0.0, effects),
-                Some(Stop::Inputs) => self.press(Control::Inputs(!self.config.input_overlay), 0.0, 0.0, effects),
-                Some(Stop::Compress) => self.press(Control::Compress(!self.config.compress), 0.0, 0.0, effects),
-                Some(Stop::Position) => {
-                    if self.next_corner() {
-                        effects.push(Effect::ApplySoon(Scope::InPlace));
-                    }
-                }
-                Some(Stop::Apply) => effects.push(Effect::Restart),
-                Some(Stop::Discard) => self.discard(),
-                Some(Stop::Save) => effects.push(Effect::SaveClip),
-                Some(Stop::Close) => effects.push(Effect::Close),
-                Some(Stop::Cancel) => effects.push(Effect::CancelCopies),
-                _ => {}
-            },
+            Key::Enter | Key::Space => {
+                let control = match self.focus {
+                    Some(Stop::Position) => return apply_soon_if(self.next_corner(), effects),
+                    Some(Stop::Track(track)) => Control::Track(track),
+                    Some(Stop::Key(action)) => Control::Key(action),
+                    Some(Stop::Inputs) => Control::Inputs(!self.config.input_overlay),
+                    Some(Stop::Compress) => Control::Compress(!self.config.compress),
+                    Some(Stop::Apply) => Control::Apply,
+                    Some(Stop::Discard) => Control::Discard,
+                    Some(Stop::Save) => Control::Save,
+                    Some(Stop::Close) => Control::Close,
+                    Some(Stop::Cancel) => Control::Cancel,
+                    _ => return,
+                };
+                self.press(control, 0.0, 0.0, effects);
+            }
             _ => {}
         }
     }
@@ -1584,9 +1525,7 @@ impl Panel {
                     Some(_) => self.set_length_at(x),
                     None => false,
                 };
-                if moved {
-                    effects.push(Effect::ApplySoon(Scope::InPlace));
-                }
+                apply_soon_if(moved, &mut effects);
                 self.hover = self.drag.or_else(|| self.scene.hit(x, y));
             }
             Input::PointerLeave => self.hover = None,
@@ -2100,9 +2039,9 @@ mod tests {
     #[test]
     fn the_status_names_the_game_and_the_daemon() {
         let mut panel = panel();
-        assert_eq!(panel.status(), ("Recording", "Hollow Knight Silksong".to_string(), "HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB".to_string(), true));
+        assert_eq!(panel.status(), ("Recording", "Hollow Knight Silksong".to_string(), "HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB".to_string()));
         panel.set_daemon(Daemon::Running(Info::parse("state=idle\ngame=\nstatus=not recording, no game is running")));
-        assert_eq!(panel.status(), ("Idle", String::new(), "Not recording, no game is running".to_string(), false));
+        assert_eq!(panel.status(), ("Idle", String::new(), "Not recording, no game is running".to_string()));
         panel.set_daemon(Daemon::NotRunning);
         assert_eq!(panel.status().0, "Daemon not running");
     }

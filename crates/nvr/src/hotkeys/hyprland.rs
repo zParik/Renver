@@ -68,8 +68,7 @@ fn lua_string(text: &str) -> String {
 impl Hyprland {
     /// The Hyprland this process runs under, if there is one and it answers.
     pub fn connect() -> Option<Self> {
-        let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").filter(|value| !value.is_empty())?;
-        let folder = ipc::runtime_dir().join("hypr").join(signature);
+        let folder = ipc::hyprland_dir()?;
         let socket = folder.join(".socket.sock");
         let mut request: Request = Box::new(move |text| ipc::exchange(&socket, text).map_err(|e| e.to_string()));
         // A Hyprland from before Lua configs does not know this request and

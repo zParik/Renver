@@ -140,16 +140,7 @@ impl Encoder {
             }
             (*self.frame).pts = pts;
             check(ffi::avcodec_send_frame(self.context, self.frame), "audio encoder rejected a frame")?;
-            loop {
-                let code = ffi::avcodec_receive_packet(self.context, self.packet);
-                if code == ffi::AVERROR_EAGAIN || code == ffi::AVERROR_EOF {
-                    return Ok(());
-                }
-                check(code, "audio encoder failed")?;
-                let packet = &*self.packet;
-                sink(packet.pts, packet.duration, std::slice::from_raw_parts(packet.data, packet.size as usize));
-                ffi::av_packet_unref(self.packet);
-            }
+            ffi::drain(self.context, self.packet, "audio encoder failed", |packet, data| sink(packet.pts, packet.duration, data))
         }
     }
 }
@@ -358,23 +349,9 @@ fn format_pod() -> Vec<u8> {
         .into_inner()
 }
 
-/// Runs until `shared.stop` is set or capture fails. Reports the codec
-/// parameters of every track through `ready` once, or the reason capture could
-/// not start.
-pub fn run(tracks: Vec<Track>, shared: Arc<Shared>, ready: Sender<Result<Vec<CodecParams>, String>>) {
-    let mut ready = Some(ready);
-    if let Err(error) = capture(&tracks, &shared, &mut ready) {
-        match ready.take() {
-            Some(ready) => {
-                let _ = ready.send(Err(format!("cannot capture audio: {error}")));
-            }
-            None => eprintln!("nvr: audio capture stopped: {error}"),
-        }
-        shared.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-fn capture(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Result<Vec<CodecParams>, String>>>) -> Result<(), String> {
+/// Runs until `shared.stop` is set or capture fails. Takes `ready` to report
+/// the codec parameters of every track through it, once capture works.
+pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Result<Vec<CodecParams>, String>>>) -> Result<(), String> {
     let pipewire = |error: pw::Error| format!("PipeWire: {error}");
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(pipewire)?;

@@ -1,10 +1,10 @@
 [package]
 name = "nvr-kms-helper"
-version = "0.1.5-alpha"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Renver: the helper that reads screen buffers from KMS"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/zParik/Renver"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 drm = "0.15.0"
