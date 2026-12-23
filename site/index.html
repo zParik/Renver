@@ -4,13 +4,60 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="6oEq_tf1xUqrzgPqAeHx71kW3eQKscvp-yzKYCR2a14" />
-<title>Renver: instant replay for Linux games</title>
-<meta name="description" content="Renver holds the last few minutes of your game in memory and writes them to a clip when you press a key. For Linux, encoded on NVIDIA GPUs.">
+<title>Renver: ShadowPlay-style instant replay for Linux games</title>
+<meta name="description" content="Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs and Hyprland.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
-<meta property="og:title" content="Renver: instant replay for Linux games">
+<meta property="og:title" content="Renver: ShadowPlay-style instant replay for Linux games">
 <meta property="og:description" content="Clip it after it happens. A replay buffer for Linux games, encoded on the GPU.">
 <meta property="og:type" content="website">
+<meta property="og:url" content="https://zparik.github.io/Renver/">
+<meta property="og:site_name" content="Renver">
+<meta property="og:image" content="https://zparik.github.io/Renver/social.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Renver, instant replay for Linux games. A guitarist in black against a pink light.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://zparik.github.io/Renver/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Renver",
+  "alternateName": "nvr",
+  "description": "Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs and Hyprland.",
+  "url": "https://zparik.github.io/Renver/",
+  "image": "https://zparik.github.io/Renver/social.png",
+  "applicationCategory": "MultimediaApplication",
+  "applicationSubCategory": "Game recorder",
+  "operatingSystem": "Linux",
+  "softwareVersion": "0.1.4-alpha",
+  "softwareRequirements": "NVIDIA GPU with NVENC, PipeWire, FFmpeg",
+  "downloadUrl": "https://github.com/zParik/Renver/releases",
+  "releaseNotes": "https://github.com/zParik/Renver/releases",
+  "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+  "isAccessibleForFree": true,
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "author": {
+    "@type": "Person",
+    "name": "zParik",
+    "url": "https://github.com/zParik"
+  },
+  "sameAs": "https://github.com/zParik/Renver",
+  "featureList": [
+    "Replay buffer of 5 seconds to 5 minutes, held in memory",
+    "Starts by itself with Steam, Heroic and Lutris games",
+    "H.264, HEVC and AV1 encoding with NVENC",
+    "Separate audio tracks for the game, Discord, the microphone and everything else",
+    "Records the game's window only on Hyprland",
+    "Optional keyboard and mouse overlay in the clips"
+  ]
+}
+</script>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
