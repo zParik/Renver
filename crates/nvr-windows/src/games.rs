@@ -1,9 +1,11 @@
 //! Which running program is a game, and what it is called.
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use crate::config::Config;
 use crate::detectable::List;
+use crate::front;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
@@ -42,8 +44,11 @@ pub fn game_of(exe: &str, class: &str, libraries: &Libraries, list: Option<&List
         // Game Bar's list holds paths, and one Java runs both a game and tools.
         .or_else(|| {
             let known = !java && libraries.game_bar.iter().any(|known| plain(known) == path);
-            (known || listed(&config.games, &path)).then(|| stem(exe))
+            known.then(|| stem(exe))
         })
+        // Called as when the player picks it, or its clips would end up in two
+        // folders.
+        .or_else(|| listed(&config.games, &path).then(|| front::name(Path::new(exe))))
         .or_else(|| list?.name_of(exe).map(str::to_string))?;
     Some(Game { name, exe: exe.to_string() })
 }
@@ -118,9 +123,12 @@ pub(crate) fn stem(exe: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{Game, Libraries, game_of, is_tool, listed, plain};
     use crate::config::Config;
     use crate::detectable::List;
+    use crate::front;
 
     const HOLLOW: &str = r"D:\SteamLibrary\steamapps\common\Hollow Knight\hollow_knight.exe";
 
@@ -311,6 +319,22 @@ mod tests {
         let zomboid = r"D:\SteamLibrary\steamapps\common\Zomboid\jre\bin\javaw.exe";
         for class in ["SunAwtFrame", "GLFW30"] {
             assert_eq!(named_with(zomboid, class, &Config::default()), is("Project Zomboid"), "{class}");
+        }
+    }
+
+    #[test]
+    fn a_program_in_the_config_is_called_like_one_that_was_picked() {
+        // Any file with a description will do.
+        let exe = format!(r"{}\System32\kernel32.dll", std::env::var("SystemRoot").unwrap());
+        let picked = front::name(Path::new(&exe));
+        assert_ne!(picked, "kernel32.dll");
+        let config = Config { games: vec![exe.clone()], ..Config::default() };
+        assert_eq!(named_with(&exe, "", &config), Some(picked));
+
+        // One that Game Bar knows keeps its name, in the config or not.
+        let known = Libraries { game_bar: vec![exe.clone()], ..Libraries::default() };
+        for config in [Config::default(), config] {
+            assert_eq!(game_of(&exe, "", &known, None, &config).unwrap().name, "kernel32.dll");
         }
     }
 
