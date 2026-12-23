@@ -73,6 +73,8 @@ pub struct State {
     stopped: bool,
     /// The frame that was asked for is done: true when it holds a picture.
     finished: Option<bool>,
+    /// When the picture of that frame was taken.
+    taken: Option<Instant>,
     /// Frames in a row that failed because the compositor did not take the
     /// buffer.
     refusals: u32,
@@ -149,6 +151,10 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
         }
         match event {
             Event::Ready => (state.finished, state.refusals) = (Some(true), 0),
+            Event::PresentationTime { tv_sec_hi, tv_sec_lo, tv_nsec } => {
+                let time = Duration::new((tv_sec_hi as u64) << 32 | tv_sec_lo as u64, tv_nsec.min(999_999_999));
+                state.taken = Instant::now().checked_sub(monotonic().saturating_sub(time));
+            }
             Event::Failed { reason } => {
                 state.finished = Some(false);
                 state.stopped |= reason == WEnum::Value(FailureReason::Stopped);
@@ -157,6 +163,14 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
             _ => {}
         }
     }
+}
+
+/// The clock that the compositor's times are on.
+fn monotonic() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `time` is valid for the call, which only writes to it.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 /// One buffer the compositor copies the window into.
@@ -183,6 +197,8 @@ struct Session {
     pending: Option<(ExtImageCopyCaptureFrameV1, usize)>,
     /// The slot with the newest finished picture.
     newest: Option<usize>,
+    /// When the compositor took the picture that is shown.
+    taken: Option<Instant>,
     /// The newest picture from before the window changed size. It is shown
     /// until the first picture of the new size is finished.
     kept: Option<Slot>,
@@ -293,6 +309,12 @@ impl WindowCapture {
         Slot { buffer, wl }
     }
 
+    /// When the compositor took the picture that `frame` returned last, if
+    /// it said so.
+    pub fn taken(&self) -> Option<Instant> {
+        self.session.as_ref().and_then(|session| session.taken)
+    }
+
     /// Follows `window`, or no window, and returns the newest finished
     /// picture of it. Never waits: a window with nothing new keeps its last
     /// picture. An error means that one window cannot be recorded here.
@@ -315,7 +337,7 @@ impl WindowCapture {
                 let source = self.sources.create_source(toplevel, &self.handle, ());
                 // The pointer is part of the picture, as it is on the screen.
                 let session = self.manager.create_session(&source, Options::PaintCursors, &self.handle, serial);
-                self.session = Some(Session { window, source, session, slots: Vec::new(), pending: None, newest: None, kept: None });
+                self.session = Some(Session { window, source, session, slots: Vec::new(), pending: None, newest: None, taken: None, kept: None });
             }
         }
         if self.session.is_some() {
@@ -341,7 +363,7 @@ impl WindowCapture {
             {
                 frame.destroy();
                 if holds_picture {
-                    (session.newest, session.kept) = (Some(slot), None);
+                    (session.newest, session.kept, session.taken) = (Some(slot), None, self.state.taken.take());
                 }
             }
             if session.pending.is_none() && !session.slots.is_empty() {

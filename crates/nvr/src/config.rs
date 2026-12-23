@@ -47,6 +47,28 @@ impl Track {
     }
 }
 
+/// The colours of the input overlay.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Black and white.
+    Standard,
+    /// Pink on black, like the settings panel.
+    Custom,
+}
+
+impl Theme {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::Custom];
+
+    /// The name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Theme::Standard => "standard",
+            Theme::Custom => "custom",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -73,6 +95,14 @@ pub struct Config {
     pub save_key: String,
     /// Key combination that opens the settings panel. Empty for none.
     pub overlay_key: String,
+    /// Draw the keys and mouse buttons that are held into the video. The
+    /// screen does not show them.
+    pub input_overlay: bool,
+    /// Where that drawing goes, across and down, from 0 for the left and top
+    /// edge to 100 for the right and bottom edge.
+    pub input_overlay_position: [u8; 2],
+    /// Its colours: `standard` or `custom`.
+    pub input_overlay_theme: Theme,
 }
 
 pub const CODECS: [&str; 3] = ["h264", "hevc", "av1"];
@@ -85,8 +115,8 @@ pub const RECORD_MODES: [&str; 2] = ["games", "always"];
 pub enum Scope {
     /// When to record, and nothing else.
     Mode,
-    /// The settings a running recording takes as it goes: the buffer length
-    /// and the two hotkeys. Every other key of the file is left alone.
+    /// The settings a running recording takes as it goes: the buffer length,
+    /// the two hotkeys and the input overlay. Every other key of the file is left alone.
     InPlace,
     /// Every setting the panel edits.
     All,
@@ -106,6 +136,9 @@ impl Default for Config {
             audio_tracks: vec![Track::Game, Track::Background],
             save_key: "ALT+F10".to_string(),
             overlay_key: "ALT+Z".to_string(),
+            input_overlay: false,
+            input_overlay_position: [2, 97],
+            input_overlay_theme: Theme::Standard,
         }
     }
 }
@@ -155,6 +188,9 @@ impl Config {
                 return Err(format!("audio_tracks lists {} twice", track.key()));
             }
         }
+        if let Some(position) = config.input_overlay_position.iter().find(|position| **position > 100) {
+            return Err(format!("input_overlay_position must hold numbers between 0 and 100, not {position}"));
+        }
         let save = Combo::parse(&config.save_key).map_err(|e| format!("save_key: {e}"))?;
         let overlay = Combo::parse(&config.overlay_key).map_err(|e| format!("overlay_key: {e}"))?;
         if save.is_some() && save == overlay {
@@ -173,13 +209,19 @@ impl Config {
         Combo::parse(&self.overlay_key).ok().flatten()
     }
 
+    /// Where the input overlay goes and its colours, if it is on.
+    pub fn input_overlay(&self) -> Option<([u8; 2], Theme)> {
+        self.input_overlay.then_some((self.input_overlay_position, self.input_overlay_theme))
+    }
+
     /// True when `record` asks for recording all the time.
     pub fn always(&self) -> bool {
         self.record == "always"
     }
 
     /// True when a recording that runs with `self` has to start again to run
-    /// with `new`. The buffer length and the output folder change in place.
+    /// with `new`. The buffer length, the output folder and the
+    /// input overlay change in place.
     pub fn needs_restart(&self, new: &Config) -> bool {
         (self.fps, self.bitrate_mbps, &self.codec, &self.monitor, &self.audio_tracks) != (new.fps, new.bitrate_mbps, &new.codec, &new.monitor, &new.audio_tracks)
     }
@@ -195,7 +237,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 8] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 11] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -205,6 +247,9 @@ impl Config {
             ("audio_tracks", Value::Array(self.audio_tracks.iter().map(|track| track.key()).collect()), Scope::All),
             ("save_key", Value::from(self.save_key.as_str()), Scope::InPlace),
             ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
+            ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
+            ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
+            ("input_overlay_theme", Value::from(self.input_overlay_theme.key()), Scope::InPlace),
         ]
     }
 
@@ -235,6 +280,7 @@ impl Config {
         }
         if scope != Scope::Mode {
             (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
+            (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
@@ -348,6 +394,21 @@ mod tests {
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
         assert_eq!(config.save_key(), None);
         assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
+    }
+
+    #[test]
+    fn the_input_overlay_is_off_until_asked_for_and_changes_in_place() {
+        let config = Config::default();
+        assert_eq!(config.input_overlay(), None);
+        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(([2, 97], Theme::Standard)));
+        assert!(Config::parse("input_overlay_theme = \"neon\"").is_err());
+        assert!(Config::parse("input_overlay_position = [0, 101]").unwrap_err().starts_with("input_overlay_position"));
+        let on = Config { input_overlay: true, input_overlay_position: [50, 0], input_overlay_theme: Theme::Custom, ..config.clone() };
+        assert!(!config.needs_restart(&on));
+        let written = on.merged_into("# mine\nfps = 30\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "# mine\nfps = 30\ninput_overlay = true\ninput_overlay_position = [50, 0]\ninput_overlay_theme = \"custom\"\n");
+        // Nothing about it is written while it is off and was never named.
+        assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("input_overlay"));
     }
 
     #[test]

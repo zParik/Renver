@@ -36,6 +36,7 @@ const EGL_DMA_BUF_PLANE: [[isize; 5]; 4] = [
 
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_RGBA8: i32 = 0x8058;
+const GL_BGRA: u32 = 0x80E1;
 const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -209,6 +210,8 @@ pub struct Compositor {
     context: EglContext,
     image_target: unsafe extern "C" fn(u32, EglImage),
     texture: u32,
+    /// Holds the picture that `draw_over` lays over a frame.
+    layer: u32,
     framebuffer: u32,
     dst: i32,
     src: i32,
@@ -277,6 +280,7 @@ impl Compositor {
                 context,
                 image_target: extension(c"glEGLImageTargetTexture2DOES")?,
                 texture: 0,
+                layer: 0,
                 framebuffer: 0,
                 dst: 0,
                 src: 0,
@@ -437,6 +441,41 @@ impl Compositor {
         Ok(())
     }
 
+    /// Lays a picture of `size` pixels over the frame, with its top left
+    /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
+    /// byte. Without them the picture of the last call is used again.
+    pub fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
+        let (width, height) = (self.width as f32, self.height as f32);
+        // SAFETY: the context made current in `new` is still current on this
+        // thread, and the assertion keeps the upload inside `pixels`.
+        unsafe {
+            if self.layer == 0 {
+                glGenTextures(1, &mut self.layer);
+            }
+            glBindTexture(GL_TEXTURE_2D, self.layer);
+            if let Some(pixels) = pixels {
+                assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.0, size.1, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels.as_ptr().cast());
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            glUniform4f(
+                self.dst,
+                at.0 as f32 / width * 2.0 - 1.0,
+                at.1 as f32 / height * 2.0 - 1.0,
+                (at.0 + size.0) as f32 / width * 2.0 - 1.0,
+                (at.1 + size.1) as f32 / height * 2.0 - 1.0,
+            );
+            glUniform4f(self.src, 0.0, 0.0, 1.0, 1.0);
+            glUniform1f(self.opaque, 0.0);
+            glEnable(GL_BLEND);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glFlush();
+        }
+    }
+
     /// Draws a moving test pattern instead of the screen. Used to check the
     /// encode path on machines where screen capture is not set up yet.
     pub fn draw_test_pattern(&mut self, frame: u64) {
@@ -467,6 +506,7 @@ impl Drop for Compositor {
             }
             glDeleteFramebuffers(1, &self.framebuffer);
             glDeleteTextures(1, &self.texture);
+            glDeleteTextures(1, &self.layer);
             eglMakeCurrent(self.display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             eglDestroyContext(self.display, self.context);
             eglTerminate(self.display);

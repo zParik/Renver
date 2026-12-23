@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Launcher {
     Steam,
     Heroic,
@@ -45,10 +45,16 @@ fn entries(environ: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// The launcher marker in a process environment block (`NAME=value` entries
 /// separated by NUL), with its value. A marker with an empty value is ignored.
 fn marker(environ: &[u8]) -> Option<(Launcher, &[u8])> {
-    MARKERS.iter().find_map(|(name, launcher)| {
-        let value = entries(environ).find_map(|entry| entry.strip_prefix(*name))?;
-        (!value.is_empty()).then_some((*launcher, value))
-    })
+    // The first value of each marker, taken in one pass over the block.
+    let mut values = [None; MARKERS.len()];
+    for entry in entries(environ) {
+        for ((name, _), value) in MARKERS.iter().zip(&mut values) {
+            if value.is_none() {
+                *value = entry.strip_prefix(*name);
+            }
+        }
+    }
+    MARKERS.iter().zip(values).find_map(|((_, launcher), value)| value.filter(|value| !value.is_empty()).map(|value| (*launcher, value)))
 }
 
 /// True when a process environment block carries a launcher marker.
@@ -167,21 +173,6 @@ fn heroic_title(app_name: &str, roots: &[PathBuf]) -> Option<String> {
     })
 }
 
-/// `heroic_title`, looked up once per game: the scan runs every 2 seconds,
-/// and the library file of a store can be large.
-fn remembered_heroic_title(app_name: &str, roots: &[PathBuf]) -> Option<String> {
-    static LAST: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap();
-    match &*last {
-        Some((name, title)) if name == app_name => title.clone(),
-        _ => {
-            let title = heroic_title(app_name, roots);
-            *last = Some((app_name.to_string(), title.clone()));
-            title
-        }
-    }
-}
-
 /// Name of the game that owns a process environment block, when it has one.
 /// `heroic` gives the title of a Heroic app name. Falls back to the
 /// launcher's own identifier when the title is unknown: Steam shortcuts have
@@ -201,16 +192,40 @@ fn game_name(environ: &[u8], steam_roots: &[PathBuf], heroic: impl FnOnce(&str) 
     Some(title.unwrap_or(id))
 }
 
+/// The game that the last scan found.
+struct Found {
+    /// The process that carried the marker.
+    pid: u32,
+    launcher: Launcher,
+    /// The value of the marker: the launcher's identifier of the game.
+    id: Vec<u8>,
+    name: String,
+}
+
 /// Name of a game that is running now. Other users' processes are unreadable
 /// and therefore never match.
+///
+/// The scan runs every 2 seconds. While a game runs, the process that showed
+/// it last time answers alone, and the title is worked out once per game: it
+/// comes from files of the launcher, and those of a store can be large.
 pub fn running_game() -> Option<String> {
-    let roots = steam_roots();
-    let heroic = heroic_roots();
-    fs::read_dir("/proc")
-        .ok()?
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit())))
-        .find_map(|entry| game_name(&fs::read(entry.path().join("environ")).ok()?, &roots, |app| remembered_heroic_title(app, &heroic)))
+    static LAST: Mutex<Option<Found>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    let look = |pid: u32| {
+        let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let (launcher, id) = marker(&environ)?;
+        let name = match &*last {
+            Some(found) if found.launcher == launcher && found.id == id => found.name.clone(),
+            _ => game_name(&environ, &steam_roots(), |app| heroic_title(app, &heroic_roots()))?,
+        };
+        Some(Found { pid, launcher, id: id.to_vec(), name })
+    };
+    let found = last.as_ref().and_then(|found| look(found.pid)).or_else(|| {
+        let processes = fs::read_dir("/proc").ok()?.flatten();
+        processes.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).find_map(look)
+    });
+    *last = found;
+    last.as_ref().map(|found| found.name.clone())
 }
 
 #[cfg(test)]
@@ -246,10 +261,18 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let running = running_game();
+        // The next scan asks the process of the last one first.
+        let again = running_game();
         child.kill().unwrap();
         child.wait().unwrap();
+        let after = running_game();
         assert!(found);
         assert!(running.is_some());
+        assert_eq!(again, running);
+        // A process that is gone no longer answers.
+        if running.as_deref() == Some("42") {
+            assert_ne!(after.as_deref(), Some("42"));
+        }
     }
 
     #[test]

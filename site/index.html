@@ -41,7 +41,7 @@
       <h1>Clip it after it happens.</h1>
       <p class="lede">Renver is an instant-replay recorder for Linux games. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
       <p class="actions">
-        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.3-alpha/renver-0.1.3-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.3-alpha</span></a>
+        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.4-alpha/renver-0.1.4-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.4-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
     </div>
@@ -162,8 +162,8 @@
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-<span data-version>0.1.3-alpha</span>-x86_64-archlinux.tar.gz
-cd renver-<span data-version>0.1.3-alpha</span>-x86_64-archlinux
+tar -xzf renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux.tar.gz
+cd renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     </div>
@@ -192,10 +192,10 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
   <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
   <div class="band__text">
     <h2>Status</h2>
-    <p>Version <span data-version>0.1.3-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <p>Version <span data-version>0.1.4-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
     <ul class="plain">
       <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
-      <li>The frame-rate cost inside a game has not been measured.</li>
+      <li>No drop in frame rate has been noticed in games. It has not been benchmarked.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
       <li>Games started outside Steam, Heroic and Lutris are not detected. <code>nvr daemon --always</code> records regardless.</li>
     </ul>

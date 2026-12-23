@@ -98,32 +98,48 @@ impl Fonts {
     /// `width`. What does not fit is cut, and the last line then ends in
     /// three dots.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
+        let font = &self.faces[face as usize];
+        let advance = |character: char| font.metrics(character, size).advance_width;
+        let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
+        // Width of the last line, added to as the line grows.
+        let mut last = 0.0;
         let mut words = text.split_whitespace();
         while let Some(word) = words.next() {
-            let fits = out.last().is_some_and(|line| self.width(face, size, &format!("{line} {word}")) <= width);
+            let longer = add(last + advance(' '), word);
+            let fits = !out.is_empty() && longer <= width;
             let full = out.len() >= lines;
             match out.last_mut() {
                 Some(line) if fits => {
                     line.push(' ');
                     line.push_str(word);
+                    last = longer;
                 }
                 Some(line) if full => {
                     // Out of lines: `word` and the rest are dropped.
                     line.push_str(" …");
                     words.by_ref().for_each(drop);
                 }
-                _ => out.push(word.to_string()),
+                _ => {
+                    out.push(word.to_string());
+                    last = add(0.0, word);
+                }
             }
         }
+        let dots = advance('…');
         for line in &mut out {
             // A single word longer than the line, or a line the dots pushed over.
             if self.width(face, size, line) > width {
-                let mut kept: Vec<char> = line.trim_end_matches('…').trim_end().chars().collect();
-                while !kept.is_empty() && self.width(face, size, &kept.iter().chain(['…'].iter()).collect::<String>()) > width {
-                    kept.pop();
+                let kept = line.trim_end_matches('…').trim_end();
+                // The longest beginning that fits with the dots after it.
+                let (mut end, mut sum) = (0, 0.0);
+                for (at, character) in kept.char_indices() {
+                    sum += advance(character);
+                    if sum + dots <= width {
+                        end = at + character.len_utf8();
+                    }
                 }
-                *line = kept.iter().collect::<String>().trim_end().to_string() + "…";
+                *line = kept[..end].trim_end().to_string() + "…";
             }
         }
         out
@@ -157,6 +173,37 @@ fn blend(pixel: &mut u32, color: Color, alpha: u32) {
     let (under, rest) = (*pixel, 255 - alpha);
     let mix = |shift: u32, source: u32| ((source * alpha + (under >> shift & 0xff) * rest + 127) / 255) << shift;
     *pixel = mix(24, 255) | mix(16, color.0 >> 16 & 0xff) | mix(8, color.0 >> 8 & 0xff) | mix(0, color.0 & 0xff);
+}
+
+/// How far `point` is from the line between `from` and `to`.
+#[inline]
+fn from_line(point: (f32, f32), from: (f32, f32), to: (f32, f32)) -> f32 {
+    let (along, off) = ((to.0 - from.0, to.1 - from.1), (point.0 - from.0, point.1 - from.1));
+    let length = along.0 * along.0 + along.1 * along.1;
+    let share = if length > 0.0 { ((off.0 * along.0 + off.1 * along.1) / length).clamp(0.0, 1.0) } else { 0.0 };
+    ((off.0 - along.0 * share).powi(2) + (off.1 - along.1 * share).powi(2)).sqrt()
+}
+
+/// The outline through `corners` with a curve in place of each corner. The
+/// curve starts `radius` before the corner, or halfway along a shorter side.
+fn rounded(corners: &[(f32, f32)], radius: f32) -> Vec<(f32, f32)> {
+    const STEPS: usize = 5;
+    let count = corners.len();
+    let mut points = Vec::with_capacity(count * (STEPS + 1));
+    for (index, corner) in corners.iter().enumerate() {
+        let towards = |other: (f32, f32)| {
+            let (x, y) = (other.0 - corner.0, other.1 - corner.1);
+            let share = (radius / (x * x + y * y).sqrt().max(f32::EPSILON)).min(0.5);
+            (corner.0 + x * share, corner.1 + y * share)
+        };
+        let (start, end) = (towards(corners[(index + count - 1) % count]), towards(corners[(index + 1) % count]));
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            let mix = |a: f32, b: f32, c: f32| (1.0 - t).powi(2) * a + 2.0 * t * (1.0 - t) * b + t * t * c;
+            points.push((mix(start.0, corner.0, end.0), mix(start.1, corner.1, end.1)));
+        }
+    }
+    points
 }
 
 impl<'a> Canvas<'a> {
@@ -193,27 +240,72 @@ impl<'a> Canvas<'a> {
         let (w, h) = (rect.w * scale, rect.h * scale);
         let (left, top) = (rect.x * scale + self.origin.0, rect.y * scale + self.origin.1);
         let radius = (radius * scale).min(w / 2.0).min(h / 2.0).max(0.0);
-        let thickness = thickness.map(|t| t * scale);
         let (center_x, center_y) = (left + w / 2.0, top + h / 2.0);
         // The straight part: the rectangle with the corner radius taken off.
         let (inner_x, inner_y) = (w / 2.0 - radius, h / 2.0 - radius);
-        let columns = (left.floor().max(0.0) as usize)..((left + w).ceil().clamp(0.0, self.width as f32) as usize);
-        let rows = (top.floor().max(0.0) as usize)..((top + h).ceil().clamp(0.0, self.height as f32) as usize);
+        self.cover([left, top, left + w, top + h], thickness, color, |x, y| {
+            let (off_x, off_y) = ((x - center_x).abs() - inner_x, (y - center_y).abs() - inner_y);
+            let outside = (off_x.max(0.0).powi(2) + off_y.max(0.0).powi(2)).sqrt();
+            outside + off_x.max(off_y).min(0.0) - radius
+        });
+    }
+
+    /// A filled shape with straight sides, or its outline `thickness` wide.
+    /// `corners` go around it, and `radius` rounds them.
+    pub fn polygon(&mut self, corners: &[(f32, f32)], radius: f32, thickness: Option<f32>, color: Color) {
+        let points: Vec<(f32, f32)> = rounded(corners, radius).into_iter().map(|(x, y)| (x * self.scale + self.origin.0, y * self.scale + self.origin.1)).collect();
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for (x, y) in &points {
+            bounds = [bounds[0].min(*x), bounds[1].min(*y), bounds[2].max(*x), bounds[3].max(*y)];
+        }
+        self.cover(bounds, thickness, color, |x, y| {
+            let (mut nearest, mut inside) = (f32::MAX, false);
+            for (index, from) in points.iter().enumerate() {
+                let to = points[(index + 1) % points.len()];
+                nearest = nearest.min(from_line((x, y), *from, to));
+                // A line to the far left crosses the edge.
+                if (from.1 > y) != (to.1 > y) && x > from.0 + (y - from.1) / (to.1 - from.1) * (to.0 - from.0) {
+                    inside = !inside;
+                }
+            }
+            if inside { -nearest } else { nearest }
+        });
+    }
+
+    /// A line with round ends, `width` wide.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
+        let place = |(x, y): (f32, f32)| (x * self.scale + self.origin.0, y * self.scale + self.origin.1);
+        let (from, to, half) = (place(from), place(to), width * self.scale / 2.0);
+        let bounds = [from.0.min(to.0) - half, from.1.min(to.1) - half, from.0.max(to.0) + half, from.1.max(to.1) + half];
+        self.cover(bounds, None, color, |x, y| from_line((x, y), from, to) - half);
+    }
+
+    /// Colours the pixels inside a shape, or those of its outline. `bounds`
+    /// are its left, top, right and bottom in the buffer, and `distance`
+    /// gives how far a point is from its edge, negative inside.
+    fn cover(&mut self, bounds: [f32; 4], thickness: Option<f32>, color: Color, distance: impl Fn(f32, f32) -> f32) {
+        let thickness = thickness.map(|t| t * self.scale);
+        let [left, top, right, bottom] = bounds;
+        let columns = (left.floor().max(0.0) as usize)..(right.ceil().clamp(0.0, self.width as f32) as usize);
+        let rows = (top.floor().max(0.0) as usize)..(bottom.ceil().clamp(0.0, self.height as f32) as usize);
         for y in rows {
-            let off_y = (y as f32 + 0.5 - center_y).abs() - inner_y;
             let row = &mut self.pixels[y * self.width..(y + 1) * self.width];
-            for x in columns.clone() {
-                let off_x = (x as f32 + 0.5 - center_x).abs() - inner_x;
-                // Distance from the pixel centre to the edge, negative inside.
-                let outside = (off_x.max(0.0).powi(2) + off_y.max(0.0).powi(2)).sqrt();
-                let distance = outside + off_x.max(off_y).min(0.0) - radius;
+            let mut x = columns.start;
+            while x < columns.end {
+                let distance = distance(x as f32 + 0.5, y as f32 + 0.5);
                 let mut cover = (0.5 - distance).clamp(0.0, 1.0);
                 if let Some(thickness) = thickness {
                     cover *= (0.5 + distance + thickness).clamp(0.0, 1.0);
                 }
+                // The distance changes by 1 per pixel at most, so this far
+                // from the edge the next pixels are covered like this one.
+                let alike = (distance.abs() - thickness.unwrap_or(0.0) - 1.0).max(0.0) as usize;
+                let end = (x + 1 + alike).min(columns.end);
                 if cover > 0.0 {
-                    blend(&mut row[x], color, (cover * 255.0).round() as u32);
+                    let alpha = (cover * 255.0).round() as u32;
+                    row[x..end].iter_mut().for_each(|pixel| blend(pixel, color, alpha));
                 }
+                x = end;
             }
         }
     }

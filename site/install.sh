@@ -7,7 +7,9 @@
 # checks it against the SHA-256 published with that release, copies the two
 # programs into /usr/local/bin, gives nvr-kms-helper the capability it needs
 # to read the screen, adds one line to your Hyprland config that starts the
-# daemon, and starts the daemon. Options go after `bash -s --`; `--help`
+# daemon, and starts the daemon. It asks whether to add nvr-input-helper, the
+# optional program that reads the keyboard for the input overlay, and leaves
+# it out unless you say yes. Options go after `bash -s --`; `--help`
 # lists them. With --uninstall it takes all of that out again, which is what
 # uninstall.sh at the same address runs.
 #
@@ -18,7 +20,7 @@ set -euo pipefail
 
 REPO="zParik/Renver"
 # The release to install when GitHub's API does not answer.
-FALLBACK_VERSION="0.1.3-alpha"
+FALLBACK_VERSION="0.1.4-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
 STEPS=5
 # The comment the installer writes above its line in a Hyprland config. The
@@ -32,6 +34,8 @@ AUTOSTART=1
 START=1
 ASSUME_YES=0
 UNINSTALL=0
+# Whether to install the key reader: 1, 0, or empty to ask.
+KEY_READER=""
 
 usage() {
   cat <<'EOF'
@@ -46,7 +50,10 @@ Options:
                    uses and asks before it writes.
   --no-autostart   Leave the Hyprland config alone.
   --no-start       Do not start the daemon now.
-  --version X      Install release X, for example 0.1.3-alpha.
+  --key-reader     Also install nvr-input-helper, which reads the keyboard and
+                   the mouse for the input overlay, without asking.
+  --no-key-reader  Leave it out without asking, and delete it if it is there.
+  --version X      Install release X, for example 0.1.4-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
@@ -363,6 +370,32 @@ download() {
   ok "The SHA-256 matches the one published with the release"
 }
 
+# Installs, updates or leaves out the program that reads the keyboard for the
+# input overlay. $1 is the file from the archive.
+key_reader() {
+  local from=$1 to="$PREFIX/nvr-input-helper" usual=n
+  # Releases before 0.1.4 have no key reader.
+  if [[ ! -f $from ]]; then return 0; fi
+  # Someone who has it already said yes once.
+  if [[ -e $to ]]; then usual=y; fi
+  if [[ -z $KEY_READER ]]; then
+    note "Optional: Renver can draw the keys and mouse buttons you hold into your clips."
+    note "That needs nvr-input-helper, a program that reads your keyboard and mouse. It"
+    note "reports 28 keys and buttons, the wheel and how the mouse moves. It runs only while"
+    note "Renver records with the overlay on, and the overlay is off until you turn it on."
+    if confirm "Install the key reader?" "$usual"; then KEY_READER=1; else KEY_READER=0; fi
+  fi
+  if ((!KEY_READER)); then
+    if [[ -e $to ]]; then as_root rm -f "$to"; fi
+    ok "The key reader is not installed. To add it later, run the installer with --key-reader"
+    return 0
+  fi
+  if ! as_root install -D -m 2755 -g input "$from" "$to"; then
+    die "Could not install $to for the group input." "Run the installer with --no-key-reader to leave it out."
+  fi
+  ok "nvr-input-helper may read the keyboard and the mouse (group input)"
+}
+
 install_programs() {
   local from="$TMP/$ARCHIVE" installed
   tar -xzf "$TMP/$ARCHIVE.tar.gz" -C "$TMP"
@@ -385,6 +418,7 @@ install_programs() {
     die "setcap failed on $PREFIX/nvr-kms-helper." "Without it Renver cannot read the screen. The README explains the step."
   fi
   ok "nvr-kms-helper may read the screen (cap_sys_admin)"
+  key_reader "$from/nvr-input-helper"
 
   # The Hyprland line and the hints name the program by path when a plain
   # `nvr` would not be found.
@@ -634,7 +668,7 @@ uninstall() {
   fi
 
   step 2 REMOVE
-  for file in "$PREFIX/nvr" "$PREFIX/nvr-kms-helper"; do
+  for file in "$PREFIX/nvr" "$PREFIX/nvr-kms-helper" "$PREFIX/nvr-input-helper"; do
     if [[ -e $file ]]; then found+=("$file"); fi
   done
   if ((${#found[@]} == 0)); then
@@ -704,6 +738,8 @@ main() {
       --prefix=*) PREFIX=${1#--prefix=} ;;
       --no-autostart) AUTOSTART=0 ;;
       --no-start) START=0 ;;
+      --key-reader) KEY_READER=1 ;;
+      --no-key-reader) KEY_READER=0 ;;
       --yes | -y) ASSUME_YES=1 ;;
       --uninstall) UNINSTALL=1 ;;
       --help | -h)

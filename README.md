@@ -18,92 +18,47 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.3-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.4-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
 
 - Recording starts when a game launched by Steam, Heroic or Lutris appears,
-  and stops about 10 seconds after it exits.
-- H.264 video at the monitor's resolution, up to its refresh rate.
+  and stops about 10 seconds after it exits. Games it has picked up so far:
+  War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and
+  World War Z.
+- H.264, HEVC and AV1 video at the monitor's resolution, up to its refresh
+  rate.
 - On Hyprland, `record = "games"` records the game's window and not the
-  rest of the monitor. It was run with one game: a Proton game started by
-  Heroic, fullscreen under XWayland at 2560x1440. Two recordings of about
-  14 seconds were made, and one frame of each saved clip showed the game and
-  the pointer. A picture taken the same way from an editor window, on a
-  monitor with a bar and two more windows, showed the editor window alone.
-  See [What a clip shows](#what-a-clip-shows).
-- Separate audio tracks for the game, for everything else, and for the
-  microphone.
-- A separate audio track for Discord, off by default. It was run with tone
-  players in place of the applications, in a PipeWire server that was
-  started for the test and had no sound card. One player ran from a program
-  file named `Discord`, one carried a game launcher's variable, and one did
-  neither. With `game`, `background` and `discord` on, a clip of about 14
-  seconds had three tracks. Each held the tone of its own player at -27 dB
-  and the other two tones below -128 dB. The numbers were the same when the
-  `Discord` player played through the PulseAudio interface, as the official
-  client does. With `discord` off, the tone of the `Discord` player was in
-  the `background` track at -27 dB. A second `Discord` player that carried a
-  launcher's variable was recorded in the `game` track. A player that
-  reported the program name `vesktop.bin`, and a process id that was not its
-  own, was recorded in the `discord` track. See
-  [The Discord track](#the-discord-track).
+  rest of the monitor. See [What a clip shows](#what-a-clip-shows).
+- Separate audio tracks for the game, for everything else, for the
+  microphone and for Discord. See [Audio tracks](#audio-tracks).
+- An optional overlay that draws your keys and mouse into the clips. See
+  [The input overlay](#the-input-overlay).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
 - On Hyprland, the daemon registers the save key and the panel key itself.
+
+No drop in frame rate has been noticed in these games. It has not been
+benchmarked.
 
 Does not work yet:
 
 - AMD and Intel GPUs. Only NVENC is implemented.
 - Recording a single window on a compositor other than Hyprland. There
   `record = "games"` records the whole monitor, and `nvr status` says so.
-- HEVC and AV1. The `codec` setting accepts them, but only H.264 has been
-  tested.
 - The settings panel on GNOME and on X11. It needs the `wlr-layer-shell`
   protocol.
 - Registering hotkeys on any compositor other than Hyprland. `nvr status`
   prints the line to add to the compositor's config.
 
-Not measured or verified yet:
+Not tried yet:
 
-- The frame-rate cost inside a running game.
-- Game detection with Steam and Lutris themselves. For those two it has
-  been tested against processes that carry the launchers' environment
-  variables. With Heroic it has been run with a real game.
-- Single-window recording beyond those two runs: a whole play session, a
-  game in a window smaller than the monitor, a game that changes its
-  resolution while it runs, and a launcher window that the game replaces.
-  The move from one window to none and back was run with an editor window
-  that a test lent to a stand-in process, with the 30 second wait cut to 3,
-  and the buffer kept counting.
-- A game with a native Wayland window. A test program received frames from
-  one. The daemon did not record it and the frames were not looked at.
-- A bar, notification or panel drawn on top of the game's window. The
-  capture protocol copies the content of one window. No test has put a
-  layer on top of a recorded window, so whether it stays out of the clip is
-  not known.
-- Single-window recording on any compositor other than Hyprland 0.57. The
-  fallback to the whole monitor has been run with a daemon that was started
-  without Hyprland's environment variable, not on another compositor.
-- The controls of the settings panel inside a game. The panel has been
-  opened over one fullscreen game and was drawn on top of it. Its mouse and
-  key handling has been run in unit tests and by hand on a Hyprland desktop.
-- The Discord track with a real call. No sound of a real Discord client has
-  been recorded into it. One running client was looked at in the PipeWire
-  graph: the official one, version 1.0.176, as its own updater installs it.
-  Its voice stream reports the program name `Discord`, and the process that
-  the stream names runs a program file named `Discord`. Either of the two
-  puts a stream in the track.
-- The Discord track with Discord Canary, Discord PTB, the Flatpak of the
-  official client, Vesktop, Equibop, Legcord and WebCord. The names of
-  their program files were read from their packages. None of them was run.
-- The Discord chip of the settings panel on a display. It has been run in
-  unit tests and looked at in pictures that those tests paint.
-- Hotkeys with a classic `hyprland.conf`. Registration has been run against
-  a Lua config only.
-- Registering the hotkeys again after `hyprctl reload`.
+- Any compositor other than Hyprland.
+- Games with a native Wayland window.
+- Discord clients other than the official one.
+- Hotkeys with a classic `hyprland.conf`, and after `hyprctl reload`.
 
 ## Install from the release
 
@@ -123,11 +78,16 @@ starts the daemon to your Hyprland config, and starts the daemon. It finds the
 config file Hyprland is running on and asks before it writes. The file as it
 was is kept beside it as `<name>.renver.bak`.
 
+It also asks whether to install the key reader for the
+[input overlay](#the-input-overlay). The default answer is no.
+
 | Option | What it does |
 |--------|--------------|
 | `--config FILE`  | Write the start line to this Hyprland config, without asking. |
 | `--no-autostart` | Leave the Hyprland config alone. |
 | `--no-start`     | Do not start the daemon now. |
+| `--key-reader`   | Also install the key reader for the [input overlay](#the-input-overlay), without asking. |
+| `--no-key-reader` | Leave the key reader out without asking, and delete it if it is there. |
 | `--version X`    | Install release X instead of the newest. |
 | `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |
 | `--yes`          | Ask nothing and take the default answers. |
@@ -141,7 +101,7 @@ To remove Renver again:
 curl -fsSL https://zparik.github.io/Renver/uninstall.sh | bash
 ```
 
-That stops the daemon, deletes the two programs and takes the start line back
+That stops the daemon, deletes the programs and takes the start line back
 out of the Hyprland config. It removes that line only where the installer
 wrote it. Your clips, the settings in `~/.config/nvr` and the packages stay.
 If the start line is in a config outside Hyprland's own folder, name the file
@@ -151,8 +111,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.3-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.3-alpha-x86_64-archlinux
+tar -xzf renver-0.1.4-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.4-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -283,6 +243,7 @@ closes it, and so does Esc.
 | Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5              |
 | Codec         | H.264, HEVC or AV1                                        |
 | Audio tracks  | `game`, `background`, `mic` and `discord`, each on or off |
+| Input overlay | Off or on, its place on a small screen, and its theme     |
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
 
@@ -297,9 +258,9 @@ removes the hotkey.
 
 The settings fall into two groups.
 
-Buffer length and the two hotkeys apply at once. A change is written to
-`~/.config/nvr/config.toml` 0.3 seconds after the last adjustment, and
-recording goes on. A shorter buffer drops its oldest part.
+Buffer length, the input overlay and the two hotkeys apply at once. A change
+is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
+adjustment, and recording goes on. A shorter buffer drops its oldest part.
 
 Frame rate, bitrate, codec and audio tracks need a new recording, and a new
 recording starts with an empty buffer. While a recording runs, changing one
@@ -480,6 +441,58 @@ What the track does not hold:
 - A Discord client that a game launcher started. The game rule comes first,
   and that sound is in the `game` track.
 
+## The input overlay
+
+The input overlay draws the keys and mouse buttons you hold into the
+recorded video. Your screen does not show it. It has the keys 1 to 4, Tab,
+Q W E R T, A S D F G, Z X C V, the left Shift, Ctrl and Alt, and Space, and a
+mouse with five buttons and a wheel. The labels are those of a US keyboard.
+
+A line from the middle of the mouse shows which way you move it. It gets
+longer the faster you move. Movement on a touchpad is not shown.
+
+It is part of the picture, so it cannot be taken out of a saved clip.
+
+It is off by default. Turn it on in the settings panel, and drag it to its
+place on the small screen there. The theme is Standard, which is black and
+white, or Custom, which is pink on black. None of this clears the buffer. With the
+keyboard, Enter on the small screen moves it from corner to corner.
+
+### The key reader
+
+Wayland shows key presses only to the window that has the focus. The overlay
+therefore needs a program that reads the keyboard and the mouse from
+`/dev/input`: `nvr-input-helper`. It is optional. Without it Renver cannot
+read your keys, and everything except the overlay works.
+
+To install it by hand, next to `nvr`:
+
+```sh
+sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin
+```
+
+To remove it, delete `/usr/local/bin/nvr-input-helper`.
+
+What it does, all of it in
+[crates/nvr-input-helper](crates/nvr-input-helper/src):
+
+- It reports the inputs listed above, the wheel, and how far and in which
+  direction the mouse moves. It drops every other key.
+- It writes nothing to disk and opens no network connection.
+- The daemon starts it when a recording runs with the overlay on, and it
+  exits when either ends.
+- It has the rights of the group `input` and not those of root.
+- It exits at once unless the `nvr` in its own folder started it.
+
+What to know before you install it:
+
+- It does not know which window you type in. While a recording runs with the
+  overlay on, the letters above light up in the video also when you type
+  them into another window.
+- The check for `nvr` keeps other programs from starting it as they please.
+  It does not stop malware that runs as your user and is written to get
+  around it, for example by loading its own code into `nvr`.
+
 ## Configuration
 
 Settings live in `~/.config/nvr/config.toml`. Every key is optional, and these
@@ -495,6 +508,9 @@ output_dir = "~/Videos/clips"   # each game gets a subfolder here
 audio_tracks = ["game", "background"]   # "mic" and "discord" can be added
 save_key = "ALT+F10"      # hotkey for nvr save, "" for none
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
+input_overlay = false     # draw held keys and mouse buttons into the video
+input_overlay_position = [2, 97]   # across and down, 0 to 100
+input_overlay_theme = "standard"   # standard: black and white, custom: pink
 # monitor = "HDMI-A-1"    # default: the largest active monitor
 ```
 
@@ -541,7 +557,9 @@ settings.
    packets fall out once the buffer holds the configured length.
 5. PipeWire delivers audio per application. Each track is encoded to AAC and
    kept in the same ring buffer.
-6. `nvr save` copies the buffer and writes it to an MP4 on a separate thread.
+6. With the input overlay on, `nvr-input-helper` reports the held keys and
+   the daemon draws them over the image from step 2, before step 3.
+7. `nvr save` copies the buffer and writes it to an MP4 on a separate thread.
    Recording continues while the file is written.
 
 ## Licence

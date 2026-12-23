@@ -4,7 +4,7 @@
 //! (`canvas`) into a surface that a windowing backend provides (`surface`).
 //! This module connects the panel to the config file and to the daemon.
 
-mod canvas;
+pub mod canvas;
 mod layer_shell;
 mod panel;
 mod surface;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nvr", "crates/nvr-kms-helper"]
+members = ["crates/nvr", "crates/nvr-input-helper", "crates/nvr-kms-helper"]
 
 [profile.release]
 opt-level = 3

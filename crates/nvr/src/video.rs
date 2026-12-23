@@ -15,6 +15,7 @@ use crate::cuda::Cuda;
 use crate::ffi::{self, check};
 use crate::gbm::Buffer;
 use crate::gl::Compositor;
+use crate::inputs;
 use crate::kms::Capture;
 use crate::recorder::{CodecParams, Shared};
 use crate::ring::Packet;
@@ -264,6 +265,7 @@ fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resul
     // What the frame before this one held. `Shared::source` starts the same.
     let mut recorded = window::Source::Screen;
     let mut last_tick = -1i64;
+    let mut inputs = inputs::Overlay::new(width, height);
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -297,18 +299,41 @@ fn record(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resul
                 (windows, watcher, broken) = (None, None, Some(format!("the graphics driver cannot read the window's buffer: {error}").into()));
                 source = tracker.source(elapsed, one_window, broken.as_ref(), false, wait);
             }
+            // Whether this frame has a new picture. The overlay is not laid
+            // over a repeated one, which holds it already.
+            let mut drawn = true;
             match (&source, &mut screen) {
                 (window::Source::Window, _) => {}
-                (window::Source::Waiting, _) => compositor.draw(Vec::new())?,
+                (window::Source::Waiting, _) => {
+                    compositor.draw(Vec::new())?;
+                    drawn = false;
+                }
                 (_, Screen::Kms(capture)) => {
                     let planes = capture.frame()?;
                     // Nothing on screen (monitor asleep): repeat the last picture.
-                    if !planes.is_empty() {
+                    drawn = !planes.is_empty();
+                    if drawn {
                         compositor.draw(planes)?;
                     }
                 }
                 (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
             }
+            let overlay = *shared.input_overlay.lock().unwrap();
+            let problem = inputs.follow(overlay.is_some());
+            if let (Some((position, theme)), true) = (overlay, drawn) {
+                // The picture of a window is from a moment ago, and the overlay
+                // shows what was held then.
+                let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
+                inputs.draw(&mut compositor, position, theme, taken);
+            }
+            let mut told = shared.input_problem.lock().unwrap();
+            if *told != problem {
+                if let Some(problem) = &problem {
+                    eprintln!("nvr: no input overlay: {problem}");
+                }
+                *told = problem;
+            }
+            drop(told);
             if source != recorded {
                 eprintln!("nvr: recording {}", source.words());
                 *shared.source.lock().unwrap() = source.clone();

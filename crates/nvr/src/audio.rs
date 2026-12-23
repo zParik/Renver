@@ -203,11 +203,11 @@ impl TrackState {
     }
 
     fn append_silence(&mut self, frames: i64) -> Result<(), String> {
-        let silence = [0.0f32; 4096 * CHANNELS];
+        static SILENCE: [f32; 4096 * CHANNELS] = [0.0; 4096 * CHANNELS];
         let mut left = frames.max(0) as usize;
         while left > 0 {
             let count = left.min(4096);
-            self.append(&silence[..count * CHANNELS])?;
+            self.append(&SILENCE[..count * CHANNELS])?;
             left -= count;
         }
         Ok(())
@@ -262,14 +262,21 @@ impl Graph {
     /// application port to the same channel of the track that takes its sound.
     /// A mono application goes to all channels.
     fn wanted_links(&self) -> Vec<(u32, u32)> {
+        // The input ports of the capture nodes, a few per track, found once:
+        // the graph holds the ports of every program on the machine.
+        let inputs: Vec<_> = self
+            .ports
+            .iter()
+            .filter(|(_, port)| port.input)
+            .filter_map(|(id, port)| Some((*id, port, self.captures.get(&port.node)?)))
+            .collect();
         let mut pairs = Vec::new();
         for (out_id, out) in self.ports.iter().filter(|(_, port)| !port.input) {
             let Some(track) = self.apps.get(&out.node) else {
                 continue;
             };
-            for (in_id, input) in self.ports.iter().filter(|(_, port)| port.input) {
-                let same_channel = out.channel == input.channel || out.channel == "MONO";
-                if same_channel && self.captures.get(&input.node) == Some(track) {
+            for (in_id, input, taken) in &inputs {
+                if *taken == track && (out.channel == input.channel || out.channel == "MONO") {
                     pairs.push((*out_id, *in_id));
                 }
             }
@@ -496,6 +503,8 @@ fn capture(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
             })
             .process({
                 let (state, shared) = (state.clone(), shared.clone());
+                // Kept between calls: this runs for every block of sound.
+                let mut samples: Vec<f32> = Vec::new();
                 move |stream, _| {
                     while let Some(mut buffer) = stream.dequeue_buffer() {
                         let now = clock_position(&shared);
@@ -507,7 +516,8 @@ fn capture(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                         let Some(bytes) = data.data().and_then(|bytes| bytes.get(offset..offset.checked_add(size)?)) else {
                             continue;
                         };
-                        let mut samples: Vec<f32> = bytes.chunks_exact(4).map(|sample| f32::from_le_bytes(sample.try_into().unwrap())).collect();
+                        samples.clear();
+                        samples.extend(bytes.chunks_exact(4).map(|sample| f32::from_le_bytes(sample.try_into().unwrap())));
                         samples.truncate(samples.len() - samples.len() % CHANNELS);
                         if let Err(error) = state.borrow_mut().on_samples(now, &samples) {
                             eprintln!("nvr: {title} audio track failed: {error}");

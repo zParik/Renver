@@ -15,6 +15,7 @@ mod ffi;
 mod gbm;
 mod gl;
 mod hotkeys;
+mod inputs;
 mod ipc;
 mod keys;
 mod kms;
@@ -318,7 +319,8 @@ impl Daemon {
             "status" => {
                 let source = self.source().map(|source| format!("\nsource: {}", source.words())).unwrap_or_default();
                 let hotkeys: Vec<String> = Action::ALL.into_iter().map(|action| self.hotkeys.line(action)).collect();
-                format!("{}{source}\n{}", self.status(), hotkeys.join("\n"))
+                let problem = self.recorder.as_ref().and_then(Recorder::input_problem).map(|problem| format!("\nno input overlay: {problem}")).unwrap_or_default();
+                format!("{}{source}{problem}\n{}", self.status(), hotkeys.join("\n"))
             }
             // The same as `status`, in a form for the settings panel, with
             // the settings a recording runs with and what its buffer holds.
@@ -336,8 +338,15 @@ impl Daemon {
                 // `record` is the mode from the config; `always` says that
                 // `--always` overrides it for this run.
                 info += &format!("\nrecord={}\nalways={}", self.config.record, self.always);
+                // Says that this daemon knows the setting, and whether the
+                // helper it needs is installed. The panel does not write the
+                // setting for a daemon that would reject it.
+                info += &format!("\ninput_overlay={}", if inputs::installed() { "known" } else { "missing" });
                 if let Some(recorder) = &self.recorder {
                     info += &format!("\nbuffered={}", recorder.buffered_secs());
+                    if let Some(problem) = recorder.input_problem() {
+                        info += &format!("\ninput_problem={problem}");
+                    }
                 }
                 // `source` names what is recorded, `source_detail` says it
                 // in words, with the reason when it is not what was asked.

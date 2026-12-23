@@ -12,9 +12,9 @@ pub struct Capture {
     pub hello: Hello,
 }
 
-/// The helper that sits next to this executable, else the one on `PATH`.
-fn helper_path() -> PathBuf {
-    let name = "nvr-kms-helper";
+/// The helper `name` that sits next to this executable, else the one on
+/// `PATH`.
+pub fn helper_path(name: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
@@ -26,7 +26,7 @@ impl Capture {
     /// Starts the helper for `monitor`, or for the largest active output.
     pub fn start(monitor: Option<&str>) -> Result<Self, String> {
         let (socket, theirs) = channel().map_err(|e| format!("cannot create helper socket: {e}"))?;
-        let path = helper_path();
+        let path = helper_path("nvr-kms-helper");
         let mut command = Command::new(&path);
         command.args(monitor).stdin(Stdio::from(theirs)).stdout(Stdio::null());
         let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", path.display()))?;

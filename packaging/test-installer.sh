@@ -60,6 +60,16 @@ echo "--- uninstall with nobody to say yes"
 if remove_as_player; then fail "uninstall went ahead without a yes"; fi
 [[ -x /usr/local/bin/nvr ]] || fail "uninstall without a yes deleted nvr"
 
+echo "--- the key reader"
+reader=/usr/local/bin/nvr-input-helper
+[[ ! -e $reader ]] || fail "the key reader was installed without a yes"
+as_player --key-reader
+[[ $(stat -c '%U %G %a' "$reader") == 'root input 2755' ]] || fail "the key reader has the wrong owner or mode"
+as_player
+[[ -e $reader ]] || fail "an update removed the key reader"
+as_player --no-key-reader
+[[ ! -e $reader ]] || fail "--no-key-reader left the key reader behind"
+as_player --key-reader
 echo "--- uninstall"
 sudo -u player sh -c "printf '# classic config\nmonitor = , preferred, auto, 1\n' >'$classic'"
 sudo -u player cp "$classic" "$home/classic.before"
@@ -72,7 +82,7 @@ sleep 0.5
 pgrep -f '/nvr daemon' >/dev/null || fail "the stand-in daemon did not start"
 remove_as_player --yes
 if pgrep -f '/nvr daemon' >/dev/null; then fail "uninstall left the daemon running"; fi
-[[ ! -e /usr/local/bin/nvr && ! -e /usr/local/bin/nvr-kms-helper ]] || fail "uninstall left a program behind"
+[[ ! -e /usr/local/bin/nvr && ! -e /usr/local/bin/nvr-kms-helper && ! -e /usr/local/bin/nvr-input-helper ]] || fail "uninstall left a program behind"
 cmp -s "$classic" "$home/classic.before" || fail "the classic config is not as it was before the install"
 [[ ! -e $classic.renver.bak ]] || fail "uninstall left the config copy behind"
 [[ $(count "$lua" 'nvr daemon') == 1 ]] || fail "uninstall edited a config it was not pointed at"

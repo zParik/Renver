@@ -30,6 +30,9 @@ pub struct Ring {
     window_us: i64,
     groups: VecDeque<Vec<Packet>>,
     audio: Vec<VecDeque<Packet>>,
+    /// Bytes of encoded data currently held, kept up to date with every
+    /// packet that comes and goes.
+    bytes: usize,
 }
 
 impl Ring {
@@ -38,6 +41,7 @@ impl Ring {
             window_us: window_secs as i64 * 1_000_000,
             groups: VecDeque::new(),
             audio: (0..audio_tracks).map(|_| VecDeque::new()).collect(),
+            bytes: 0,
         }
     }
 
@@ -48,7 +52,7 @@ impl Ring {
     }
 
     pub fn push_video(&mut self, packet: Packet) {
-        let newest = packet.time_us;
+        let (newest, size) = (packet.time_us, packet.data.len());
         if packet.key {
             self.groups.push_back(vec![packet]);
         } else if let Some(group) = self.groups.back_mut() {
@@ -57,14 +61,16 @@ impl Ring {
             // Nothing can be decoded before the first keyframe.
             return;
         }
+        self.bytes += size;
         // Drop the oldest group while the rest still covers the whole window.
         while self.groups.len() >= 2 && newest - self.groups[1][0].time_us >= self.window_us {
-            self.groups.pop_front();
+            let dropped = self.groups.pop_front().unwrap();
+            self.bytes -= dropped.iter().map(|p| p.data.len()).sum::<usize>();
         }
         let start = self.groups[0][0].time_us;
         for track in &mut self.audio {
-            while track.front().is_some_and(|p| p.time_us < start) {
-                track.pop_front();
+            while let Some(dropped) = track.pop_front_if(|p| p.time_us < start) {
+                self.bytes -= dropped.data.len();
             }
         }
     }
@@ -72,6 +78,7 @@ impl Ring {
     pub fn push_audio(&mut self, track: usize, packet: Packet) {
         // Audio from before the first video frame can never be part of a clip.
         if self.groups.front().is_some_and(|group| packet.time_us >= group[0].time_us) {
+            self.bytes += packet.data.len();
             self.audio[track].push_back(packet);
         }
     }
@@ -94,9 +101,7 @@ impl Ring {
 
     /// Bytes of encoded data currently held.
     pub fn bytes(&self) -> usize {
-        let video: usize = self.groups.iter().flatten().map(|p| p.data.len()).sum();
-        let audio: usize = self.audio.iter().flatten().map(|p| p.data.len()).sum();
-        video + audio
+        self.bytes
     }
 }
 
@@ -177,6 +182,21 @@ mod tests {
         for track in &snapshot.audio {
             assert!(track[0].time_us >= start);
             assert!(track[0].time_us < start + 200_000);
+        }
+    }
+
+    #[test]
+    fn the_byte_count_follows_what_is_held() {
+        let mut ring = Ring::new(5, 2);
+        assert_eq!(ring.bytes(), 0);
+        for frame in 0..600 {
+            let time = frame * 100_000;
+            ring.push_video(packet(time, frame % 10 == 0));
+            ring.push_audio(0, packet(time, true));
+            ring.push_audio(1, packet(time + 50_000, true));
+            let snapshot = ring.snapshot();
+            let held = snapshot.video.iter().chain(snapshot.audio.iter().flatten()).map(|packet| packet.data.len()).sum::<usize>();
+            assert_eq!(ring.bytes(), held);
         }
     }
 }

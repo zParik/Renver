@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::audio;
-use crate::config::{Config, Track};
+use crate::config::{Config, Theme, Track};
 use crate::ffi;
 use crate::mux;
 use crate::ring::Ring;
@@ -26,6 +26,11 @@ pub struct Shared {
     pub start: Instant,
     /// The mode asks for the game's window only, not for the whole screen.
     pub one_window: AtomicBool,
+    /// Where the input overlay goes and its colours, as in
+    /// `Config::input_overlay`. `None` while it is off.
+    pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
+    /// Why the input overlay is missing although it is on.
+    pub input_problem: Mutex<Option<String>>,
     /// What the video thread records at the moment.
     pub source: Mutex<Source>,
 }
@@ -87,6 +92,8 @@ impl Recorder {
             stop: AtomicBool::new(false),
             start: Instant::now(),
             one_window: AtomicBool::new(one_window),
+            input_overlay: Mutex::new(config.input_overlay()),
+            input_problem: Mutex::new(None),
             source: Mutex::new(Source::Screen),
         });
         let mut threads = Vec::new();
@@ -123,8 +130,9 @@ impl Recorder {
     }
 
     /// Applies the settings that do not need a new session: the buffer
-    /// length and the output folder.
+    /// length, the output folder and the input overlay.
     pub fn retune(&mut self, config: &Config) {
+        *self.shared.input_overlay.lock().unwrap() = config.input_overlay();
         self.shared.ring.lock().unwrap().set_window(config.duration_secs);
         self.window_secs = config.duration_secs;
         self.output_dir = config.output_dir();
@@ -134,6 +142,11 @@ impl Recorder {
     /// and the buffer are not touched.
     pub fn set_one_window(&self, one_window: bool) {
         self.shared.one_window.store(one_window, Ordering::Relaxed);
+    }
+
+    /// Why the input overlay is missing although it is on.
+    pub fn input_problem(&self) -> Option<String> {
+        self.shared.input_problem.lock().unwrap().clone()
     }
 
     /// What is recorded at the moment.

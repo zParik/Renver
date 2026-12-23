@@ -1,6 +1,6 @@
 [package]
 name = "nvr"
-version = "0.1.3-alpha"
+version = "0.1.4-alpha"
 edition = "2024"
 description = "Renver: a replay buffer for Linux games"
 license = "GPL-3.0-or-later"
@@ -10,6 +10,7 @@ repository = "https://github.com/zParik/Renver"
 fontdue = "0.9.5"
 libc = "0.2.192"
 libloading = "0.9.1"
+nvr-input-helper = { path = "../nvr-input-helper" }
 nvr-kms-helper = { path = "../nvr-kms-helper" }
 pipewire = "0.10.1"
 serde = { version = "1.0.230", features = ["derive"] }

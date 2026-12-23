@@ -4,8 +4,9 @@
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
-use crate::config::{CODECS, Config, RECORD_MODES, Scope, Track};
+use crate::config::{CODECS, Config, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
+use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
@@ -54,6 +55,12 @@ pub enum Control {
     /// Index into `CODECS`.
     Codec(usize),
     Track(Track),
+    /// The input overlay off or on.
+    Inputs(bool),
+    /// The small screen that the input overlay is dragged on.
+    Position,
+    /// The colours of the input overlay.
+    Theme(Theme),
     Key(Action),
     /// Apply the staged settings: recording starts over.
     Apply,
@@ -71,6 +78,9 @@ pub enum Stop {
     Bitrate,
     Codec,
     Track(Track),
+    Inputs,
+    Position,
+    Theme,
     Key(Action),
     Apply,
     Discard,
@@ -81,7 +91,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 15] = [
+const STOPS: [Stop; 18] = [
     Stop::Record,
     Stop::Length,
     Stop::Fps,
@@ -91,6 +101,9 @@ const STOPS: [Stop; 15] = [
     Stop::Track(Track::Background),
     Stop::Track(Track::Mic),
     Stop::Track(Track::Discord),
+    Stop::Inputs,
+    Stop::Position,
+    Stop::Theme,
     Stop::Key(Action::Save),
     Stop::Key(Action::Overlay),
     Stop::Apply,
@@ -103,6 +116,12 @@ const STOPS: [Stop; 15] = [
 const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
 /// Shown in place of the Discord chip while the daemon does not know the track.
 const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
+
+/// Shown in place of the input overlay's switch while it cannot be turned on.
+const INPUTS_OLD: &str = "Restart the daemon to use this";
+const INPUTS_MISSING: &str = "The key reader is not installed";
+/// The small screen fits into this many units.
+const SCREEN: (f32, f32) = (160.0, 90.0);
 
 /// What the panel asks of its owner after input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +163,11 @@ pub struct Info {
     pub buffered: Option<u32>,
     /// What a running recording holds: a name that `window::hint` knows.
     pub source: Option<String>,
+    /// Whether the helper of the input overlay is installed. A daemon from
+    /// before the overlay does not say.
+    pub inputs: Option<bool>,
+    /// Why a recording lacks the overlay although it is on.
+    pub input_problem: Option<String>,
 }
 
 impl Info {
@@ -166,6 +190,8 @@ impl Info {
                 Some(("always", value)) => info.always = value == "true",
                 Some(("buffered", value)) => info.buffered = value.parse().ok(),
                 Some(("source", value)) => info.source = Some(value.to_string()),
+                Some(("input_overlay", value)) => info.inputs = Some(value != "missing"),
+                Some(("input_problem", value)) => info.input_problem = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -263,7 +289,9 @@ fn toggle_track(tracks: &mut Vec<Track>, track: Track) {
 enum Item {
     /// A filled, fully rounded bar.
     Pill { rect: Rect, color: Color },
-    /// The outline of one.
+    /// The outline of the small screen.
+    Screen { rect: Rect, color: Color },
+    /// The outline of a pill.
     Ring { rect: Rect, thickness: f32, color: Color },
     Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
 }
@@ -413,8 +441,8 @@ pub struct Panel {
     surface: (f32, f32),
     hover: Option<Control>,
     focus: Option<Stop>,
-    /// The pointer holds the slider.
-    drag: bool,
+    /// The control that the pointer holds: the slider or the small screen.
+    drag: Option<Control>,
     /// The hotkey that waits for the user to press its new keys.
     capture: Option<Action>,
     daemon: Daemon,
@@ -437,7 +465,7 @@ impl Panel {
             surface: (0.0, 0.0),
             hover: None,
             focus: None,
-            drag: false,
+            drag: None,
             capture: None,
             daemon: Daemon::Unknown,
             note: None,
@@ -479,6 +507,10 @@ impl Panel {
         }
         if self.lock().is_some() && self.focus == Some(Stop::Record) {
             self.focus = Some(Stop::Length);
+        }
+        // The controls of the input overlay may be gone now.
+        if (self.focus == Some(Stop::Inputs) && self.inputs_hint().is_some()) || (matches!(self.focus, Some(Stop::Position | Stop::Theme)) && !self.places_inputs()) {
+            self.focus = Some(Stop::Key(Action::Save));
         }
         // A track that the daemon does not know leaves the panel's settings,
         // so that no write names it.
@@ -536,6 +568,67 @@ impl Panel {
     /// The running daemon is from before the Discord track.
     fn lacks_discord(&self) -> bool {
         matches!(self.daemon, Daemon::Running(_)) && !self.offers(Track::Discord)
+    }
+
+    /// Why the input overlay cannot be turned on, if it cannot. A daemon
+    /// from before it does not read a config file that names it.
+    fn inputs_hint(&self) -> Option<&'static str> {
+        match &self.daemon {
+            Daemon::Running(info) => match info.inputs {
+                None => Some(INPUTS_OLD),
+                // It can still be turned off.
+                Some(false) if !self.config.input_overlay => Some(INPUTS_MISSING),
+                Some(_) => None,
+            },
+            Daemon::Unknown => Some(""),
+            Daemon::NotRunning => None,
+        }
+    }
+
+    /// True while the small screen and the colours of the overlay are shown.
+    fn places_inputs(&self) -> bool {
+        self.config.input_overlay && self.inputs_hint().is_none()
+    }
+
+    /// Size of the small screen, which has the shape of the real one.
+    fn small_screen(&self) -> (f32, f32) {
+        let (width, height) = if self.surface.1 > 0.0 { self.surface } else { SCREEN };
+        let fit = (SCREEN.0 / width).min(SCREEN.1 / height);
+        (width * fit, height * fit)
+    }
+
+    /// Size of the input overlay on the small screen.
+    fn small_inputs(&self) -> (f32, f32) {
+        let scale = self.small_screen().1 / picture::FRAME_HEIGHT;
+        (picture::WIDTH * scale, picture::HEIGHT * scale)
+    }
+
+    fn set_inputs(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.config.input_overlay, on) != on
+    }
+
+    fn set_position(&mut self, position: [u8; 2]) -> bool {
+        std::mem::replace(&mut self.config.input_overlay_position, position) != position
+    }
+
+    /// Moves the overlay's middle to a point of the panel.
+    fn set_position_at(&mut self, x: f32, y: f32) -> bool {
+        let Some(screen) = self.scene.stop(Stop::Position) else { return false };
+        let inputs = self.small_inputs();
+        let share = |at: f32, length: f32, inputs: f32| ((at - inputs / 2.0) / (length - inputs).max(1.0) * 100.0).round().clamp(0.0, 100.0) as u8;
+        self.set_position([share(x - screen.x, screen.w, inputs.0), share(y - screen.y, screen.h, inputs.1)])
+    }
+
+    /// The next corner of the screen, clockwise from the one the overlay is
+    /// closest to.
+    fn next_corner(&mut self) -> bool {
+        let [x, y] = self.config.input_overlay_position.map(|position| position >= 50);
+        self.set_position(match (x, y) {
+            (false, false) => [98, 3],
+            (true, false) => [98, 97],
+            (true, true) => [2, 97],
+            (false, true) => [2, 3],
+        })
     }
 
     /// True when taking the panel's mode would stop a recording: it is
@@ -796,7 +889,7 @@ impl Panel {
         sketch.pill(track, LINE);
         sketch.pill(Rect::new(track.x, track.y, centre - track.x, track.h), DEEP_PINK);
         sketch.pill(knob, PINK);
-        if self.drag || sketch.hovers(Control::Length) {
+        if self.drag == Some(Control::Length) || sketch.hovers(Control::Length) {
             sketch.ring(knob.grown(3.0), 2.0, WHITE);
         }
         sketch.control(Control::Length, slider);
@@ -862,6 +955,57 @@ impl Panel {
             y += 18.0;
         }
         y += ROW - CONTROL - 6.0;
+
+        sketch.label(y, "Input overlay");
+        match self.inputs_hint() {
+            Some(why) => {
+                sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
+            }
+            None => {
+                let marks = [(false, "Off"), (true, "On")].map(|(on, text)| {
+                    let chosen = on == self.config.input_overlay;
+                    (Control::Inputs(on), text.to_string(), Mark::of(chosen, chosen))
+                });
+                sketch.choices(y, Stop::Inputs, marks.into());
+            }
+        }
+        if self.places_inputs() {
+            y += CONTROL + 6.0;
+            let problem = match &self.daemon {
+                Daemon::Running(info) => info.input_problem.as_deref(),
+                _ => None,
+            };
+            let (note, ink) = match problem {
+                Some(problem) => (capitalized(problem), PALE_PINK),
+                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
+            };
+            for line in fonts.wrap(Face::Regular, 13.0, &note, right - COLUMN, 3) {
+                sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, ink, &line);
+                y += 18.0;
+            }
+            y += 8.0;
+            let (width, height) = self.small_screen();
+            let screen = Rect::new(COLUMN, y, width, height);
+            let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
+            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
+            let (w, h) = self.small_inputs();
+            let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
+            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
+            sketch.control(Control::Position, screen);
+            sketch.scene.stops.push((Stop::Position, screen));
+            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
+            y += height + ROW - CONTROL;
+            sketch.label(y, "Overlay theme");
+            let themes = Theme::ALL.map(|theme| {
+                let chosen = theme == self.config.input_overlay_theme;
+                let text = if theme == Theme::Standard { "Standard" } else { "Custom" };
+                (Control::Theme(theme), text.to_string(), Mark::of(chosen, chosen))
+            });
+            sketch.choices(y, Stop::Theme, themes.into());
+            y += ROW;
+        } else {
+            y += ROW;
+        }
 
         for action in Action::ALL {
             let control = Control::Key(action);
@@ -982,6 +1126,7 @@ impl Panel {
         for item in &self.scene.items {
             match item {
                 Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
+                Item::Screen { rect, color } => canvas.ring(*rect, 6.0, 1.5, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
             }
@@ -1036,7 +1181,7 @@ impl Panel {
         (next != at).then(|| choices[next as usize].clone())
     }
 
-    fn press(&mut self, control: Control, x: f32, effects: &mut Vec<Effect>) {
+    fn press(&mut self, control: Control, x: f32, y: f32, effects: &mut Vec<Effect>) {
         match control {
             Control::Close => effects.push(Effect::Close),
             Control::Record(index) => {
@@ -1046,7 +1191,7 @@ impl Panel {
                 }
             }
             Control::Length => {
-                self.drag = true;
+                self.drag = Some(control);
                 if self.set_length_at(x) {
                     effects.push(Effect::ApplySoon(Scope::InPlace));
                 }
@@ -1072,6 +1217,23 @@ impl Panel {
                 toggle_track(&mut self.config.audio_tracks, track);
                 self.changed_recording(false, effects);
             }
+            Control::Inputs(on) => {
+                if self.set_inputs(on) {
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Theme(theme) => {
+                if theme != self.config.input_overlay_theme {
+                    self.config.input_overlay_theme = theme;
+                    effects.push(Effect::Apply(Scope::InPlace));
+                }
+            }
+            Control::Position => {
+                self.drag = Some(control);
+                if self.set_position_at(x, y) {
+                    effects.push(Effect::ApplySoon(Scope::InPlace));
+                }
+            }
             Control::Apply => effects.push(Effect::Restart),
             Control::Discard => self.discard(),
             Control::Key(action) => {
@@ -1094,6 +1256,25 @@ impl Panel {
             if let Some(mode) = Self::step_choice(&RECORD_MODES, &self.config.record.as_str(), by) {
                 self.config.record = mode.to_string();
                 self.changed_mode(effects);
+            }
+            return;
+        }
+        if self.focus == Some(Stop::Inputs) {
+            if self.set_inputs(by > 0) {
+                effects.push(Effect::Apply(Scope::InPlace));
+            }
+            return;
+        }
+        if self.focus == Some(Stop::Theme) {
+            if let Some(theme) = Self::step_choice(&Theme::ALL, &self.config.input_overlay_theme, by) {
+                self.press(Control::Theme(theme), 0.0, 0.0, effects);
+            }
+            return;
+        }
+        if self.focus == Some(Stop::Position) {
+            let [x, y] = self.config.input_overlay_position;
+            if self.set_position([(x as i32 + by * 5).clamp(0, 100) as u8, y]) {
+                effects.push(Effect::ApplySoon(Scope::InPlace));
             }
             return;
         }
@@ -1132,6 +1313,8 @@ impl Panel {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Record => self.lock().is_none(),
             Stop::Track(track) => self.offers(*track),
+            Stop::Inputs => self.inputs_hint().is_none(),
+            Stop::Position | Stop::Theme => self.places_inputs(),
             _ => true,
         };
         let stops: Vec<Stop> = STOPS.into_iter().filter(shown).collect();
@@ -1185,8 +1368,14 @@ impl Panel {
                 }
             }
             Key::Enter | Key::Space => match self.focus {
-                Some(Stop::Track(track)) => self.press(Control::Track(track), 0.0, effects),
-                Some(Stop::Key(action)) => self.press(Control::Key(action), 0.0, effects),
+                Some(Stop::Track(track)) => self.press(Control::Track(track), 0.0, 0.0, effects),
+                Some(Stop::Key(action)) => self.press(Control::Key(action), 0.0, 0.0, effects),
+                Some(Stop::Inputs) => self.press(Control::Inputs(!self.config.input_overlay), 0.0, 0.0, effects),
+                Some(Stop::Position) => {
+                    if self.next_corner() {
+                        effects.push(Effect::ApplySoon(Scope::InPlace));
+                    }
+                }
                 Some(Stop::Apply) => effects.push(Effect::Restart),
                 Some(Stop::Discard) => self.discard(),
                 Some(Stop::Save) => effects.push(Effect::SaveClip),
@@ -1203,10 +1392,15 @@ impl Panel {
         match input {
             Input::PointerMove { x, y } => {
                 let (x, y) = self.to_panel(x, y);
-                if self.drag && self.set_length_at(x) {
+                let moved = match self.drag {
+                    Some(Control::Position) => self.set_position_at(x, y),
+                    Some(_) => self.set_length_at(x),
+                    None => false,
+                };
+                if moved {
                     effects.push(Effect::ApplySoon(Scope::InPlace));
                 }
-                self.hover = if self.drag { Some(Control::Length) } else { self.scene.hit(x, y) };
+                self.hover = self.drag.or_else(|| self.scene.hit(x, y));
             }
             Input::PointerLeave => self.hover = None,
             Input::Press { x, y } => {
@@ -1216,14 +1410,14 @@ impl Panel {
                 self.capture = None;
                 self.hover = self.scene.hit(x, y);
                 match self.hover {
-                    Some(control) => self.press(control, x, &mut effects),
+                    Some(control) => self.press(control, x, y, &mut effects),
                     // A press on the dimmed game around the panel closes it.
                     None if !Rect::new(0.0, 0.0, WIDTH, self.scene.height).contains(x, y) => effects.push(Effect::Close),
                     None => {}
                 }
             }
             Input::Release { x, y } => {
-                if std::mem::take(&mut self.drag) {
+                if self.drag.take().is_some() {
                     effects.push(Effect::Apply(Scope::InPlace));
                 }
                 let (x, y) = self.to_panel(x, y);
@@ -1250,7 +1444,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1294,6 +1488,7 @@ mod tests {
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
         expected.extend(Track::ALL.map(Control::Track));
+        expected.extend([false, true].map(Control::Inputs));
         expected.extend(Action::ALL.map(Control::Key));
         for control in &expected {
             let (x, y) = middle(&panel, *control);
@@ -1302,14 +1497,86 @@ mod tests {
         }
         assert_eq!(panel.scene.hits.len(), expected.len());
         for stop in STOPS {
-            let staged_only = matches!(stop, Stop::Apply | Stop::Discard);
-            assert_eq!(panel.scene.stop(stop).is_some(), !staged_only, "{stop:?} and its place for the focus ring");
+            // Shown only with staged settings, and with the input overlay on.
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme);
+            assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }
 
     #[test]
+    fn the_input_overlay_turns_on_without_a_question_while_recording() {
+        let mut panel = panel();
+        assert!(!panel.config.input_overlay);
+        assert_eq!(click(&mut panel, Control::Inputs(true)), [Effect::Apply(Scope::InPlace)]);
+        assert!(panel.config.input_overlay && !panel.staged);
+        assert!(panel.scene.stop(Stop::Position).is_some());
+        assert_eq!(click(&mut panel, Control::Inputs(true)), []);
+        shot("input-overlay", &mut panel, 1.0);
+        assert_eq!(click(&mut panel, Control::Inputs(false)), [Effect::Apply(Scope::InPlace)]);
+        assert!(panel.scene.stop(Stop::Position).is_none());
+    }
+
+    #[test]
+    fn the_input_overlay_is_dragged_over_the_small_screen() {
+        let mut panel = panel();
+        click(&mut panel, Control::Inputs(true));
+        let screen = panel.scene.stop(Stop::Position).unwrap();
+        let (fit, origin) = panel.placement();
+        let at = |x: f32, y: f32| (origin.0 + (screen.x + x * screen.w) * fit, origin.1 + (screen.y + y * screen.h) * fit);
+        let (x, y) = at(0.5, 0.5);
+        assert_eq!(panel.input(Input::Press { x, y }), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.input_overlay_position, [50, 50]);
+        // Past a corner it stays in that corner.
+        let (x, y) = at(1.3, -0.4);
+        assert_eq!(panel.input(Input::PointerMove { x, y }), [Effect::ApplySoon(Scope::InPlace)]);
+        assert_eq!(panel.config.input_overlay_position, [100, 0]);
+        assert_eq!(panel.config.duration_secs, Config::default().duration_secs);
+        assert_eq!(panel.input(Input::Release { x, y }), [Effect::Apply(Scope::InPlace)]);
+        let (x, y) = at(0.2, 0.2);
+        assert_eq!(panel.input(Input::PointerMove { x, y }), []);
+    }
+
+    #[test]
+    fn the_keyboard_turns_the_input_overlay_on_and_moves_it() {
+        let mut panel = panel();
+        panel.focus = Some(Stop::Inputs);
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Apply(Scope::InPlace)]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Position));
+        let mut corners = Vec::new();
+        for _ in 0..4 {
+            assert_eq!(panel.input(key(Key::Enter)), [Effect::ApplySoon(Scope::InPlace)]);
+            corners.push(panel.config.input_overlay_position);
+        }
+        assert_eq!(corners, [[2, 3], [98, 3], [98, 97], [2, 97]]);
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.input_overlay_position, [7, 97]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Right)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.config.input_overlay_theme, Theme::Custom);
+        assert_eq!(click(&mut panel, Control::Theme(Theme::Standard)), [Effect::Apply(Scope::InPlace)]);
+    }
+
+    #[test]
+    fn the_input_overlay_is_offered_only_where_it_can_work() {
+        for (line, hint) in [("", INPUTS_OLD), ("\ninput_overlay=missing", INPUTS_MISSING)] {
+            let mut panel = panel();
+            panel.set_daemon(Daemon::Running(Info::parse(&format!("state=idle{line}"))));
+            assert_eq!(panel.inputs_hint(), Some(hint));
+            assert!(panel.scene.stop(Stop::Inputs).is_none());
+            assert!(panel.scene.items.iter().any(|item| matches!(item, Item::Text { text, .. } if text == hint)));
+        }
+        // An overlay that is on can be turned off after the helper is gone.
+        let mut panel = panel();
+        panel.config.input_overlay = true;
+        panel.set_daemon(Daemon::Running(Info::parse("state=idle\ninput_overlay=missing")));
+        assert_eq!(click(&mut panel, Control::Inputs(false)), [Effect::Apply(Scope::InPlace)]);
+    }
+
+    #[test]
     fn controls_stay_inside_the_panel_and_do_not_overlap() {
-        let panel = panel();
+        let mut panel = panel();
+        click(&mut panel, Control::Inputs(true));
         let hits = &panel.scene.hits;
         for (index, (control, rect)) in hits.iter().enumerate() {
             assert!(rect.x >= PAD && rect.right() <= WIDTH - PAD && rect.y >= 0.0 && rect.bottom() <= panel.scene.height, "{control:?} leaves the panel");
@@ -1469,7 +1736,7 @@ mod tests {
         assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
         // A recording runs, so all of that is staged, and the two buttons
         // for staged settings sit between the hotkeys and "Save clip".
-        for _ in 0..6 {
+        for _ in 0..7 {
             panel.input(key(Key::Tab));
         }
         assert_eq!(panel.focus, Some(Stop::Apply));
@@ -1964,7 +2231,7 @@ mod tests {
         panel.input(key(Key::Right));
         assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
         panel.input(key(Key::Tab));
-        assert_eq!(panel.focus, Some(Stop::Key(Action::Save)));
+        assert_eq!(panel.focus, Some(Stop::Inputs));
         panel.input(key(Key::BackTab));
         assert_eq!(panel.focus, Some(Stop::Track(Track::Mic)));
         // A daemon that lists its tracks without this one gets the same.

@@ -181,7 +181,12 @@ struct Grabber {
 impl Grabber {
     fn new(card: Card, crtc: crtc::Handle) -> Result<Self, String> {
         let handles = card.plane_handles().map_err(|e| format!("cannot list planes: {e}"))?;
-        let planes = handles.into_iter().map(|h| (h, plane_props(&card, h))).collect();
+        let resources = card.resource_handles().map_err(|e| format!("cannot list outputs: {e}"))?;
+        // A card has planes for each of its outputs, and `grab` asks about
+        // every plane kept here on every frame. Those that can never show on
+        // this output are left out.
+        let fits = |plane: &plane::Handle| card.get_plane(*plane).map_or(true, |info| resources.filter_crtcs(info.possible_crtcs()).contains(&crtc));
+        let planes = handles.into_iter().filter(fits).map(|h| (h, plane_props(&card, h))).collect();
         Ok(Self { card, crtc, planes })
     }
 

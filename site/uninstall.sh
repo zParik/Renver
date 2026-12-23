@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://zparik.github.io/Renver/uninstall.sh | bash
 #
-# It stops the daemon, deletes nvr and nvr-kms-helper, and takes the line
+# It stops the daemon, deletes nvr and its helpers, and takes the line
 # that starts the daemon back out of your Hyprland config. Your clips, your
 # settings and the packages stay. `--help` lists the options.
 #
