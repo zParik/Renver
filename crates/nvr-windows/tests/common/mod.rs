@@ -51,9 +51,13 @@ impl Drop for Folder {
 pub fn alone() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
     let guard = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: Windows guards its environment, and only the test that holds
-    // the lock changes it.
-    unsafe { std::env::set_var("NVR_TEST_ENCODER", "software") };
+    // Software, so that any computer can run the tests. A computer with a real
+    // graphics card sets the variable to something else.
+    if std::env::var_os("NVR_TEST_ENCODER").is_none() {
+        // SAFETY: Windows guards its environment, and only the test that holds
+        // the lock changes it.
+        unsafe { std::env::set_var("NVR_TEST_ENCODER", "software") };
+    }
     guard
 }
 
