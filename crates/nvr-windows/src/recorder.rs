@@ -67,8 +67,11 @@ unsafe impl Send for CodecParams {}
 unsafe impl Sync for CodecParams {}
 
 impl CodecParams {
-    pub fn from_context(context: *const ffi::AVCodecContext) -> Result<Self, String> {
-        // SAFETY: `context` is an opened codec context.
+    /// # Safety
+    /// `context` must point to a codec context that is not freed meanwhile.
+    pub unsafe fn from_context(context: *const ffi::AVCodecContext) -> Result<Self, String> {
+        // SAFETY: the caller vouches for `context`, and the parameters are
+        // checked before they are filled in.
         unsafe {
             let params = Self(ffi::avcodec_parameters_alloc());
             if params.0.is_null() {

@@ -10,13 +10,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::games::{Game, Libraries, game_of, plain, stem};
+use crate::games::{Game, Libraries, game_of, is_tool, plain, stem};
 use crate::keys::Combo;
-use crate::processes::{self, Held, Process};
+use crate::processes::{self, Held, NotHeld, Process};
 use crate::recorder::Recorder;
-use crate::settings::{Settings, ignored};
+use crate::settings::{Settings, ignored, one_line};
 use crate::video::{BORDERLESS, hint};
-use crate::window::Window;
+use crate::window::{View, Window};
 use crate::{libraries, log};
 
 /// How often to look for games and at the config file.
@@ -137,8 +137,12 @@ struct Attempts {
     retry_at: Option<Instant>,
     /// Why the last start failed.
     failure: Option<String>,
+    /// How many looks in a row found the game out of reach.
+    refusals: u32,
     /// When a recording last ended by itself.
     ended_at: Option<Instant>,
+    /// When the player was last told that one had.
+    told_at: Option<Instant>,
 }
 
 impl Attempts {
@@ -148,7 +152,7 @@ impl Attempts {
 
     /// Another game, or none: earlier failures no longer count.
     fn reset(&mut self) {
-        (self.retry_at, self.failure) = (None, None);
+        (self.retry_at, self.failure, self.refusals) = (None, None, 0);
     }
 
     fn started(&mut self) {
@@ -164,13 +168,37 @@ impl Attempts {
         text
     }
 
+    /// A look found the game, but Windows does not let Renver hold any of its
+    /// processes. Returns what the player is told: at the second look, because
+    /// a process that is just starting or ending can refuse as well.
+    fn refused(&mut self, now: Instant, game: &str) -> Option<String> {
+        self.refusals += 1;
+        if self.refusals < 2 {
+            return None;
+        }
+        let text = self.failed(now, format!("Windows gives Renver no access to {game}"))?;
+        Some(format!("{text}. If it was started as administrator, start it without that. If its anti-cheat is the reason, Renver cannot record this game."))
+    }
+
+    /// A look found the game within reach, or no game.
+    fn granted(&mut self) {
+        if std::mem::take(&mut self.refusals) >= 2 {
+            self.reset();
+        }
+    }
+
     /// A recording ended by itself. With `restart_now` a new one is likely to
     /// work at once. Returns what the player is told.
     fn ended(&mut self, now: Instant, restart_now: bool) -> Option<&'static str> {
-        let since = self.ended_at.replace(now).map(|last| now.saturating_duration_since(last));
-        let first = since.is_none_or(|since| since >= if restart_now { RETRY_DELAY } else { REPORT_EVERY });
-        self.retry_at = (!restart_now || !first).then(|| now + RETRY_DELAY);
-        first.then_some(match restart_now {
+        let within = |last: Option<Instant>, time: Duration| last.is_some_and(|last| now.saturating_duration_since(last) < time);
+        // One that breaks off at once again must not keep the computer busy.
+        let again = within(self.ended_at.replace(now), RETRY_DELAY);
+        self.retry_at = (!restart_now || again).then(|| now + RETRY_DELAY);
+        let tell = !within(self.told_at, REPORT_EVERY);
+        if tell {
+            self.told_at = Some(now);
+        }
+        tell.then_some(match restart_now {
             true => "The recording had to start over, so the buffer is empty again.",
             false => "The recording broke off and starts again in a moment. The buffer is empty again. The log says why.",
         })
@@ -207,14 +235,15 @@ fn game_in(process: &Process, windows: &[Window], find: &mut impl FnMut(&str, &s
     own.map(|window| window.class.as_str()).chain([""]).find_map(|class| find(&process.exe, class))
 }
 
-/// The games that have a window, the one in front first.
+/// The games that have a window, the one in front first. Cloaked windows do
+/// not count: suspended apps have them too.
 fn in_front(processes: &[Process], windows: &[Window], mut find: impl FnMut(&str, &str) -> Option<Game>) -> Vec<Game> {
     let owner = |window: &Window| processes.iter().find(|process| process.pid == window.pid);
-    windows.iter().filter_map(|window| find(&owner(window)?.exe, &window.class)).collect()
+    windows.iter().filter(|window| window.view != View::Cloaked).filter_map(|window| find(&owner(window)?.exe, &window.class)).collect()
 }
 
-/// The processes of `game`. `held` are those it had before: a minimised window
-/// is not in `windows`, and without it nothing tells a game in Java.
+/// The processes of `game`. `held` are those it had before: while a game in
+/// Java opens its window again, nothing else tells what it is.
 fn members(game: &Game, by_hand: bool, processes: &[Process], windows: &[Window], held: &[u32], mut find: impl FnMut(&str, &str) -> Option<Game>) -> Vec<u32> {
     let belongs = |process: &&Process| match by_hand {
         true => same_program(&process.exe, &game.exe),
@@ -223,11 +252,18 @@ fn members(game: &Game, by_hand: bool, processes: &[Process], windows: &[Window]
     processes.iter().filter(belongs).map(|process| process.pid).collect()
 }
 
-/// Whether Windows says nothing about any of these processes, so that they
-/// cannot be kept open either.
-fn denied(pids: &[u32], processes: &[Process]) -> bool {
-    let mut own = processes.iter().filter(|process| pids.contains(&process.pid)).peekable();
-    own.peek().is_some() && own.all(|process| process.created == 0)
+/// The programs that run now, for `Follow::scan`. `own` are the processes of
+/// what is followed. A game goes on as long as one of them has a window: what
+/// it leaves behind, such as a crash handler or a launcher in the tray, must
+/// not keep the recording. A program that the player chose goes on until its
+/// last process is gone.
+fn running(follow: &Follow, own: &[u32], processes: &[Process], windows: &[Window], find: impl FnMut(&str, &str) -> Option<Game>) -> Vec<Game> {
+    let mut running = in_front(processes, windows, find);
+    let goes_on = if follow.by_hand() { !own.is_empty() } else { windows.iter().any(|window| own.contains(&window.pid)) };
+    if goes_on {
+        running.extend(follow.game().cloned());
+    }
+    running
 }
 
 /// The program with the path `exe` as a game, if it runs.
@@ -283,6 +319,10 @@ struct Session {
     round: u64,
     /// The processes that are recorded.
     held: Vec<(u32, Held)>,
+    /// More of its processes, which Windows does not let Renver hold.
+    refused: Vec<u32>,
+    /// Whether the log says which settings have no effect.
+    named_ignored: bool,
     saves: usize,
     /// What the player was last told.
     state: String,
@@ -320,14 +360,13 @@ pub fn run_with(config: &Path, events: Receiver<Event>, ui: Arc<dyn Ui>) {
         stage: Stage::Idle,
         round: 0,
         held: Vec::new(),
+        refused: Vec::new(),
+        named_ignored: false,
         saves: 0,
         state: String::new(),
         save_key: None,
     };
     session.read_settings();
-    for name in ignored(&session.settings.config) {
-        log!("{name} has no effect on Windows");
-    }
     let mut next_look = Instant::now();
     loop {
         match notes.recv_timeout(next_look.saturating_duration_since(Instant::now())) {
@@ -362,10 +401,13 @@ impl Session {
             Some(Ok(())) => {
                 log!("the config file was read");
                 self.known.clear();
+                if !std::mem::replace(&mut self.named_ignored, true) {
+                    ignored(&self.settings.config).iter().for_each(|name| log!("{name} has no effect on Windows"));
+                }
             }
             Some(Err(error)) => {
                 log!("the config file is not used: {error}");
-                self.ui.tell(&format!("Renver cannot use the config file and keeps the settings it has. Please correct it. {error}"));
+                self.ui.tell(&format!("Renver cannot use the config file and keeps the settings it has. Please correct it. {}", one_line(&error)));
             }
             None => {}
         }
@@ -392,15 +434,23 @@ impl Session {
             // Also so that programs that are long gone are forgotten.
             self.known.clear();
         }
-        let (processes, windows) = (processes::list(), processes::windows());
+        let (processes, windows) = (processes::list(), processes::open_windows());
         self.hold(&processes, &windows);
-        let mut running = self.finding(|find| in_front(&processes, &windows, find));
-        // As long as its processes run: a minimised game has no window.
-        if !self.held.is_empty() {
-            running.extend(self.follow.game().cloned());
-        }
+        let own = [self.pids(), self.refused.clone()].concat();
+        let follow = std::mem::take(&mut self.follow);
+        let running = self.finding(|find| running(&follow, &own, &processes, &windows, find));
+        self.follow = follow;
         let step = self.follow.scan(Instant::now(), &running);
         self.apply(step, &processes, &windows);
+        match self.follow.game() {
+            Some(game) if self.held.is_empty() && !self.refused.is_empty() => {
+                if let Some(text) = self.attempts.refused(Instant::now(), &game.name) {
+                    log!("{text}");
+                    self.ui.tell(&text);
+                }
+            }
+            _ => self.attempts.granted(),
+        }
     }
 
     /// Finds the processes of the recorded game and keeps them open, so that
@@ -413,11 +463,16 @@ impl Session {
         let pids = self.finding(|find| members(&game, by_hand, processes, windows, &running, find));
 
         let mut old = std::mem::take(&mut self.held);
+        self.refused.clear();
         for process in processes.iter().filter(|process| pids.contains(&process.pid)) {
             // The one that is held stays held, unless it ended and another
             // process has its id.
             let kept = old.iter().position(|(pid, held)| *pid == process.pid && held.runs()).map(|at| old.swap_remove(at).1);
-            self.held.extend(kept.or_else(|| Held::open(process)).map(|held| (process.pid, held)));
+            match kept.map_or_else(|| Held::open(process), Ok) {
+                Ok(held) => self.held.push((process.pid, held)),
+                Err(NotHeld::Refused) => self.refused.push(process.pid),
+                Err(NotHeld::Gone) => {}
+            }
         }
         let now: Vec<u32> = self.pids();
         if now != before {
@@ -428,13 +483,6 @@ impl Session {
         }
         // Only here the old ones are closed: until now they were recorded.
         drop(old);
-        if self.held.is_empty() && denied(&pids, processes) {
-            let error = format!("Windows gives Renver no access to {}", game.name);
-            if let Some(text) = self.attempts.failed(Instant::now(), error) {
-                log!("{text}");
-                self.ui.tell(&text);
-            }
-        }
     }
 
     fn pids(&self) -> Vec<u32> {
@@ -451,6 +499,7 @@ impl Session {
         self.attempts.reset();
         self.stop_running();
         self.held.clear();
+        self.refused.clear();
         self.hold(processes, windows);
     }
 
@@ -466,7 +515,7 @@ impl Session {
             }
             self.stop(recorder);
         }
-        if matches!(self.stage, Stage::Idle) && !self.held.is_empty() && self.attempts.due(Instant::now()) {
+        if matches!(self.stage, Stage::Idle) && !self.held.is_empty() && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
             self.start();
         }
         let state = self.describe();
@@ -566,7 +615,7 @@ impl Session {
     }
 
     fn record_until_closed(&mut self, exe: &str) {
-        let (processes, windows) = (processes::list(), processes::windows());
+        let (processes, windows) = (processes::list(), processes::open_windows());
         let Some(game) = self.finding(|find| chosen(exe, &processes, &windows, find)) else {
             log!("{exe} was chosen, but does not run");
             return self.ui.tell(&format!("{} is not running any more.", stem(exe)));
@@ -579,11 +628,15 @@ impl Session {
     }
 
     fn always_record(&mut self, exe: &str) {
+        if is_tool(exe) {
+            log!("{exe} is a tool and was not added to the config file");
+            return self.ui.tell(&format!("{} is a tool and not a game, so it is never recorded by itself. You can record it until it closes.", stem(exe)));
+        }
         match self.settings.always_record(exe) {
             Ok(()) => log!("{exe} was added to games in the config file"),
             Err(error) => {
                 log!("{exe} was not added to the config file: {error}");
-                self.ui.tell(&format!("{} was not added to the config file. {error}", stem(exe)));
+                self.ui.tell(&format!("{} was not added to the config file. {}", stem(exe), one_line(&error)));
             }
         }
     }
@@ -617,11 +670,11 @@ mod tests {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Attempts, Event, Follow, Step, Ui, answer, chosen, denied, in_front, members, run_with};
+    use super::{Attempts, Event, Follow, Step, Ui, answer, chosen, in_front, members, run_with, running};
     use crate::games::Game;
     use crate::keys::Combo;
     use crate::processes::Process;
-    use crate::window::Window;
+    use crate::window::{View, Window};
 
     const JAVA: &str = r"C:\Java\bin\javaw.exe";
 
@@ -740,7 +793,7 @@ mod tests {
     }
 
     fn window(pid: u32, class: &str) -> Window {
-        Window { id: 1, pid, class: class.to_string(), width: 1, height: 1, fullscreen: false, focused: false }
+        Window { id: 1, pid, class: class.to_string(), width: 1, height: 1, fullscreen: false, focused: false, view: View::Shown }
     }
 
     /// Games are what is in `C:\Games`, and Java with the right window.
@@ -788,13 +841,66 @@ mod tests {
     }
 
     #[test]
-    fn a_game_that_windows_keeps_closed_is_noticed() {
-        let seen = Process { created: 5, ..process(1, "a.exe") };
-        let processes = [seen, process(2, "b.exe")];
-        assert!(!denied(&[], &processes) && !denied(&[1], &processes));
-        assert!(denied(&[2], &processes));
-        // One that can be recorded is enough.
-        assert!(!denied(&[1, 2], &processes));
+    fn a_game_ends_with_its_last_window_and_not_with_its_last_process() {
+        let playing = [process(1, r"C:\Games\a.exe"), process(2, r"C:\Games\crash.exe"), process(3, JAVA)];
+        let (mut follow, now) = (Follow::default(), Instant::now());
+        let found = running(&follow, &[], &playing, &[window(1, "x")], find);
+        assert_eq!(follow.scan(now, &found), Step::Start(find(r"C:\Games\a.exe", "").unwrap()));
+
+        // The crash handler of the game stays.
+        let left = &playing[1..];
+        let found = running(&follow, &[2], left, &[], find);
+        assert_eq!(follow.scan(now + secs(9), &found), Step::Keep);
+        assert_eq!(follow.scan(now + secs(10), &found), Step::Stop);
+
+        // The next game need not wait for it.
+        let mut follow = Follow::default();
+        follow.scan(now, &[find(r"C:\Games\a.exe", "").unwrap()]);
+        let found = running(&follow, &[2], left, &[window(3, "GLFW30")], find);
+        assert!(matches!(follow.scan(now + secs(2), &found), Step::Start(game) if game.name == "Minecraft"));
+    }
+
+    #[test]
+    fn a_game_goes_on_while_it_is_out_of_sight() {
+        let processes = [process(1, r"C:\Games\a.exe"), process(2, r"C:\Games\b.exe")];
+        for view in [View::Minimised, View::Cloaked] {
+            let (mut follow, now) = (Follow::default(), Instant::now());
+            follow.scan(now, &[find(r"C:\Games\a.exe", "").unwrap()]);
+            let windows = [Window { view, ..window(2, "x") }];
+            assert_eq!(follow.scan(now + secs(60), &running(&follow, &[1, 2], &processes, &windows, find)), Step::Keep, "{view:?}");
+        }
+        // Suspended apps have such windows without anybody playing.
+        assert_eq!(running(&Follow::default(), &[], &processes, &[Window { view: View::Cloaked, ..window(1, "x") }], find), []);
+        assert_eq!(running(&Follow::default(), &[], &processes, &[Window { view: View::Minimised, ..window(1, "x") }], find).len(), 1);
+    }
+
+    #[test]
+    fn a_chosen_program_goes_on_without_a_window() {
+        let processes = [process(1, r"C:\Tools\paint.exe")];
+        let (mut follow, now) = (Follow::default(), Instant::now());
+        follow.choose(now, Game { name: "paint".to_string(), exe: processes[0].exe.clone() }, &[]);
+        assert_eq!(follow.scan(now + secs(60), &running(&follow, &[1], &processes, &[], find)), Step::Keep);
+        assert_eq!(follow.scan(now + secs(70), &running(&follow, &[], &[], &[], find)), Step::Stop);
+    }
+
+    #[test]
+    fn a_game_that_windows_guards_is_told_at_the_second_look() {
+        let (mut attempts, now) = (Attempts::default(), Instant::now());
+        assert_eq!(attempts.refused(now, "Celeste"), None);
+        assert_eq!(attempts.failure, None);
+        let text = attempts.refused(now + secs(2), "Celeste").unwrap();
+        assert!(text.contains("no access to Celeste") && text.contains("administrator") && text.contains("anti-cheat"), "{text}");
+        assert!(attempts.failure.is_some());
+        assert_eq!(attempts.refused(now + secs(4), "Celeste"), None);
+
+        // Access came after all, so nothing speaks against a start.
+        attempts.granted();
+        assert!(attempts.failure.is_none() && attempts.due(now + secs(4)));
+        assert_eq!(attempts.refused(now + secs(6), "Celeste"), None);
+        // Other failures are not undone by it.
+        attempts.failed(now + secs(8), "no GPU".to_string());
+        attempts.granted();
+        assert!(attempts.failure.is_some() && !attempts.due(now + secs(9)));
     }
 
     #[test]
@@ -836,6 +942,16 @@ mod tests {
         let (mut attempts, now) = (Attempts::default(), Instant::now());
         assert!(attempts.ended(now, false).is_some());
         assert!(!attempts.due(now + secs(14)) && attempts.due(now + secs(15)));
+    }
+
+    #[test]
+    fn a_recording_that_keeps_breaking_off_is_told_again_once_a_minute() {
+        for restart_now in [false, true] {
+            let (mut attempts, now) = (Attempts::default(), Instant::now());
+            let told: Vec<u64> = (0..=130).step_by(10).filter(|&at| attempts.ended(now + secs(at), restart_now).is_some()).collect();
+            assert_eq!(told, [0, 60, 120], "{restart_now}");
+            assert!(!attempts.due(now + secs(144)) && attempts.due(now + secs(145)));
+        }
     }
 
     /// Notes what the player would be told.
@@ -938,6 +1054,22 @@ mod tests {
         assert_eq!(config, "fps = \n");
         // Once for the start, and once for what the player asked for.
         assert_eq!(notes.starting("tell").len(), 2);
+    }
+
+    #[test]
+    fn a_config_that_is_no_toml_is_told_in_one_line() {
+        let (notes, _) = told("no-toml", "# mine\nfps = \n", vec![Event::AlwaysRecord(r"C:\a.exe".into()), Event::Quit]);
+        let told = notes.starting("tell");
+        assert_eq!(told.len(), 2);
+        assert!(told.iter().all(|text| text.contains("config.toml: line 2: ") && !text.contains('\n')), "{told:?}");
+    }
+
+    #[test]
+    fn a_tool_is_not_added_to_the_config() {
+        let (notes, config) = told("tool", "# mine\n", vec![Event::AlwaysRecord(r"D:\wallpaper_engine\wallpaper64.exe".into()), Event::Quit]);
+        assert_eq!(config, "# mine\n");
+        let told = notes.starting("tell");
+        assert!(told.len() == 1 && told[0].contains("wallpaper64") && told[0].contains("never"), "{told:?}");
     }
 
     #[test]

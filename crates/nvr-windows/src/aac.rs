@@ -146,7 +146,8 @@ impl Track {
 
     /// What a clip needs to know about the track's stream.
     pub fn params(&self) -> Result<CodecParams, String> {
-        CodecParams::from_context(self.encoder.context)
+        // SAFETY: the context is open for as long as the encoder exists.
+        unsafe { CodecParams::from_context(self.encoder.context) }
     }
 }
 

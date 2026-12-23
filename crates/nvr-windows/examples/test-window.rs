@@ -1,10 +1,11 @@
 //! A stand-in for a game: a window that changes its colour each second and can
 //! play a tone.
 //!
-//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S] [--wait] [--start PROGRAM ARGS...]`
+//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S] [--wait] [--no-window] [--start PROGRAM ARGS...]`
 //!
 //! With `--wait`, the seconds until the window is resized or opened again count
-//! from the first line on the standard input.
+//! from the first line on the standard input. With `--no-window` it only runs,
+//! like a crash handler that a game has started.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -62,6 +63,11 @@ fn main() -> windows::core::Result<()> {
     let mut other = std::env::args().skip_while(|arg| arg != "--start").skip(1);
     if let Some(program) = other.next() {
         std::process::Command::new(program).args(other).spawn().expect("cannot start the other program");
+    }
+
+    if args().any(|arg| arg == "--no-window") {
+        std::thread::sleep(exit_after);
+        return Ok(());
     }
 
     // SAFETY: concerns this thread only.

@@ -9,11 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use common::{Folder, PATIENCE, TestWindow, alone};
+use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
 use nvr_windows::keys::Combo;
 use nvr_windows::session::{Event, Ui, run_with};
+use nvr_windows::window::View;
 use nvr_windows::{log, processes};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindowAsync};
 
 const IDLE: &str = "state Not recording, no game is running";
 
@@ -114,13 +117,18 @@ impl Drop for Session {
 /// The test window with its changing colours, and the path of its program as
 /// Windows gives it.
 fn open() -> (TestWindow, PathBuf) {
+    let window = open_program(&common::test_window(), &[]);
+    let exe = processes::list().into_iter().find(|process| process.pid == window.0.id()).unwrap().exe;
+    (window, exe.into())
+}
+
+fn open_program(program: &Path, args: &[&str]) -> TestWindow {
     // For the size of the test window in real pixels.
     // SAFETY: concerns this thread only, which ends with the test.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut window = TestWindow::open(&common::test_window(), &[]);
+    let mut window = TestWindow::open(program, args);
     window.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
-    let exe = processes::list().into_iter().find(|process| process.pid == window.0.id()).unwrap().exe;
-    (window, exe.into())
+    window
 }
 
 fn name(exe: &Path) -> String {
@@ -166,6 +174,60 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     assert_eq!(notes.wait(0, 1, "failed "), ["failed no game is running"]);
     session.quit();
     assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn what_a_game_leaves_behind_does_not_keep_the_recording() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    // Also ends the helper, which no window belongs to.
+    let _end = EndAll(&folder);
+    let [game, other] = ["game.exe", "other.exe"].map(|name| program(&folder, name));
+    let helper = ["--start", game.to_str().unwrap(), "--no-window", "--exit-after", "180"];
+    let window = open_program(&game, &[&["--exit-after", "180"], &helper[..]].concat());
+    let mut session = Session::start(&folder, "games = [\"game.exe\", \"other.exe\"]");
+    let notes = session.notes.clone();
+    notes.wait(0, 1, "state game: Recording");
+
+    close(window, &notes);
+    let own = folder.0.file_name().unwrap().to_str().unwrap();
+    let left = processes::list().iter().filter(|process| process.exe.contains(own) && process.exe.ends_with("game.exe")).count();
+    assert_eq!(left, 1, "the helper does not run, so this showed nothing");
+
+    let from = notes.all().len();
+    let _window = open_program(&other, &["--exit-after", "180"]);
+    notes.wait(from, 1, "state other: Recording");
+    session.quit();
+    assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_minimised_game_keeps_its_recording() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]"));
+    let notes = session.notes.clone();
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+    std::thread::sleep(Duration::from_secs(5));
+
+    let id = processes::windows().iter().find(|found| found.pid == window.0.id()).unwrap().id;
+    // SAFETY: takes the handle of any window, also of one that has closed.
+    assert!(unsafe { ShowWindowAsync(HWND(id as *mut _), SW_MINIMIZE) }.as_bool());
+    // Longer than a game may be gone.
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(processes::windows().iter().all(|found| found.id != id), "the window is not minimised");
+    assert_eq!(processes::open_windows().iter().find(|found| found.id == id).map(|found| found.view), Some(View::Minimised));
+    assert_eq!(notes.count(IDLE), 0, "{:#?}", notes.all());
+    session.send(Event::Save);
+    notes.wait(0, 1, "saved ");
+
+    close(window, &notes);
+    session.quit();
 }
 
 #[test]

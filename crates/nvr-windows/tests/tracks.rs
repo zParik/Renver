@@ -7,13 +7,13 @@ mod common;
 
 use std::f64::consts::TAU;
 use std::ffi::{CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use common::{Folder, PATIENCE, TestWindow, alone};
+use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
 use nvr_windows::config::{Config, Track};
 use nvr_windows::ffi::{self, check};
 use nvr_windows::processes::Tree;
@@ -21,9 +21,7 @@ use nvr_windows::recorder::Recorder;
 use nvr_windows::{log, processes};
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-use windows::core::Owned;
 
 const RATE: usize = 48_000;
 
@@ -48,44 +46,6 @@ fn can_test() -> bool {
         eprintln!("NOT TESTED: there is no output device");
     }
     can
-}
-
-/// Puts a copy of the test window under this name into `folder`.
-fn program(folder: &Folder, name: &str) -> PathBuf {
-    let program = folder.0.join(name);
-    std::fs::copy(common::test_window(), &program).unwrap();
-    program
-}
-
-/// Ends all programs in a folder when dropped, whoever started them.
-struct EndAll<'a>(&'a Folder);
-
-impl Drop for EndAll<'_> {
-    fn drop(&mut self) {
-        // No other folder has this name. Its whole path can
-        // be written in more than one way.
-        let name = self.0.0.file_name().unwrap().to_str().unwrap();
-        let start = Instant::now();
-        // Until none is left, because one can start another meanwhile.
-        while start.elapsed() < PATIENCE {
-            let left: Vec<_> = processes::list().into_iter().filter(|process| process.exe.contains(name)).collect();
-            if left.is_empty() {
-                return;
-            }
-            for process in left {
-                // SAFETY: the process is closed when dropped. One that has
-                // ended by itself gives an error, which is as good.
-                unsafe {
-                    if let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, process.pid).map(|handle| Owned::new(handle)) {
-                        let _ = TerminateProcess(*handle, 1);
-                        // Its file can be removed only when it is gone.
-                        WaitForSingleObject(*handle, 5000);
-                    }
-                }
-            }
-        }
-        eprintln!("some test programs in {name} are still running");
-    }
 }
 
 /// Records the game with this process id for some seconds and returns the

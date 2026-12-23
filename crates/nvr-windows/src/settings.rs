@@ -1,10 +1,10 @@
 //! The config file while the program runs: read again when it changes, and
 //! written when the player adds a program to it.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use toml_edit::{Array, DocumentMut, RawString, Value};
 
@@ -13,6 +13,9 @@ use crate::games::{listed, plain};
 
 /// Some editors put it at the start of a file. TOML does not know it.
 const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// How long a file that is out of reach at start holds up the first recording.
+const START_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Changes when a file does. `None` for a file that does not exist.
 type Stamp = Option<(Option<SystemTime>, u64)>;
@@ -25,11 +28,12 @@ pub struct Settings {
     seen: Option<Stamp>,
     /// How many times in a row the file was out of reach.
     misses: u32,
+    begun: Instant,
 }
 
 impl Settings {
     pub fn new(path: PathBuf) -> Self {
-        Self { config: Config::default(), path, seen: None, misses: 0 }
+        Self { config: Config::default(), path, seen: None, misses: 0, begun: Instant::now() }
     }
 
     /// Reads the file if it changed. `None` when there is nothing new. An error
@@ -67,11 +71,20 @@ impl Settings {
         if changed == bare {
             return Ok(());
         }
+        // Replacing a file can work although it is protected.
+        if fs::metadata(&self.path).is_ok_and(|file| file.permissions().readonly()) {
+            return Err(self.named("the file is read-only, allow changes in its properties first".to_string()));
+        }
         let mark = &text[..text.len() - bare.len()];
         let partial = self.path.with_extension("toml.partial");
         // Renamed when complete, so that a full disk does not cost the file.
         let written = fs::create_dir_all(self.path.parent().unwrap_or(Path::new("")))
-            .and_then(|()| fs::write(&partial, format!("{mark}{changed}")))
+            .and_then(|()| {
+                let mut file = File::create(&partial)?;
+                file.write_all(format!("{mark}{changed}").as_bytes())?;
+                // Else a power cut can leave an empty file under the new name.
+                file.sync_all()
+            })
             .and_then(|()| fs::rename(&partial, &self.path));
         written.map_err(|error| {
             let _ = fs::remove_file(&partial);
@@ -79,9 +92,27 @@ impl Settings {
         })
     }
 
+    /// Whether a recording can start with these settings: not with the defaults
+    /// while there is a file that is out of reach, unless that takes long.
+    pub fn ready(&self, now: Instant) -> bool {
+        self.seen.is_some() || now.saturating_duration_since(self.begun) >= START_PATIENCE
+    }
+
     fn named(&self, error: String) -> String {
         format!("{}: {error}", self.path.display())
     }
+}
+
+/// An error about the file in one line, for the player. The one of the TOML
+/// reader shows the place in the file over several lines.
+pub(crate) fn one_line(error: &str) -> String {
+    let Some((before, rest)) = error.split_once("TOML parse error at ") else { return error.to_string() };
+    let mut lines = rest.lines();
+    let place = lines.next().unwrap_or_default().split(',').next().unwrap_or_default();
+    // Lines from the file have their number and a bar before them.
+    let shown = |line: &&str| line.trim_start().trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().starts_with('|');
+    let reason: Vec<&str> = lines.filter(|line| !shown(line)).map(str::trim).filter(|line| !line.is_empty()).collect();
+    format!("{before}{place}: {}", reason.join(", "))
 }
 
 /// Settings in use that only the Linux version has, as the file names them.
@@ -221,8 +252,9 @@ impl Entries {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
-    use super::{Settings, ignored, with_game};
+    use super::{Settings, ignored, one_line, with_game};
     use crate::config::Config;
 
     const OSU: &str = r"C:\Games\osu!\osu!.exe";
@@ -329,6 +361,58 @@ mod tests {
         folder.write("fps = 30\n");
         assert_eq!(settings.refresh(), Some(Ok(())));
         assert_eq!(settings.config.fps, 30);
+    }
+
+    #[test]
+    fn a_file_out_of_reach_at_start_is_waited_for() {
+        let folder = Folder::new("late");
+        fs::create_dir_all(folder.0.join("Renver").join("config.toml")).unwrap();
+        let mut settings = folder.settings();
+        let now = Instant::now();
+        assert_eq!(settings.refresh(), None);
+        assert!(!settings.ready(now) && !settings.ready(now + Duration::from_secs(9)));
+        // Better the defaults than no recording at all.
+        assert!(settings.ready(now + Duration::from_secs(10)));
+        fs::remove_dir(folder.0.join("Renver").join("config.toml")).unwrap();
+        folder.write("fps = 30\n");
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert!(settings.ready(now));
+
+        // Neither a missing file nor a broken one gets better by waiting.
+        for text in [None, Some("fps = \n")] {
+            let folder = Folder::new("no-wait");
+            text.into_iter().for_each(|text| folder.write(text));
+            let mut settings = folder.settings();
+            assert!(settings.refresh().is_some() && settings.ready(now));
+        }
+    }
+
+    #[test]
+    fn an_error_is_told_in_one_line_with_its_line_number() {
+        for (text, reason) in [("# mine\nfps = \n", "value"), ("# mine\nfps = \"fast\"\n", "invalid type"), ("# mine\nfsp = 3\n", "fsp")] {
+            let error = format!(r"C:\a\config.toml: {}", Config::parse(text).unwrap_err());
+            assert!(error.contains('\n'), "{error}");
+            let line = one_line(&error);
+            assert!(line.starts_with(r"C:\a\config.toml: line 2: ") && line.contains(reason) && !line.contains(['\n', '|', '^']), "{line}");
+        }
+        assert_eq!(one_line("a: fps must be between 1 and 240, not 1000"), "a: fps must be between 1 and 240, not 1000");
+    }
+
+    #[test]
+    fn a_read_only_file_is_left_alone() {
+        let folder = Folder::new("guarded");
+        folder.write("fps = 30\n");
+        let path = folder.0.join("Renver").join("config.toml");
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&path, locked).unwrap();
+        let result = folder.settings().always_record(OSU);
+        let left = fs::read_dir(folder.0.join("Renver")).unwrap().count();
+        fs::set_permissions(&path, writable).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.contains("config.toml") && error.contains("read-only"), "{error}");
+        assert_eq!((folder.read().as_str(), left), ("fps = 30\n", 1));
     }
 
     #[test]

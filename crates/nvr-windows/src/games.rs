@@ -24,7 +24,7 @@ pub struct Libraries {
 pub fn game_of(exe: &str, class: &str, libraries: &Libraries, config: &Config) -> Option<Game> {
     let path = plain(exe);
     let file = path.rsplit('\\').next().unwrap_or_default();
-    if listed(&config.not_games, &path) || TOOLS.contains(&file) || path.contains(TOOL_FOLDER) {
+    if listed(&config.not_games, &path) || is_tool(exe) {
         return None;
     }
     let java = matches!(file, "java.exe" | "javaw.exe");
@@ -53,6 +53,12 @@ const GAME_CLASSES: [&str; 2] = ["GLFW30", "LWJGL"];
 /// Programs that stores install like games, and which run beside them.
 const TOOLS: [&str; 2] = ["wallpaper64.exe", "wallpaper32.exe"];
 const TOOL_FOLDER: &str = r"\steamapps\common\steamvr\";
+
+/// Whether a program is one of the tools, which are never taken for games.
+pub(crate) fn is_tool(exe: &str) -> bool {
+    let path = plain(exe);
+    path.contains(TOOL_FOLDER) || path.rsplit('\\').next().is_some_and(|file| TOOLS.contains(&file))
+}
 
 /// A path as it is compared: Windows takes either slash and any letter case.
 pub(crate) fn plain(path: &str) -> String {
@@ -92,7 +98,7 @@ pub(crate) fn stem(exe: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Game, Libraries, game_of};
+    use super::{Game, Libraries, game_of, is_tool};
     use crate::config::Config;
 
     const HOLLOW: &str = r"D:\SteamLibrary\steamapps\common\Hollow Knight\hollow_knight.exe";
@@ -198,6 +204,13 @@ mod tests {
             let config = Config { games: vec![exe.to_string()], ..Config::default() };
             assert_eq!(named_with(exe, "", &config), None, "{exe}");
         }
+    }
+
+    #[test]
+    fn a_tool_is_known_by_its_path() {
+        assert!(is_tool(r"C:\Steam\steamapps\common\wallpaper_engine\Wallpaper64.exe"));
+        assert!(is_tool("c:/Steam/steamapps/common/SteamVR/bin/vrmonitor.exe"));
+        assert!(!is_tool(HOLLOW));
     }
 
     #[test]

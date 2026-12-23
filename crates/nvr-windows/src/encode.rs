@@ -276,7 +276,8 @@ impl Encoder {
     }
 
     pub fn params(&self) -> Result<CodecParams, String> {
-        CodecParams::from_context(self.context.0)
+        // SAFETY: the context is open for as long as the encoder exists.
+        unsafe { CodecParams::from_context(self.context.0) }
     }
 
     /// Has `draw` fill frame number `pts`, encodes it, and hands every finished

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
@@ -15,9 +15,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, Owned, PWSTR};
+use windows::core::{BOOL, Error, Owned, PWSTR};
 
-use crate::window::Window;
+use crate::window::{View, Window};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
@@ -78,19 +78,34 @@ fn details(pid: u32, path: &mut [u16]) -> (u64, Option<String>) {
     }
 }
 
+/// Why a process cannot be kept open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotHeld {
+    /// It has ended since it was listed.
+    Gone,
+    /// Windows does not allow it.
+    Refused,
+}
+
+impl From<Error> for NotHeld {
+    fn from(error: Error) -> Self {
+        // What Windows says about an id that no process has.
+        if error.code() == ERROR_INVALID_PARAMETER.to_hresult() { Self::Gone } else { Self::Refused }
+    }
+}
+
 /// A process that is kept open, so that Windows gives its id to no other.
 pub struct Held(Owned<HANDLE>);
 
 impl Held {
-    /// `None` if it has ended since it was listed, or cannot be opened.
-    pub fn open(process: &Process) -> Option<Self> {
+    pub fn open(process: &Process) -> Result<Self, NotHeld> {
         // SAFETY: the handle is closed when dropped.
-        let held = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process.pid).map(|handle| Self(Owned::new(handle))) }.ok()?;
+        let held = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process.pid).map(|handle| Self(Owned::new(handle))) }?;
         let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
         // SAFETY: the process is open, and the call fills in the four times.
-        unsafe { GetProcessTimes(*held.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+        unsafe { GetProcessTimes(*held.0, &mut created, &mut exited, &mut kernel, &mut user) }?;
         // Another process may have got the id since then.
-        (units(created) == process.created && held.runs()).then_some(held)
+        (units(created) == process.created && held.runs()).then_some(held).ok_or(NotHeld::Gone)
     }
 
     pub fn runs(&self) -> bool {
@@ -142,6 +157,13 @@ impl Tree {
 /// The windows a player can see. Sizes are real pixels only on a thread that is
 /// aware of the DPI of each monitor.
 pub fn windows() -> Vec<Window> {
+    open_windows().into_iter().filter(|window| window.view == View::Shown).collect()
+}
+
+/// The same with those that are minimised or on another virtual desktop. The
+/// size of a minimised one says nothing. A window that a program has hidden,
+/// such as one in the tray, is in neither list.
+pub fn open_windows() -> Vec<Window> {
     unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
         // SAFETY: `EnumWindows` passes on the vector it was given below.
         unsafe { (*(found.0 as *mut Vec<HWND>)).push(window) };
@@ -156,17 +178,19 @@ pub fn windows() -> Vec<Window> {
     found.into_iter().filter_map(|window| describe(window, window == foreground)).collect()
 }
 
-/// `None` for a window that shows nothing. Any window can close at any time,
+/// `None` for a window that a program does not show. Any window can close at any time,
 /// and is then left out as well.
 fn describe(window: HWND, focused: bool) -> Option<Window> {
     let (mut pid, mut cloaked) = (0u32, 0u32);
+    let minimised;
     let mut area = RECT::default();
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: the calls answer a handle of a closed window with an error, and
     // each writes only into the variable of the size it is given.
     unsafe {
         let tool = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-        if tool || !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+        minimised = IsIconic(window).as_bool();
+        if tool || !IsWindowVisible(window).as_bool() {
             return None;
         }
         // Windows on other virtual desktops and suspended apps are cloaked:
@@ -179,14 +203,20 @@ fn describe(window: HWND, focused: bool) -> Option<Window> {
         }
     }
     let (width, height) = (area.right - area.left, area.bottom - area.top);
-    (cloaked == 0 && width > 0 && height > 0).then(|| Window {
+    let view = match (cloaked, minimised) {
+        (0, false) => View::Shown,
+        (0, true) => View::Minimised,
+        _ => View::Cloaked,
+    };
+    (minimised || width > 0 && height > 0).then(|| Window {
         id: window.0 as isize,
         pid,
         class: class_of(window),
-        width: width as u32,
-        height: height as u32,
+        width: width.max(0) as u32,
+        height: height.max(0) as u32,
         fullscreen: covers(&area, &monitor.rcMonitor),
         focused,
+        view,
     })
 }
 
@@ -208,9 +238,10 @@ fn covers(area: &RECT, monitor: &RECT) -> bool {
 mod tests {
     use std::process::{Command, Stdio};
 
-    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, RECT, WIN32_ERROR};
+    use windows::core::Error;
 
-    use super::{Held, Process, Tree, class_of, covers, list};
+    use super::{Held, NotHeld, Process, Tree, class_of, covers, list};
 
     fn process(pid: u32, parent: u32, created: u64) -> Process {
         Process { pid, parent, created, exe: String::new() }
@@ -266,22 +297,29 @@ mod tests {
         // Waits for its standard input.
         let mut child = Command::new("cmd.exe").args(["/c", "set /p x="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let listed = list().into_iter().find(|process| process.pid == child.id());
-        let held = listed.as_ref().and_then(Held::open);
+        let held = listed.as_ref().and_then(|listed| Held::open(listed).ok());
         let runs = held.as_ref().is_some_and(Held::runs);
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(runs);
         assert!(!held.unwrap().runs());
         // Its id is no way back to it, nor is one that began at another time.
-        assert!(Held::open(&listed.unwrap()).is_none());
+        assert_eq!(Held::open(&listed.unwrap()).err(), Some(NotHeld::Gone));
         let own = list().into_iter().find(|process| process.pid == std::process::id()).unwrap();
-        assert!(Held::open(&Process { created: own.created + 1, ..own }).is_none());
+        assert_eq!(Held::open(&Process { created: own.created + 1, ..own }).err(), Some(NotHeld::Gone));
+    }
+
+    #[test]
+    fn a_process_that_windows_guards_is_not_one_that_has_ended() {
+        let why = |error: WIN32_ERROR| NotHeld::from(Error::from(error.to_hresult()));
+        assert_eq!(why(ERROR_INVALID_PARAMETER), NotHeld::Gone);
+        assert_eq!(why(ERROR_ACCESS_DENIED), NotHeld::Refused);
     }
 
     #[test]
     fn a_process_that_ends_with_the_code_of_a_running_one_has_ended() {
         let mut child = Command::new("cmd.exe").args(["/c", "set /p x= & exit 259"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let held = list().iter().find(|process| process.pid == child.id()).and_then(Held::open);
+        let held = list().iter().find(|process| process.pid == child.id()).and_then(|listed| Held::open(listed).ok());
         drop(child.stdin.take());
         assert_eq!(child.wait().unwrap().code(), Some(259));
         assert!(!held.unwrap().runs());

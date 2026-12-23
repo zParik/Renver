@@ -13,6 +13,16 @@ pub struct Window {
     pub height: u32,
     pub fullscreen: bool,
     pub focused: bool,
+    pub view: View,
+}
+
+/// Whether an open window can be seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Shown,
+    Minimised,
+    /// On another virtual desktop, or of a suspended app.
+    Cloaked,
 }
 
 /// The window to record: the game's own window, where `is_game` tells
@@ -45,7 +55,7 @@ mod tests {
     use super::*;
 
     fn window(id: isize, pid: u32, size: (u32, u32), fullscreen: bool, focused: bool) -> Window {
-        Window { id, pid, class: String::new(), width: size.0, height: size.1, fullscreen, focused }
+        Window { id, pid, class: String::new(), width: size.0, height: size.1, fullscreen, focused, view: View::Shown }
     }
 
     fn chosen(windows: &[Window], games: &[u32]) -> Option<isize> {

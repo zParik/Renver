@@ -6,6 +6,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nvr_windows::processes;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+use windows::core::Owned;
 
 /// For all that is not the clip: the computer can be slow.
 pub const PATIENCE: Duration = Duration::from_secs(60);
@@ -43,6 +45,46 @@ impl Drop for Folder {
             eprintln!("{}", std::fs::read_to_string(self.0.join("renver.log")).unwrap_or_default());
         }
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Puts a copy of the test window under this name into `folder`.
+#[allow(dead_code, reason = "not every test has several programs")]
+pub fn program(folder: &Folder, name: &str) -> PathBuf {
+    let program = folder.0.join(name);
+    std::fs::copy(test_window(), &program).unwrap();
+    program
+}
+
+/// Ends all programs in a folder when dropped, whoever started them.
+#[allow(dead_code, reason = "not every test has several programs")]
+pub struct EndAll<'a>(pub &'a Folder);
+
+impl Drop for EndAll<'_> {
+    fn drop(&mut self) {
+        // No other folder has this name. Its whole path can
+        // be written in more than one way.
+        let name = self.0.0.file_name().unwrap().to_str().unwrap();
+        let start = Instant::now();
+        // Until none is left, because one can start another meanwhile.
+        while start.elapsed() < PATIENCE {
+            let left: Vec<_> = processes::list().into_iter().filter(|process| process.exe.contains(name)).collect();
+            if left.is_empty() {
+                return;
+            }
+            for process in left {
+                // SAFETY: the process is closed when dropped. One that has
+                // ended by itself gives an error, which is as good.
+                unsafe {
+                    if let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, process.pid).map(|handle| Owned::new(handle)) {
+                        let _ = TerminateProcess(*handle, 1);
+                        // Its file can be removed only when it is gone.
+                        WaitForSingleObject(*handle, 5000);
+                    }
+                }
+            }
+        }
+        eprintln!("some test programs in {name} are still running");
     }
 }
 
