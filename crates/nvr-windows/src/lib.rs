@@ -18,6 +18,7 @@ pub mod mux;
 #[path = "../../nvr/src/ring.rs"]
 pub mod ring;
 
+pub mod encode;
 pub mod gpu;
 pub mod log;
 pub mod recorder;

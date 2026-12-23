@@ -38,6 +38,8 @@ pub fn pick(vendors: &[u32], software: bool) -> Result<(usize, Kind), String> {
         .ok_or_else(|| "Renver needs an NVIDIA or AMD graphics card".to_string())
 }
 
+/// A clone is the same device.
+#[derive(Clone)]
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
