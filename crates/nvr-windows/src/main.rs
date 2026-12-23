@@ -4,13 +4,36 @@
 // debug build keeps it, for what is printed there.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use nvr_windows::{log, report, session, tray};
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use nvr_windows::{explorer, log, report, session, tray};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MESSAGEBOX_STYLE, MessageBoxW};
 use windows::core::{HSTRING, Owned, w};
 
-fn main() {
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Beside the Renver that runs, and without its log.
+    let result = match args.first().and_then(|word| word.to_str()) {
+        Some("compress") => explorer::compress(&args[1..]),
+        Some("context-menu") => explorer::context_menu(&args[1..]),
+        _ => {
+            run();
+            return ExitCode::SUCCESS;
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("renver: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() {
     // Before the log, which belongs to the Renver that runs.
     let Some(_only) = only() else {
         return show("Renver is already running. Look for its icon beside the clock.", MB_ICONINFORMATION);

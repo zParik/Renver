@@ -27,6 +27,7 @@ pub mod capture;
 pub mod child;
 pub mod detectable;
 pub mod encode;
+pub mod explorer;
 pub mod front;
 pub mod games;
 pub mod gpu;
