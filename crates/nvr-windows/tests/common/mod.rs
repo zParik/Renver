@@ -2,11 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nvr_windows::processes;
 
-/// For all that is not the clip: a runner can be slow.
+/// For all that is not the clip: the computer can be slow.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The program of `examples/test-window.rs`: the one that `RENVER_TEST_WINDOW`
@@ -38,11 +39,22 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            // All there is to see of a failure on a runner.
+            // The folder is gone after this.
             eprintln!("{}", std::fs::read_to_string(self.0.join("renver.log")).unwrap_or_default());
         }
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// One test at a time: they would take the processor from each other, and hear
+/// each other's sound.
+pub fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let guard = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: Windows guards its environment, and only the test that holds
+    // the lock changes it.
+    unsafe { std::env::set_var("NVR_TEST_ENCODER", "software") };
+    guard
 }
 
 /// The test window, closed when dropped.

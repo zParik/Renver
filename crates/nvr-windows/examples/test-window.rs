@@ -1,7 +1,7 @@
 //! A stand-in for a game: a window that changes its colour each second and can
 //! play a tone.
 //!
-//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S] [--wait]`
+//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S] [--wait] [--start PROGRAM ARGS...]`
 //!
 //! With `--wait`, the seconds until the window is resized or opened again count
 //! from the first line on the standard input.
@@ -29,8 +29,14 @@ const SAMPLE_RATE: u32 = 48_000;
 /// `mmreg.h` has it, but that is a large feature for one number.
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 
+/// The arguments of this program. What follows `--start` is for another one,
+/// which can be a test window with options of its own.
+fn args() -> impl Iterator<Item = String> {
+    std::env::args().take_while(|arg| arg != "--start")
+}
+
 fn option(name: &str) -> Option<String> {
-    let mut args = std::env::args().skip_while(|arg| arg != name);
+    let mut args = args().skip_while(|arg| arg != name);
     args.next()?;
     Some(args.next().unwrap_or_else(|| panic!("{name} needs a value")))
 }
@@ -53,6 +59,11 @@ fn main() -> windows::core::Result<()> {
         std::thread::spawn(move || play(hz));
     }
 
+    let mut other = std::env::args().skip_while(|arg| arg != "--start").skip(1);
+    if let Some(program) = other.next() {
+        std::process::Command::new(program).args(other).spawn().expect("cannot start the other program");
+    }
+
     // SAFETY: concerns this thread only.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("RenverTestWindow"), ..Default::default() };
@@ -61,7 +72,7 @@ fn main() -> windows::core::Result<()> {
     // When the seconds of the changes count from.
     let begun = Arc::new(OnceLock::new());
     let start = Instant::now();
-    if std::env::args().any(|arg| arg == "--wait") {
+    if args().any(|arg| arg == "--wait") {
         let begun = begun.clone();
         std::thread::spawn(move || {
             let _ = std::io::stdin().read_line(&mut String::new());

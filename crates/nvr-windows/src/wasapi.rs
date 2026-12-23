@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HANDLE, S_OK, WAIT_FAILED};
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, S_OK, WAIT_FAILED};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
@@ -21,7 +21,7 @@ use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance, CoTaskMemF
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{Error, HSTRING, IUnknown, Interface, Owned, Ref, implement};
+use windows::core::{Error, HRESULT, HSTRING, IUnknown, Interface, Owned, Ref, implement};
 
 use crate::recorder::AUDIO_SAMPLE_RATE;
 use crate::video::Apartment;
@@ -40,6 +40,9 @@ const WAIT: Duration = Duration::from_millis(100);
 
 /// How long Windows may take to open the loopback of a program.
 const ACTIVATION: Duration = Duration::from_secs(5);
+
+/// `E_NOTFOUND` of `mmdeviceapi.h`: a failure (1) of the Windows API (7).
+const NO_DEVICE: HRESULT = HRESULT::from_components(1, 7, ERROR_NOT_FOUND.0);
 
 const FORMAT: WAVEFORMATEX = WAVEFORMATEX {
     // WAVE_FORMAT_IEEE_FLOAT. `mmreg.h` has it, but that is a large feature
@@ -113,24 +116,31 @@ fn devices() -> Result<IMMDeviceEnumerator, String> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(failed("cannot list the audio devices"))
 }
 
-/// The processes that play sound at the moment, on any output device. Windows'
-/// own sounds are left out. Needs an `Apartment` on this thread.
-pub fn playing() -> Result<Vec<u32>, String> {
+/// The processes that play sound at the moment, on any output device, and why
+/// some of the devices did not answer. Windows' own sounds are left out. Needs
+/// an `Apartment` on this thread.
+pub fn playing() -> Result<(Vec<u32>, Vec<String>), String> {
     let devices = devices()?;
-    let mut found = Vec::new();
+    let (mut found, mut errors) = (Vec::new(), Vec::new());
     // SAFETY: COM is initialised, and every index is below the count.
     unsafe {
         let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).map_err(failed("cannot list the output devices"))?;
         for index in 0..outputs.GetCount().map_err(failed("cannot count the output devices"))? {
-            // A device can go away at any time, and others still play.
-            if let Ok(device) = outputs.Item(index) {
-                let _ = add_playing(&device, &mut found);
+            // The others still play.
+            match outputs.Item(index) {
+                Ok(device) => {
+                    if let Err(error) = add_playing(&device, &mut found) {
+                        let name = id(&device).unwrap_or_else(|_| "without an id".to_string());
+                        errors.push(format!("cannot see what plays on the output device {name}: {error}"));
+                    }
+                }
+                Err(error) => errors.push(format!("cannot open an output device: {error}")),
             }
         }
     }
     found.sort_unstable();
     found.dedup();
-    Ok(found)
+    Ok((found, errors))
 }
 
 /// Adds the processes that play on `device`.
@@ -153,14 +163,29 @@ fn add_playing(device: &IMMDevice, found: &mut Vec<u32>) -> windows::core::Resul
 
 /// The id of the default microphone, `None` without one. Needs an `Apartment`
 /// on this thread.
-pub fn microphone() -> Option<String> {
-    let devices = devices().ok()?;
-    // SAFETY: COM is initialised. The id is a string that is ours to free.
+pub fn microphone() -> Result<Option<String>, String> {
+    let devices = devices()?;
+    // SAFETY: COM is initialised.
+    let device = existing(unsafe { devices.GetDefaultAudioEndpoint(eCapture, eConsole) });
+    device.and_then(|device| device.as_ref().map(id).transpose()).map_err(failed("cannot look for the microphone"))
+}
+
+/// `None` when Windows says that there is no such device.
+fn existing<T>(device: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    match device {
+        Ok(device) => Ok(Some(device)),
+        Err(error) if error.code() == NO_DEVICE => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn id(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: the id is a string that is ours to free, and is not used after.
     unsafe {
-        let id = devices.GetDefaultAudioEndpoint(eCapture, eConsole).and_then(|device| device.GetId()).ok()?;
-        let text = id.to_string().ok();
+        let id = device.GetId()?;
+        let text = id.to_string();
         CoTaskMemFree(Some(id.0.cast()));
-        text
+        Ok(text?)
     }
 }
 
@@ -341,6 +366,15 @@ mod tests {
         assert_eq!(clock().block_end(5_060_000_000, false, 480, now), now, "3 s ahead");
         assert_eq!(clock().block_end(u64::MAX, false, 480, now), now, "nonsense");
         assert_eq!(clock().block_end(5_015_000_000, false, 480, now), now - 3 * SECOND / 2 + 480, "1.5 s ago");
+    }
+
+    #[test]
+    fn only_not_found_means_that_there_is_no_device() {
+        let failed = |code: u32| existing::<()>(Err(HRESULT(code as i32).into()));
+        assert_eq!(existing(Ok(7)).unwrap(), Some(7));
+        assert_eq!(failed(0x8007_0490).unwrap(), None, "E_NOTFOUND");
+        assert!(failed(0x8007_0005).is_err(), "access denied");
+        assert!(failed(0x8889_0010).is_err(), "the audio service does not run");
     }
 
     #[test]

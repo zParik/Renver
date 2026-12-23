@@ -6,10 +6,10 @@ use std::ffi::CString;
 use std::io::Write;
 use std::path::Path;
 use std::ptr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use common::{Folder, PATIENCE, TestWindow};
+use common::{Folder, PATIENCE, TestWindow, alone};
 use nvr_windows::config::Config;
 use nvr_windows::ffi::{self, check};
 use nvr_windows::log;
@@ -34,16 +34,6 @@ struct Clip {
     secs: f64,
     fps: f64,
     frames: Vec<Seen>,
-}
-
-/// One test at a time: they would take the processor from each other.
-fn alone() -> MutexGuard<'static, ()> {
-    static ALONE: Mutex<()> = Mutex::new(());
-    let guard = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: Windows guards its environment, and only the test that holds
-    // the lock changes it.
-    unsafe { std::env::set_var("NVR_TEST_ENCODER", "software") };
-    guard
 }
 
 /// Records the test window for five seconds and reads the clip. Also returns

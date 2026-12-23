@@ -26,6 +26,9 @@ const STEP: Duration = Duration::from_millis(20);
 /// time a block has to arrive.
 const DELAY: i64 = AUDIO_SAMPLE_RATE as i64 * 150 / 1000;
 
+/// No take is this late, in sample frames (60 s), so the computer slept.
+const LONGEST_GAP: i64 = 60 * AUDIO_SAMPLE_RATE as i64;
+
 const NO_MICROPHONE: &str = "The microphone cannot be recorded. Check the microphone privacy settings of Windows.";
 
 type Tell = Arc<dyn Fn(&str) + Send + Sync>;
@@ -38,8 +41,10 @@ struct Look {
     processes: Vec<Process>,
     /// The processes that play sound.
     playing: Vec<u32>,
-    /// The id of the default microphone.
-    microphone: Option<String>,
+    /// The id of the default microphone, `None` without one.
+    microphone: Result<Option<String>, String>,
+    /// Why some output devices could not be looked at.
+    errors: Vec<String>,
 }
 
 fn look() -> Result<Look, String> {
@@ -47,12 +52,13 @@ fn look() -> Result<Look, String> {
     if processes.is_empty() {
         return Err("Windows does not list the processes".to_string());
     }
-    Ok(Look { processes, playing: wasapi::playing()?, microphone: wasapi::microphone() })
+    let (playing, errors) = wasapi::playing()?;
+    Ok(Look { processes, playing, microphone: wasapi::microphone(), errors })
 }
 
 /// Records `tracks` until the recording is stopped. Reports through `ready`
 /// once: the parameters of all tracks, or why there is no sound at all. After
-/// that nothing ends it early, because the video goes on as well.
+/// that only a sleep of the computer ends it early, which ends the video too.
 pub fn run(tracks: Vec<Track>, shared: Arc<Shared>, tell: Tell, ready: Sender<Result<Vec<CodecParams>, String>>) {
     let _apartment = match Apartment::enter() {
         Ok(apartment) => apartment,
@@ -61,9 +67,17 @@ pub fn run(tracks: Vec<Track>, shared: Arc<Shared>, tell: Tell, ready: Sender<Re
             return;
         }
     };
-    capture(tracks, &shared, tell, ready, look, Arc::new(wasapi::record));
+    let clock = Clock::new(shared.start);
+    capture(tracks, &shared, tell, ready, look, Arc::new(wasapi::record), || clock.now());
 }
 
+/// Whether the computer slept between two takes at these positions. A call to
+/// Windows can take seconds, and that must not end the sound.
+fn slept(last: i64, now: i64) -> bool {
+    now - last > LONGEST_GAP
+}
+
+/// `position` is the time since the recording started, in sample frames.
 fn capture(
     tracks: Vec<Track>,
     shared: &Arc<Shared>,
@@ -71,6 +85,7 @@ fn capture(
     ready: Sender<Result<Vec<CodecParams>, String>>,
     look: impl Fn() -> Result<Look, String>,
     record: Arc<Record>,
+    position: impl Fn() -> i64,
 ) {
     let encoders = (0..tracks.len()).map(|index| aac::Track::new(index, shared.clone())).collect::<Result<Vec<_>, _>>();
     let started = encoders.and_then(|encoders| {
@@ -89,6 +104,7 @@ fn capture(
     };
     let mut streams = Streams::new(tracks, Clock::new(shared.start), record, tell);
     let mut looked: Option<Instant> = None;
+    let mut last = 0;
     while !shared.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if looked.is_none_or(|looked| now.duration_since(looked) >= LOOK) {
@@ -101,7 +117,15 @@ fn capture(
         }
         // Read before the blocks are: after a wait, all that was recorded
         // until then is added before it is taken.
-        let until = streams.clock.now() - DELAY;
+        let clock = position();
+        // The clock goes on during sleep. Hours of silence would take
+        // gigabytes, and nothing could stop this thread while it encodes them.
+        if slept(last, clock) {
+            log!("no sound was handled for {} s, the computer slept: the sound ends here", (clock - last) / i64::from(AUDIO_SAMPLE_RATE));
+            return;
+        }
+        last = clock;
+        let until = clock - DELAY;
         streams.receive();
         for (index, encoder) in encoders.iter_mut().enumerate() {
             let sound = streams.mixers[index].take(until);
@@ -183,9 +207,18 @@ impl Streams {
     /// Opens and closes streams so that they are those that `look` asks for.
     fn follow(&mut self, look: &Look, game: &[u32], now: Instant) {
         let wanted = self.wanted(look, game);
-        if look.microphone.is_none() && self.tracks.contains(&Track::Mic) {
-            self.log_once("there is no microphone".to_string());
-            self.tell_microphone();
+        for error in &look.errors {
+            self.log_once(error.clone());
+        }
+        if self.tracks.contains(&Track::Mic) {
+            match &look.microphone {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    self.log_once("there is no microphone".to_string());
+                    self.tell_microphone();
+                }
+                Err(error) => self.log_once(error.clone()),
+            }
         }
         // Before any new one starts: that can hold the sound of an old one.
         self.close(|stream| !wanted.iter().any(|(track, source, _)| (*track, source) == (stream.track, &stream.source)));
@@ -194,7 +227,7 @@ impl Streams {
             let open = self.open.iter().any(|stream| (stream.track, &stream.source) == (track, &source));
             let failed = self.failed.iter().any(|(index, failed, _)| (*index, failed) == (track, &source));
             if !open && !failed {
-                self.start(track, source, name);
+                self.start(track, source, name, now);
             }
         }
     }
@@ -241,8 +274,12 @@ impl Streams {
                 Track::Discord => &plan.discord,
                 Track::Background => &plan.background,
                 Track::Mic => {
-                    let device = look.microphone.clone();
-                    wanted.extend(device.map(|device| (index, Source::Microphone { device }, "the microphone".to_string())));
+                    let source = match &look.microphone {
+                        Ok(device) => device.clone().map(|device| Source::Microphone { device }),
+                        // Not known at the moment, so the open one stays.
+                        Err(_) => self.open.iter().find(|stream| stream.track == index).map(|stream| stream.source.clone()),
+                    };
+                    wanted.extend(source.map(|source| (index, source, "the microphone".to_string())));
                     continue;
                 }
             };
@@ -254,20 +291,23 @@ impl Streams {
         wanted
     }
 
-    fn start(&mut self, track: usize, source: Source, name: String) {
+    fn start(&mut self, track: usize, source: Source, name: String, now: Instant) {
         let id = self.next_id;
         self.next_id += 1;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (record, source, clock, stop, sender) = (self.record.clone(), source.clone(), self.clock, stop.clone(), self.sender.clone());
-            thread::spawn(move || {
+            thread::Builder::new().spawn(move || {
                 record(&source, clock, &stop, &mut |end, samples| {
                     // Fails only when the recording has ended.
                     let _ = sender.send(Sound { stream: id, track, end, samples });
                 })
             })
         };
-        self.open.push(Stream { id, track, source, name, stop, thread, delivered: false });
+        match thread {
+            Ok(thread) => self.open.push(Stream { id, track, source, name, stop, thread, delivered: false }),
+            Err(error) => self.fail(track, source, &name, false, &format!("cannot start a thread: {error}"), now),
+        }
     }
 
     /// Ends the streams that `which` picks and waits for them.
@@ -316,13 +356,19 @@ impl Streams {
                 Ok(Err(error)) => error,
                 Err(_) => "its thread crashed".to_string(),
             };
-            self.log_once(format!("the {} track cannot record {}: {error}", self.tracks[stream.track].title(), stream.name));
-            // One that worked was unplugged, and another may take its place.
-            if matches!(stream.source, Source::Microphone { .. }) && !stream.delivered {
-                self.tell_microphone();
-            }
-            self.failed.push((stream.track, stream.source, now));
+            self.fail(stream.track, stream.source, &stream.name, stream.delivered, &error, now);
         }
+    }
+
+    /// Notes that `source` cannot be recorded for now. `delivered` says whether
+    /// it had been until then.
+    fn fail(&mut self, track: usize, source: Source, name: &str, delivered: bool, error: &str, now: Instant) {
+        self.log_once(format!("the {} track cannot record {name}: {error}", self.tracks[track].title()));
+        // One that worked was unplugged, and another may take its place.
+        if matches!(source, Source::Microphone { .. }) && !delivered {
+            self.tell_microphone();
+        }
+        self.failed.push((track, source, now));
     }
 
     fn tell_microphone(&mut self) {
@@ -354,7 +400,7 @@ fn file_name(exe: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
 
     use windows::Win32::Foundation::E_ACCESSDENIED;
 
@@ -418,7 +464,13 @@ mod tests {
     /// Processes as `(pid, parent, program)`, started in the order of their ids.
     fn look(processes: &[(u32, u32, &str)], playing: &[u32], microphone: Option<&str>) -> Look {
         let process = |&(pid, parent, exe): &(u32, u32, &str)| Process { pid, parent, created: u64::from(pid), exe: exe.to_string() };
-        Look { processes: processes.iter().map(process).collect(), playing: playing.to_vec(), microphone: microphone.map(str::to_string) }
+        Look { processes: processes.iter().map(process).collect(), playing: playing.to_vec(), microphone: Ok(microphone.map(str::to_string)), errors: Vec::new() }
+    }
+
+    /// The clock of a recording, as `run` has it.
+    fn clock(shared: &Shared) -> impl Fn() -> i64 + use<> {
+        let clock = Clock::new(shared.start);
+        move || clock.now()
     }
 
     /// Waits until `count` things have happened and returns them all.
@@ -436,7 +488,7 @@ mod tests {
         let (ready, started) = mpsc::channel();
         let recording = {
             let (shared, record) = (shared.clone(), blocked(&opened));
-            thread::spawn(move || capture(vec![Track::Mic], &shared, tell, ready, || Ok(look(&[], &[], Some("headset"))), record))
+            thread::spawn(move || capture(vec![Track::Mic], &shared, tell, ready, || Ok(look(&[], &[], Some("headset"))), record, clock(&shared)))
         };
         assert_eq!(started.recv().unwrap().unwrap().len(), 1);
 
@@ -449,6 +501,92 @@ mod tests {
         shared.stop.store(true, Ordering::Relaxed);
         recording.join().unwrap();
         assert_eq!(*texts.lock().unwrap(), ["The microphone cannot be recorded. Check the microphone privacy settings of Windows."]);
+    }
+
+    #[test]
+    fn a_minute_without_a_take_means_the_computer_slept() {
+        let second = i64::from(AUDIO_SAMPLE_RATE);
+        assert!(!slept(0, 960));
+        assert!(!slept(100 * second, 160 * second));
+        assert!(slept(100 * second, 160 * second + 1));
+        assert!(slept(100 * second, 8 * 3600 * second));
+    }
+
+    #[test]
+    fn after_the_computer_slept_the_sound_ends_without_the_gap() {
+        let shared = Arc::new(Shared::new(300, 1, &[]));
+        shared.ring.lock().unwrap().push_video(Packet { time_us: -1_000_000, pts: 0, duration: 1, key: true, data: Arc::from([0u8; 1]) });
+        let history = History::default();
+        let jump = Arc::new(AtomicI64::new(0));
+        let (ready, started) = mpsc::channel();
+        let recording = {
+            let (shared, record, jump) = (shared.clone(), working(&history), jump.clone());
+            let clock = clock(&shared);
+            let position = move || clock() + jump.load(Ordering::Relaxed);
+            let look = || Ok(look(&[(50, 1, "music.exe")], &[50], None));
+            thread::spawn(move || capture(vec![Track::Background], &shared, told().1, ready, look, record, position))
+        };
+        started.recv().unwrap().unwrap();
+        let packets = || shared.ring.lock().unwrap().snapshot().audio[0].len();
+        // A stall is made up for: 59 s are 2765 packets.
+        jump.fetch_add(59 * i64::from(AUDIO_SAMPLE_RATE), Ordering::Relaxed);
+        until("the stall is filled", || packets() > 2700);
+        until("the sound goes on after it", || packets() > 2800);
+        assert!(!recording.is_finished());
+
+        jump.fetch_add(61 * i64::from(AUDIO_SAMPLE_RATE), Ordering::Relaxed);
+        until("the thread ends", || recording.is_finished());
+        recording.join().unwrap();
+        assert!(packets() < 4000, "the gap was encoded: {} packets", packets());
+        assert_eq!(*history.lock().unwrap(), ["+50", "-50"]);
+        assert!(!shared.stop.load(Ordering::Relaxed), "the video decides on its own");
+    }
+
+    #[test]
+    fn the_game_is_read_again_at_each_look() {
+        let shared = Arc::new(Shared::new(300, 1, &[20]));
+        let history = History::default();
+        let (ready, started) = mpsc::channel();
+        let recording = {
+            let (shared, record) = (shared.clone(), working(&history));
+            let look = || Ok(look(&[(20, 1, "game.exe"), (30, 1, "game.exe")], &[20, 30], None));
+            let position = clock(&shared);
+            thread::spawn(move || capture(vec![Track::Game], &shared, told().1, ready, look, record, position))
+        };
+        started.recv().unwrap().unwrap();
+        assert_eq!(happened(&history, 1), ["+20"]);
+        *shared.target.lock().unwrap() = vec![30];
+        assert_eq!(happened(&history, 3), ["+20", "-20", "+30"]);
+        shared.stop.store(true, Ordering::Relaxed);
+        recording.join().unwrap();
+    }
+
+    #[test]
+    fn a_failure_to_look_for_the_microphone_leaves_its_stream_alone() {
+        let (texts, tell) = told();
+        let history = History::default();
+        let mut streams = streams(&[Track::Mic], working(&history), tell);
+        let now = Instant::now();
+        let unknown = || Look { microphone: Err("no answer".to_string()), ..look(&[], &[], None) };
+        streams.follow(&unknown(), &[], now);
+        assert!(streams.open.is_empty());
+        streams.follow(&look(&[], &[], Some("headset")), &[], now);
+        streams.follow(&unknown(), &[], now);
+        assert_eq!(happened(&history, 1), ["+headset"]);
+        assert!(texts.lock().unwrap().is_empty(), "this may pass, and the player is told only once");
+        assert!(streams.logged.iter().any(|text| text.contains("no answer")));
+        streams.follow(&look(&[], &[], Some("webcam")), &[], now);
+        assert_eq!(happened(&history, 3), ["+headset", "-headset", "+webcam"]);
+    }
+
+    #[test]
+    fn an_output_device_that_does_not_answer_is_logged_and_the_others_count() {
+        let history = History::default();
+        let mut streams = streams(&[Track::Background], working(&history), told().1);
+        let look = Look { errors: vec!["the headset is busy".to_string()], ..look(&[(50, 1, "music.exe")], &[50], None) };
+        streams.follow(&look, &[], Instant::now());
+        assert_eq!(happened(&history, 1), ["+50"]);
+        assert!(streams.logged.contains("the headset is busy"));
     }
 
     #[test]
@@ -605,7 +743,7 @@ mod tests {
                 0 => Ok(look(&[(50, 1, "music.exe")], &[50], None)),
                 _ => Err("no answer".to_string()),
             };
-            thread::spawn(move || capture(vec![Track::Background], &shared, told().1, ready, look, record))
+            thread::spawn(move || capture(vec![Track::Background], &shared, told().1, ready, look, record, clock(&shared)))
         };
         started.recv().unwrap().unwrap();
         until("a second look", || looks.load(Ordering::Relaxed) >= 2);
