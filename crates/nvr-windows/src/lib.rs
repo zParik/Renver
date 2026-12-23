@@ -18,10 +18,12 @@ pub mod mux;
 #[path = "../../nvr/src/ring.rs"]
 pub mod ring;
 
+pub mod aac;
 pub mod capture;
 pub mod encode;
 pub mod gpu;
 pub mod log;
+pub mod mixer;
 pub mod processes;
 pub mod recorder;
 pub mod scale;
