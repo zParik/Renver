@@ -36,7 +36,7 @@ check() {
 }
 
 package_renver() {
-  pkgdesc='Instant-replay recorder for Linux games on NVIDIA GPUs'
+  pkgdesc='Instant-replay recorder for Linux gamers on NVIDIA GPUs'
   depends+=(gcc-libs libcap libnotify mesa nvidia-utils)
   optdepends=('renver-input-helper: draw held keys and the mouse into the clips')
   # Both install /usr/bin/nvr.

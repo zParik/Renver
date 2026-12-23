@@ -4,7 +4,7 @@
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
 ```
 
-Renver is an instant-replay recorder for Linux games. While a game runs, it
+Renver is an instant-replay recorder for Linux gamers. While a game runs, it
 keeps the last 5 seconds to 5 minutes of video and audio in memory. Press a
 key and that stretch becomes an MP4 in `~/Videos/clips/<game>/`.
 

@@ -2,7 +2,7 @@
 name = "nvr"
 version = "0.1.4-alpha"
 edition = "2024"
-description = "Renver: a replay buffer for Linux games"
+description = "Renver: a replay buffer for Linux gamers"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zParik/Renver"
 

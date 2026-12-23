@@ -183,7 +183,7 @@ EOF
   else
     printf '  %sRENVER%s\n' "$BOLD$PINK" "$RESET"
   fi
-  printf '  %sInstant replay for Linux games%s\n' "$GREY" "$RESET"
+  printf '  %sInstant replay for Linux gamers%s\n' "$GREY" "$RESET"
 }
 
 # Prints $2 cells, the first $1 of them filled.
