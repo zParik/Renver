@@ -108,7 +108,7 @@
     <ul class="lanes">
       <li class="lane lane--video">
         <span class="lane__name">Video</span><span class="lane__strip"></span>
-        <span class="lane__note">The game's window on Hyprland, the whole monitor elsewhere, at the monitor's resolution. H.264 by default; HEVC and AV1 are one config line away.</span>
+        <span class="lane__note">The game's window on Hyprland, the whole monitor elsewhere, at the monitor's resolution. H.264 by default; the settings panel also offers HEVC and AV1.</span>
       </li>
       <li class="lane lane--game">
         <span class="lane__name">Game</span><span class="lane__strip"></span>
@@ -127,6 +127,10 @@
         <span class="lane__note">Off until you turn it on.</span>
       </li>
     </ul>
+
+    <h3>Input overlay</h3>
+    <p>Renver can draw the keys and mouse buttons you hold into the video, with a line that shows which way the mouse moves. It covers the left half of a keyboard and a mouse with five buttons and a wheel. Your screen does not show it.</p>
+    <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme. It is part of the picture, so it cannot be taken out of a saved clip. It needs the optional <a href="#key-reader">key reader</a>.</p>
   </div>
 </section>
 
@@ -143,7 +147,7 @@
 │   └── Replay_2026-12-23_20-41-17.mp4
 └── <b>Desktop</b>
     └── Replay_2026-12-24_09-02-33.mp4</pre>
-    <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the store's app name. Clips saved while no game runs go to <code>Desktop</code>.</p>
+    <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Clips saved while no game runs go to <code>Desktop</code>.</p>
   </div>
 </section>
 
@@ -153,7 +157,7 @@
     <h2>Install</h2>
     <p>The release archive is built on Arch Linux. On other distributions, <a href="https://github.com/zParik/Renver#build-from-source">build from source</a>.</p>
 
-    <p>On Arch Linux with Hyprland, one command does every step below. It asks before it writes to your Hyprland config.</p>
+    <p>On Arch Linux with Hyprland, one command does every step below. It asks before it writes to your Hyprland config. It also asks whether to install the key reader for the input overlay, and the default answer is no.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Installer</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>curl -fsSL https://zparik.github.io/Renver/install.sh | bash</code></pre>
@@ -165,7 +169,9 @@
 tar -xzf renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux.tar.gz
 cd renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
-sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
+# Optional, for the input overlay:
+sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
     </div>
 
     <h3>Run it</h3>
@@ -176,6 +182,10 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     </div>
     <p>On other compositors, bind <code>nvr save</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
 
+    <h3>The settings panel</h3>
+    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay and both keys.</p>
+    <p>Buffer length, the input overlay and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
+
     <h3>What it needs</h3>
     <ul class="plain">
       <li>An NVIDIA GPU with the proprietary driver.</li>
@@ -185,6 +195,10 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 
     <h3>Why the setcap line</h3>
     <p>The kernel only lets a privileged process read another program's screen buffers. The helper is the one part of Renver with that right. It hands buffers to the recorder and does nothing else. Any local user who can run the helper can read the screen through it.</p>
+
+    <h3 id="key-reader">The key reader</h3>
+    <p>Wayland shows key presses only to the window that has the focus, so the input overlay needs a second helper, <code>nvr-input-helper</code>, which reads the keyboard and the mouse from <code>/dev/input</code>. It is optional, and everything except the overlay works without it. It has the rights of the group <code>input</code>, not those of root. It reports the overlay's keys and the mouse, drops every other key, writes nothing to disk and opens no network connection.</p>
+    <p>It does not know which window you type in. While a recording runs with the overlay on, the overlay's letters light up in the video also when you type them into another window. The <a href="https://github.com/zParik/Renver#the-key-reader">README</a> lists what it checks and what it does not protect against.</p>
   </div>
 </section>
 
@@ -197,7 +211,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
       <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
       <li>No drop in frame rate has been noticed in games. It has not been benchmarked.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
-      <li>Games started outside Steam, Heroic and Lutris are not detected. <code>nvr daemon --always</code> records regardless.</li>
+      <li>Games started outside Steam, Heroic and Lutris are not detected. To record regardless, set Record to All the time in the settings panel or run <code>nvr daemon --always</code>.</li>
     </ul>
     <p class="actions">
       <a class="btn" href="https://github.com/zParik/Renver/issues">Report a problem</a>
