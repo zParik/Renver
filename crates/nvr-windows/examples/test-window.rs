@@ -1,8 +1,12 @@
 //! A stand-in for a game: a window that changes its colour each second and can
 //! play a tone.
 //!
-//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S]`
+//! `test-window [--tone HZ] [--size WxH] [--resize-after S] [--reopen-after S] [--exit-after S] [--wait]`
+//!
+//! With `--wait`, the seconds until the window is resized or opened again count
+//! from the first line on the standard input.
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -54,15 +58,27 @@ fn main() -> windows::core::Result<()> {
     let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("RenverTestWindow"), ..Default::default() };
     // SAFETY: the name is constant and the function has the right signature.
     unsafe { RegisterClassW(&class) };
+    // When the seconds of the changes count from.
+    let begun = Arc::new(OnceLock::new());
     let start = Instant::now();
+    if std::env::args().any(|arg| arg == "--wait") {
+        let begun = begun.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            let _ = begun.set(Instant::now());
+        });
+    } else {
+        let _ = begun.set(start);
+    }
+    let passed = |after: &mut Duration| begun.get().is_some_and(|begun: &Instant| begun.elapsed() >= *after);
     let mut window = open(size)?;
     while start.elapsed() < exit_after {
-        if resize_after.take_if(|after| start.elapsed() >= *after).is_some() {
+        if resize_after.take_if(passed).is_some() {
             // Turned on its side, so that its shape changes too.
             // SAFETY: the window is open and belongs to this thread.
             unsafe { SetWindowPos(window, None, 0, 0, size.1, size.0, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }?;
         }
-        if reopen_after.take_if(|after| start.elapsed() >= *after).is_some() {
+        if reopen_after.take_if(passed).is_some() {
             // SAFETY: as above.
             unsafe { DestroyWindow(window) }?;
             window = open(size)?;
@@ -111,7 +127,7 @@ fn paint(window: HWND, colour: u32) {
         }
         let _ = GetClientRect(window, &mut area);
         let context = GetDC(Some(window));
-        let brush =CreateSolidBrush(COLORREF(colour));
+        let brush = CreateSolidBrush(COLORREF(colour));
         FillRect(context, &area, brush);
         let _ = DeleteObject(brush.into());
         ReleaseDC(Some(window), context);

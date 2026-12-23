@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::PCWSTR;
 
 use crate::capture::Capture;
@@ -37,6 +37,9 @@ const STILL_FOR: Duration = Duration::from_secs(10);
 
 /// No frame takes this long, so the computer slept.
 const LONGEST_GAP_SECS: i64 = 5;
+
+/// How often late frames are logged, at most.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
 
 const FROZEN: &str = "The game's picture stands still. Set the game to borderless mode, so that Renver can record it.";
 
@@ -81,6 +84,50 @@ impl Health {
         self.reported = true;
         Some(Alert::Frozen)
     }
+}
+
+/// The number of the frame that is due at `elapsed`.
+fn tick_at(elapsed: Duration, fps: u32) -> i64 {
+    (elapsed.as_nanos() * u128::from(fps) / 1_000_000_000) as i64
+}
+
+/// When frame `tick` is due. Rounded up: a thread that wakes a nanosecond early
+/// would find nothing to do.
+fn due(tick: i64, fps: u32) -> Duration {
+    Duration::from_nanos((tick as u64 * 1_000_000_000).div_ceil(u64::from(fps)))
+}
+
+/// Counts the frames, and those left out because the thread was late.
+#[derive(Default)]
+struct Pace {
+    /// Number of the last frame.
+    last: Option<i64>,
+    encoded: i64,
+    late: i64,
+    /// How many of `late` have been reported, and when.
+    reported: i64,
+    reported_at: Duration,
+}
+
+impl Pace {
+    /// Takes note of one encoded frame. Returns how many were left out since
+    /// the last report, when it is time for another.
+    fn on_frame(&mut self, tick: i64, now: Duration) -> Option<i64> {
+        self.late += self.last.map_or(0, |last| tick - last - 1);
+        self.last = Some(tick);
+        self.encoded += 1;
+        let new = self.late - self.reported;
+        if new == 0 || now.saturating_sub(self.reported_at) < REPORT_EVERY {
+            return None;
+        }
+        (self.reported, self.reported_at) = (self.late, now);
+        Some(new)
+    }
+}
+
+/// Whether the process `pid` belongs to the game. 0 stands for none.
+fn in_game(pid: u32, game: &[u32]) -> bool {
+    pid != 0 && game.contains(&pid)
 }
 
 /// Whether the computer slept between two frames with these numbers.
@@ -212,11 +259,14 @@ impl Source<'_> {
         Ok(())
     }
 
-    /// Whether the player is in the captured window.
+    /// Whether the player is in the game. Any window of it counts, not only the
+    /// captured one: the game may have opened another that cannot be captured.
     fn focused(&self) -> bool {
-        let window = self.shared.window.load(Ordering::Relaxed);
-        // SAFETY: takes no arguments.
-        window != 0 && unsafe { GetForegroundWindow() }.0 as isize == window
+        let mut pid = 0;
+        // SAFETY: without a window in the foreground, or when it is gone by
+        // now, `pid` stays 0.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        in_game(pid, &self.shared.target.lock().unwrap())
     }
 }
 
@@ -268,30 +318,37 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
     let (monitor, refresh) = monitor_of(window)?;
     let size = clip_size(monitor, &config.codec);
     let fps = capped_fps(config.fps, refresh);
-    let mut encoder = Encoder::new(gpu, config, size, fps)?;
-    let mut scaler = Scaler::new(gpu, size)?;
+    let encoder = Encoder::new(gpu, config, size, fps)?;
+    let scaler = Scaler::new(gpu, size)?;
     let params = encoder.params()?;
     log!("recording on {}, driver {}: {}x{} at {fps} FPS in {}", gpu.name, gpu.driver, size.0, size.1, config.codec);
     if let Some(ready) = ready.take() {
         let _ = ready.send(Ok(VideoInfo { params, fps, size }));
     }
 
-    let frame_time = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let mut source = Source { gpu, shared, fps, capture: None, failed: Vec::new() };
+    let source = Source { gpu, shared, fps, capture: None, failed: Vec::new() };
+    let mut pace = Pace::default();
+    let result = record_frames(source, encoder, scaler, tell, &mut pace);
+    log!("{} frames encoded, {} left out because they were late", pace.encoded, pace.late);
+    result
+}
+
+/// Records until `stop` is set or something fails.
+fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, tell: &dyn Fn(&str), pace: &mut Pace) -> Result<(), String> {
+    let (shared, fps) = (source.shared, source.fps);
     let mut health = Health::default();
     let mut told = false;
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
-    let mut last_tick: Option<i64> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
         // timestamps and the video stays in sync with real time.
         let elapsed = shared.start.elapsed();
-        let tick = (elapsed.as_secs_f64() * f64::from(fps)) as i64;
+        let tick = tick_at(elapsed, fps);
         // Opening an encoder can take long, so the first frame has no past.
-        if let Some(last) = last_tick {
+        if let Some(last) = pace.last {
             if tick <= last {
-                std::thread::sleep((frame_time * (last + 1) as u32).saturating_sub(elapsed));
+                std::thread::sleep(due(last + 1, fps).saturating_sub(elapsed));
                 continue;
             }
             if slept(last, tick, fps) {
@@ -299,7 +356,6 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
                 return Err(format!("no frame for {} s, the computer slept", (tick - last) / i64::from(fps)));
             }
         }
-        last_tick = Some(tick);
 
         if elapsed >= next_look {
             source.look()?;
@@ -320,6 +376,9 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
                 shared.ring.lock().unwrap().push_video(packet);
             },
         )?;
+        if let Some(late) = pace.on_frame(tick, elapsed) {
+            log!("{late} frames left out because they were late");
+        }
         if is_new {
             shared.has_picture.store(true, Ordering::Relaxed);
             shared.frozen.store(false, Ordering::Relaxed);
@@ -340,7 +399,7 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
 mod tests {
     use std::time::Duration;
 
-    use super::{Alert, Health, capped_fps, slept};
+    use super::{Alert, Health, Pace, capped_fps, due, in_game, slept, tick_at};
 
     #[test]
     fn a_still_picture_is_reported_once_and_only_with_focus() {
@@ -373,6 +432,45 @@ mod tests {
         assert_eq!(health.on_tick(secs(12), false, true), None);
         assert_eq!(health.on_tick(secs(21), false, true), None);
         assert_eq!(health.on_tick(secs(22), false, true), Some(Alert::Frozen));
+    }
+
+    #[test]
+    fn the_game_has_the_focus_in_any_of_its_windows() {
+        assert!(in_game(7, &[5, 7]));
+        assert!(!in_game(8, &[5, 7]));
+        assert!(!in_game(7, &[]));
+        // Windows says 0 when no window has the focus.
+        assert!(!in_game(0, &[0, 5]));
+    }
+
+    #[test]
+    fn a_thread_woken_for_a_frame_finds_it_due() {
+        for fps in [24, 30, 59, 60, 120, 144, 240] {
+            // The first frames, and some after a day.
+            let day = 24 * 3600 * i64::from(fps);
+            for tick in (1..1000).chain(day..day + 1000) {
+                let woken = due(tick, fps);
+                assert_eq!(tick_at(woken, fps), tick, "{fps} FPS");
+                assert_eq!(tick_at(woken - Duration::from_nanos(1), fps), tick - 1, "{fps} FPS");
+            }
+        }
+    }
+
+    #[test]
+    fn late_frames_are_counted_and_reported_once_a_minute() {
+        let mut pace = Pace::default();
+        let secs = Duration::from_secs;
+        // The first frame comes when the encoder is open, which is not late.
+        assert_eq!(pace.on_frame(100, secs(1)), None);
+        assert_eq!(pace.on_frame(101, secs(2)), None);
+        assert_eq!(pace.on_frame(104, secs(3)), None);
+        assert_eq!(pace.on_frame(105, secs(60)), Some(2));
+        assert_eq!(pace.on_frame(107, secs(61)), None);
+        assert_eq!(pace.on_frame(108, secs(119)), None);
+        assert_eq!(pace.on_frame(110, secs(120)), Some(2));
+        // Nothing to report without new ones.
+        assert_eq!(pace.on_frame(111, secs(200)), None);
+        assert_eq!((pace.encoded, pace.late), (8, 4));
     }
 
     #[test]

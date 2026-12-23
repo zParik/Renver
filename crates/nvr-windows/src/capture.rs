@@ -72,8 +72,11 @@ impl Capture {
         let session = &capture.session;
         session.SetIsCursorCaptureEnabled(true).map_err(fail)?;
         optional("IsBorderRequired", || session.SetIsBorderRequired(false));
-        // More pictures than the clip has frames would only cost the game FPS.
-        optional("MinUpdateInterval", || session.SetMinUpdateInterval(TimeSpan { duration: TICKS_PER_SEC / i64::from(fps) }));
+        // Many more pictures than the clip has frames would only cost the game
+        // FPS. Half a frame time and not a whole one, since pictures come with
+        // the refreshes of the monitor: at 144 Hz, a whole one of 60 FPS would
+        // leave every third refresh, which is 48 a second.
+        optional("MinUpdateInterval", || session.SetMinUpdateInterval(TimeSpan { duration: TICKS_PER_SEC / (2 * i64::from(fps)) }));
         session.StartCapture().map_err(fail)?;
         Ok(capture)
     }

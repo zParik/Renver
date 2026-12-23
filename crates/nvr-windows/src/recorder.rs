@@ -172,11 +172,19 @@ impl Recorder {
         });
     }
 
-    pub fn stop(self) {
+    /// Ends the recording and waits until its threads are done.
+    pub fn stop(mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        for thread in self.threads {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Recorder {
+    /// Does not wait for the threads, which end by themselves.
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -282,6 +290,16 @@ mod tests {
             output_dir: folder.0.clone(),
             window_secs: 300,
         }
+    }
+
+    #[test]
+    fn a_dropped_recorder_stops_recording() {
+        let folder = Folder::new("dropped");
+        let recorder = recorder(&folder);
+        let shared = recorder.shared.clone();
+        assert!(!shared.stop.load(Ordering::Relaxed));
+        drop(recorder);
+        assert!(shared.stop.load(Ordering::Relaxed));
     }
 
     #[test]

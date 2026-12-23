@@ -1,8 +1,9 @@
 //! Records a real window and looks at the clip.
 
 use std::ffi::CString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ impl TestWindow {
         // far above depends on its version.
         let own = std::env::current_exe().unwrap();
         let program = own.ancestors().map(|dir| dir.join("examples/test-window.exe")).find(|path| path.is_file()).expect("no test-window.exe was built");
-        let window = Self(Command::new(&program).args(["--size", "640x360"]).args(args).spawn().unwrap());
+        let window = Self(Command::new(&program).args(["--size", "640x360", "--wait"]).args(args).stdin(Stdio::piped()).spawn().unwrap());
         let start = Instant::now();
         loop {
             if let Some(found) = processes::windows().iter().find(|found| found.pid == window.0.id()) {
@@ -98,19 +99,24 @@ fn alone() -> MutexGuard<'static, ()> {
     guard
 }
 
-/// Records the test window for five seconds and reads the clip.
-fn record(args: &[&str]) -> Clip {
+/// Records the test window for five seconds and reads the clip. Also returns
+/// how many windows were captured one after the other.
+fn record(args: &[&str]) -> (Clip, usize) {
     let _alone = alone();
     // For the size of the test window in real pixels.
     // SAFETY: concerns this thread only, which ends with the test.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let folder = Folder::new();
     log::init(&folder.0.join("renver.log"));
-    let window = TestWindow::open(args);
+    let mut window = TestWindow::open(args);
     let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), ..Config::default() };
 
     let recorder = Recorder::start(&config, &[window.0.id()], Arc::new(|_| {})).unwrap();
+    // Only now do the seconds of the window's changes count, so that they fall
+    // into the clip however long the start took.
+    window.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     std::thread::sleep(LENGTH);
+    let windows = std::fs::read_to_string(folder.0.join("renver.log")).unwrap().matches("recording window").count();
     let (sender, saved) = mpsc::channel();
     recorder.save("Test window", move |result| drop(sender.send(result)));
     let saved = saved.recv_timeout(PATIENCE);
@@ -121,7 +127,7 @@ fn record(args: &[&str]) -> Clip {
     assert!(alive, "the recording ended by itself");
     let clips: Vec<_> = std::fs::read_dir(folder.0.join("Test window")).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert_eq!(clips, [path.clone()]);
-    read(&path)
+    (read(&path), windows)
 }
 
 /// Decodes the clip at `path`.
@@ -241,8 +247,9 @@ fn without_a_window_nothing_is_recorded_in_its_place() {
 #[test]
 #[ignore = "needs Direct3D"]
 fn a_window_becomes_a_clip() {
-    let clip = record(&[]);
+    let (clip, windows) = record(&[]);
     check_clip(&clip);
+    assert_eq!(windows, 1);
     // A window wider than the monitor's shape reaches both sides.
     assert!(!upright(clip.frames.last().unwrap()));
 }
@@ -250,13 +257,18 @@ fn a_window_becomes_a_clip() {
 #[test]
 #[ignore = "needs Direct3D"]
 fn a_resized_window_stays_in_the_same_clip() {
-    let clip = record(&["--resize-after", "2"]);
+    let (clip, windows) = record(&["--resize-after", "2"]);
     check_clip(&clip);
+    assert_eq!(windows, 1);
+    let first = clip.frames.iter().find(|frame| colour(frame.centre).is_some()).unwrap();
+    assert!(!upright(first), "the clip does not show the old size");
     assert!(upright(clip.frames.last().unwrap()), "the clip does not show the new size");
 }
 
 #[test]
 #[ignore = "needs Direct3D"]
 fn a_new_window_of_the_game_stays_in_the_same_clip() {
-    check_clip(&record(&["--reopen-after", "2"]));
+    let (clip, windows) = record(&["--reopen-after", "2"]);
+    check_clip(&clip);
+    assert_eq!(windows, 2, "the new window did not come while the clip was recorded");
 }
