@@ -23,7 +23,7 @@ set -euo pipefail
 
 REPO="zParik/Renver"
 # The release to install when GitHub's API does not answer.
-FALLBACK_VERSION="0.1.5-alpha"
+FALLBACK_VERSION="0.1.6-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
 # What an install puts into the program folder.
 PROGRAMS=(nvr nvr-kms-helper nvr-input-helper)
@@ -89,7 +89,7 @@ Options:
                    videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
   --no-context-menu
                    Leave it out without asking, and delete it if it is there.
-  --version X      Install release X, for example 0.1.5-alpha.
+  --version X      Install release X, for example 0.1.6-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
