@@ -401,6 +401,8 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         if let Some((position, theme)) = overlay {
             inputs.draw(&mut scaler, position, theme, None);
             problem = problem.or_else(|| scaler.problem.clone());
+        } else {
+            scaler.forget_failure();
         }
         note_problem(shared, problem);
         encoder.encode(

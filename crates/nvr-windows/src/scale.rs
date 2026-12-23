@@ -207,8 +207,9 @@ pub struct Scaler {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     pub size: (u32, u32),
-    /// Empty until something is first laid over a frame.
-    ink: Option<Ink>,
+    /// Empty until something is first laid over a frame. A failure stays, since
+    /// the next try would compile the same shaders in the middle of a game.
+    ink: Option<Result<Ink, String>>,
     layer: Option<Layer>,
     /// Where the layer goes in the next frame, if it does.
     over: Option<(u32, u32)>,
@@ -290,18 +291,24 @@ impl Scaler {
         self.over = self.layer.as_ref().map(|_| (at.0.max(0) as u32 & !1, at.1.max(0) as u32 & !1));
     }
 
+    /// Has the next picture try again what failed.
+    pub fn forget_failure(&mut self) {
+        self.problem = None;
+        self.ink.take_if(|ink| ink.is_err());
+    }
+
     fn upload(&mut self, pixels: &[u32], size: (u32, u32)) -> Result<(), String> {
-        assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
-        if self.ink.is_none() {
-            self.ink = Some(Ink::new(&self.device)?);
+        if pixels.len() != size.0 as usize * size.1 as usize {
+            return Err(format!("the input overlay has {} pixels instead of {} by {}", pixels.len(), size.0, size.1));
         }
+        self.ink.get_or_insert_with(|| Ink::new(&self.device)).as_ref().map_err(String::clone)?;
         if self.layer.as_ref().is_none_or(|layer| layer.size != size) {
             self.layer = Some(self.new_layer(size)?);
         }
         let Some(layer) = &self.layer else { return Ok(()) };
         let _exclusive = Exclusive::new(&self.context)?;
-        // SAFETY: the texture has `size`, and the assertion says that `pixels`
-        // has as many rows of that length.
+        // SAFETY: the texture has `size`, and the check above says that
+        // `pixels` has as many rows of that length.
         unsafe { self.context.UpdateSubresource(&layer.texture, 0, None, pixels.as_ptr().cast(), size.0 * 4, 0) };
         Ok(())
     }
@@ -398,7 +405,7 @@ impl Scaler {
                 context.PSSetShader(shader, None);
                 context.Draw(3, 0);
             }
-            if let (Some(at), Some(layer), Some(ink)) = (over, &self.layer, &self.ink) {
+            if let (Some(at), Some(layer), Some(Ok(ink))) = (over, &self.layer, &self.ink) {
                 context.PSSetShaderResources(0, Some(&[Some(layer.view.clone())]));
                 context.OMSetBlendState(&ink.blend, None, u32::MAX);
                 for (plane, shader, scale) in [(&target.luma, &ink.luma, 1.0), (&target.chroma, &ink.chroma, 0.5)] {
@@ -669,6 +676,25 @@ mod tests {
         scaler.draw_over(None, (12, 6), (20, 10));
         check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
         assert_eq!(scaler.problem, None);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_failed_overlay_is_tried_again_only_when_asked() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (64, 32)).unwrap();
+        scaler.ink = Some(Err("no shader".to_string()));
+        let layer = [u32::MAX; 4];
+        for _ in 0..2 {
+            scaler.draw_over(Some(&layer.to_vec()), (2, 2), (0, 0));
+            assert_eq!((scaler.problem.as_deref(), scaler.over), (Some("no shader"), None));
+        }
+        scaler.forget_failure();
+        scaler.draw_over(Some(&layer.to_vec()), (2, 2), (0, 0));
+        assert_eq!((scaler.problem.as_deref(), scaler.over), (None, Some((0, 0))));
+        // Too few pixels are an error and not the end of the recording.
+        scaler.draw_over(Some(&layer.to_vec()), (4, 4), (0, 0));
+        assert!(scaler.problem.is_some() && scaler.over.is_none());
     }
 
     #[test]
