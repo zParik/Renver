@@ -166,10 +166,10 @@ fn monitor_of(window: Option<isize>) -> Result<((u32, u32), u32), String> {
 }
 
 /// WinRT on this thread, multithreaded, until dropped.
-struct Apartment;
+pub(crate) struct Apartment;
 
 impl Apartment {
-    fn enter() -> Result<Self, String> {
+    pub(crate) fn enter() -> Result<Self, String> {
         // The `windows` crate keeps the WinRT factories it has used. Without
         // this they would go with the last such thread, and the next recording
         // would call into nothing.

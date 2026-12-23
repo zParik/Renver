@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::config::Config;
+use crate::config::{Config, Track};
 use crate::ring::Ring;
 use crate::video::VideoInfo;
-use crate::{ffi, log, mux, video};
+use crate::{audio, ffi, log, mux, video};
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
@@ -45,9 +45,9 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn new(window_secs: u32, game: &[u32]) -> Self {
+    pub(crate) fn new(window_secs: u32, audio_tracks: usize, game: &[u32]) -> Self {
         Self {
-            ring: Mutex::new(Ring::new(window_secs, 0)),
+            ring: Mutex::new(Ring::new(window_secs, audio_tracks)),
             stop: AtomicBool::new(false),
             start: Instant::now(),
             target: Mutex::new(game.to_vec()),
@@ -95,6 +95,8 @@ pub struct Recorder {
     pub(crate) shared: Arc<Shared>,
     /// Shared with the threads that write clips.
     video: Arc<VideoInfo>,
+    /// The audio tracks in the order of the config, shared like the video.
+    audio: Arc<Vec<(Track, CodecParams)>>,
     threads: Vec<JoinHandle<()>>,
     output_dir: PathBuf,
     window_secs: u32,
@@ -105,16 +107,27 @@ impl Recorder {
     /// the encoder runs, or with the reason it does not. `tell` gets what the
     /// player should know while it runs.
     pub fn start(config: &Config, game: &[u32], tell: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self, String> {
-        let shared = Arc::new(Shared::new(config.duration_secs, game));
+        let tracks = config.audio_tracks.clone();
+        let shared = Arc::new(Shared::new(config.duration_secs, tracks.len(), game));
         let mut threads = Vec::new();
-        let video = {
-            let (config, shared) = (config.clone(), shared.clone());
-            spawn(&mut threads, move |ready| video::run(config, shared, tell, ready))
-        };
-        match video {
-            Ok(video) => Ok(Self {
+        let streams = (|| {
+            let video = {
+                let (config, shared, tell) = (config.clone(), shared.clone(), tell.clone());
+                spawn(&mut threads, move |ready| video::run(config, shared, tell, ready))?
+            };
+            let params = if tracks.is_empty() {
+                Vec::new()
+            } else {
+                let (tracks, shared) = (tracks.clone(), shared.clone());
+                spawn(&mut threads, move |ready| audio::run(tracks, shared, tell, ready))?
+            };
+            Ok((video, tracks.into_iter().zip(params).collect()))
+        })();
+        match streams {
+            Ok((video, audio)) => Ok(Self {
                 shared,
                 video: Arc::new(video),
+                audio: Arc::new(audio),
                 threads,
                 output_dir: config.output_dir(),
                 window_secs: config.duration_secs,
@@ -136,8 +149,9 @@ impl Recorder {
 
     /// False once the recording has ended and the session should be discarded.
     pub fn is_alive(&self) -> bool {
-        // A thread that crashed did not set `stop`.
-        !self.shared.stop.load(Ordering::Relaxed) && !self.threads.iter().any(JoinHandle::is_finished)
+        // A thread that crashed did not set `stop`. Only that of the video, the
+        // first, ends the recording: a clip without sound beats none.
+        !self.shared.stop.load(Ordering::Relaxed) && !self.threads.first().is_some_and(JoinHandle::is_finished)
     }
 
     /// One line for the tray menu.
@@ -159,14 +173,15 @@ impl Recorder {
         } else {
             Err("the game's window has not been captured yet".to_string())
         };
-        let video = self.video.clone();
+        let (video, audio) = (self.video.clone(), self.audio.clone());
         let dir = self.output_dir.join(folder_name(game));
         std::thread::spawn(move || {
             let result = snapshot.and_then(|snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 let path = clip_path(&dir);
-                mux::write(&snapshot, &video.params, video.fps, &[], &path).map(|()| path)
+                let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
+                mux::write(&snapshot, &video.params, video.fps, &audio, &path).map(|()| path)
             });
             done(result);
         });
@@ -241,15 +256,17 @@ fn free_path(dir: &Path, stem: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::ffi::{CStr, CString};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use super::{CodecParams, Recorder, Shared, clip_path, folder_name, free_path};
-    use crate::ffi;
+    use super::{AUDIO_SAMPLE_RATE, CodecParams, Recorder, Shared, clip_path, folder_name, free_path};
+    use crate::config::Track;
     use crate::ring::Packet;
     use crate::video::VideoInfo;
+    use crate::{aac, ffi};
 
     /// A folder of its own for one test, removed with it.
     struct Folder(PathBuf);
@@ -270,6 +287,11 @@ mod tests {
 
     /// A recorder without a video thread, whose buffer holds one packet.
     fn recorder(folder: &Folder) -> Recorder {
+        recorder_with(folder, &[])
+    }
+
+    /// The same with one second of silence in each of these audio tracks.
+    fn recorder_with(folder: &Folder, tracks: &[Track]) -> Recorder {
         // SAFETY: the context is only described, never opened, and freed once.
         let params = unsafe {
             let mut context = ffi::avcodec_alloc_context3(std::ptr::null());
@@ -281,10 +303,17 @@ mod tests {
             ffi::avcodec_free_context(&mut context);
             params.unwrap()
         };
-        let shared = Shared::new(300, &[]);
+        let shared = Arc::new(Shared::new(300, tracks.len(), &[]));
         shared.ring.lock().unwrap().push_video(Packet { time_us: 0, pts: 0, duration: 1, key: true, data: Arc::from([0u8; 64]) });
+        let audio = tracks.iter().enumerate().map(|(index, &track)| {
+            let mut encoder = aac::Track::new(index, shared.clone()).unwrap();
+            encoder.append(&vec![0.0; AUDIO_SAMPLE_RATE as usize * 2]).unwrap();
+            (track, encoder.params().unwrap())
+        });
+        let audio = Arc::new(audio.collect());
         Recorder {
-            shared: Arc::new(shared),
+            shared,
+            audio,
             video: Arc::new(VideoInfo { params, fps: 30, size: (320, 240) }),
             threads: Vec::new(),
             output_dir: folder.0.clone(),
@@ -327,6 +356,56 @@ mod tests {
         clips.dedup();
         assert_eq!(clips.len(), 3);
         assert!(clips.iter().all(|clip| clip.starts_with(folder.0.join("Game")) && clip.is_file()));
+    }
+
+    #[test]
+    fn a_crash_of_the_audio_thread_does_not_end_the_recording() {
+        let folder = Folder::new("audio-crash");
+        let mut recorder = recorder(&folder);
+        let (end, wait) = mpsc::channel::<()>();
+        recorder.threads.push(std::thread::spawn(move || wait.recv().unwrap_or(())));
+        recorder.threads.push(std::thread::spawn(|| {}));
+        while !recorder.threads[1].is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(recorder.is_alive());
+        drop(end);
+        while !recorder.threads[0].is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(!recorder.is_alive(), "the video has ended");
+    }
+
+    /// The titles of the audio streams of a clip.
+    fn titles(clip: &Path) -> Vec<String> {
+        let name = CString::new(clip.to_str().unwrap()).unwrap();
+        // SAFETY: the clip is opened before it is read and closed after. The
+        // streams are read below their count, and a found entry has a value.
+        unsafe {
+            let mut input = std::ptr::null_mut();
+            ffi::check(ffi::avformat_open_input(&mut input, name.as_ptr(), std::ptr::null(), std::ptr::null_mut()), "cannot open the clip").unwrap();
+            let streams = std::slice::from_raw_parts((*input).streams, (*input).nb_streams as usize);
+            let audio = streams.iter().filter(|&&stream| (*(*stream).codecpar).codec_type == ffi::AVMEDIA_TYPE_AUDIO);
+            let titles = audio.map(|&stream| {
+                let entry = ffi::av_dict_get((*stream).metadata, c"handler_name".as_ptr(), std::ptr::null(), 0);
+                CStr::from_ptr((*entry).value).to_str().unwrap().to_string()
+            });
+            let titles = titles.collect();
+            ffi::avformat_close_input(&mut input);
+            titles
+        }
+    }
+
+    #[test]
+    fn a_clip_has_the_audio_tracks_by_name_and_in_their_order() {
+        let folder = Folder::new("tracks");
+        let tracks = [Track::Mic, Track::Game, Track::Discord, Track::Background];
+        let recorder = recorder_with(&folder, &tracks);
+        recorder.shared.has_picture.store(true, Ordering::Relaxed);
+        let (sender, results) = mpsc::channel();
+        recorder.save("Game", move |result| sender.send(result).unwrap());
+        let clip = results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        assert_eq!(titles(&clip), tracks.map(Track::title));
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod mux;
 pub mod ring;
 
 pub mod aac;
+pub mod audio;
 pub mod capture;
 pub mod encode;
 pub mod gpu;
@@ -27,5 +28,7 @@ pub mod mixer;
 pub mod processes;
 pub mod recorder;
 pub mod scale;
+pub mod sources;
 pub mod video;
+pub mod wasapi;
 pub mod window;

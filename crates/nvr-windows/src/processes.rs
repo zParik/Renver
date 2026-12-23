@@ -1,15 +1,114 @@
-//! What runs on this computer: so far, its open windows.
+//! What runs on this computer: its processes, which started which, and its open
+//! windows.
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     WS_EX_TOOLWINDOW,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, Owned, PWSTR};
 
 use crate::window::Window;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// The process that started it. That one may be gone, and its id may
+    /// belong to another process by now: `Tree` tells.
+    pub parent: u32,
+    /// When it started, in units of 100 ns, 0 when Windows does not say.
+    pub created: u64,
+    /// Full path, or only the file name when Windows does not give the path.
+    pub exe: String,
+}
+
+/// All processes. Empty if Windows does not list them.
+pub fn list() -> Vec<Process> {
+    // SAFETY: the snapshot is closed when dropped.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|handle| Owned::new(handle)) }) else {
+        return Vec::new();
+    };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = Vec::new();
+    // Long enough for any path Windows allows, and one for all processes: this
+    // runs each second beside a game.
+    let mut path = vec![0u16; 32_768];
+    // SAFETY: the snapshot is open, and the entry says how large it is.
+    let mut more = unsafe { Process32FirstW(*snapshot, &mut entry) };
+    while more.is_ok() {
+        let pid = entry.th32ProcessID;
+        let (created, exe) = details(pid, &mut path);
+        let exe = exe.unwrap_or_else(|| {
+            let len = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+            String::from_utf16_lossy(&entry.szExeFile[..len])
+        });
+        found.push(Process { pid, parent: entry.th32ParentProcessID, created, exe });
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(*snapshot, &mut entry) };
+    }
+    found
+}
+
+/// When a process started and the path of its program. Windows keeps both to
+/// itself for some processes, such as protected ones. `path` is room for the
+/// path.
+fn details(pid: u32, path: &mut [u16]) -> (u64, Option<String>) {
+    // SAFETY: the process is closed when dropped.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|handle| Owned::<HANDLE>::new(handle)) }) else {
+        return (0, None);
+    };
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    let mut len = path.len() as u32;
+    // SAFETY: the process is open, and `len` is the size of `path` until the
+    // call replaces it with the length of what it wrote.
+    unsafe {
+        let known = GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+        let created = if known { u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime) } else { 0 };
+        let named = QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).is_ok();
+        (created, named.then(|| String::from_utf16_lossy(&path[..len as usize])))
+    }
+}
+
+/// Which process started which.
+pub struct Tree {
+    parents: HashMap<u32, u32>,
+}
+
+impl Tree {
+    pub fn new(processes: &[Process]) -> Self {
+        let created: HashMap<u32, u64> = processes.iter().map(|process| (process.pid, process.created)).collect();
+        let mut tree = Self { parents: HashMap::new() };
+        for process in processes {
+            let Some(&parent) = created.get(&process.parent) else { continue };
+            // The id of a parent that is gone can belong to a later process.
+            let reused = parent != 0 && process.created != 0 && parent > process.created;
+            // Without creation times that can even make a circle.
+            if !reused && !tree.contains(process.pid, process.parent) {
+                tree.parents.insert(process.pid, process.parent);
+            }
+        }
+        tree
+    }
+
+    /// The process that started `pid`, if it still runs.
+    pub fn parent(&self, pid: u32) -> Option<u32> {
+        self.parents.get(&pid).copied()
+    }
+
+    /// Whether `pid` is `root` or was started by it, directly or through
+    /// others.
+    pub fn contains(&self, root: u32, pid: u32) -> bool {
+        std::iter::successors(Some(pid), |&pid| self.parent(pid)).any(|pid| pid == root)
+    }
+}
 
 /// The windows a player can see. Sizes are real pixels only on a thread that is
 /// aware of the DPI of each monitor.
@@ -70,7 +169,48 @@ fn covers(area: &RECT, monitor: &RECT) -> bool {
 mod tests {
     use windows::Win32::Foundation::RECT;
 
-    use super::covers;
+    use super::{Process, Tree, covers, list};
+
+    fn process(pid: u32, parent: u32, created: u64) -> Process {
+        Process { pid, parent, created, exe: String::new() }
+    }
+
+    #[test]
+    fn a_tree_holds_a_process_and_all_it_started() {
+        let tree = Tree::new(&[process(1, 0, 10), process(2, 1, 20), process(3, 2, 30), process(4, 0, 5)]);
+        assert_eq!((tree.parent(3), tree.parent(1)), (Some(2), None));
+        assert!(tree.contains(1, 1) && tree.contains(1, 3) && tree.contains(2, 3));
+        assert!(!tree.contains(3, 1) && !tree.contains(1, 4) && !tree.contains(4, 1));
+    }
+
+    #[test]
+    fn a_parent_younger_than_its_child_is_not_its_parent() {
+        let tree = Tree::new(&[process(1, 0, 50), process(2, 1, 20)]);
+        assert_eq!(tree.parent(2), None);
+        assert!(!tree.contains(1, 2));
+    }
+
+    #[test]
+    fn a_parent_counts_when_a_creation_time_is_not_known() {
+        assert_eq!(Tree::new(&[process(1, 0, 0), process(2, 1, 20)]).parent(2), Some(1));
+        assert_eq!(Tree::new(&[process(1, 0, 50), process(2, 1, 0)]).parent(2), Some(1));
+    }
+
+    #[test]
+    fn processes_that_name_each_other_as_parent_do_not_make_a_circle() {
+        let tree = Tree::new(&[process(1, 2, 0), process(2, 1, 0), process(3, 3, 0)]);
+        assert!(!(tree.contains(1, 2) && tree.contains(2, 1)));
+        assert_eq!(tree.parent(3), None);
+    }
+
+    #[test]
+    fn this_process_is_listed_with_its_program() {
+        let own = std::process::id();
+        let processes = list();
+        let found = processes.iter().find(|process| process.pid == own).unwrap();
+        assert_eq!(found.exe.to_lowercase(), std::env::current_exe().unwrap().to_str().unwrap().to_lowercase());
+        assert_ne!(found.created, 0);
+    }
 
     #[test]
     fn a_window_is_fullscreen_only_when_it_covers_its_whole_monitor() {

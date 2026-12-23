@@ -1,17 +1,19 @@
 //! Records a real window and looks at the clip.
 
+mod common;
+
 use std::ffi::CString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::{Folder, PATIENCE, TestWindow};
 use nvr_windows::config::Config;
 use nvr_windows::ffi::{self, check};
+use nvr_windows::log;
 use nvr_windows::recorder::Recorder;
-use nvr_windows::{log, processes};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 
 /// The colours of `examples/test-window.rs`, in its order.
@@ -19,61 +21,6 @@ const COLOURS: [[f64; 3]; 6] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0
 
 /// How long the clip is meant to be.
 const LENGTH: Duration = Duration::from_secs(5);
-
-/// For all that is not the clip: a runner can be slow.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// A folder of its own for one run, removed with it.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("renver-capture-{}-{nanos}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            // All there is to see of a failure on a runner.
-            eprintln!("{}", std::fs::read_to_string(self.0.join("renver.log")).unwrap_or_default());
-        }
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The test window, closed when dropped.
-struct TestWindow(Child);
-
-impl TestWindow {
-    /// Starts it and waits until it can be seen.
-    fn open(args: &[&str]) -> Self {
-        // Cargo builds the examples somewhere above the folder of the tests. How
-        // far above depends on its version.
-        let own = std::env::current_exe().unwrap();
-        let program = own.ancestors().map(|dir| dir.join("examples/test-window.exe")).find(|path| path.is_file()).expect("no test-window.exe was built");
-        let window = Self(Command::new(&program).args(["--size", "640x360", "--wait"]).args(args).stdin(Stdio::piped()).spawn().unwrap());
-        let start = Instant::now();
-        loop {
-            if let Some(found) = processes::windows().iter().find(|found| found.pid == window.0.id()) {
-                assert_eq!((found.width, found.height, found.fullscreen), (640, 360, false));
-                return window;
-            }
-            assert!(start.elapsed() < PATIENCE, "the test window did not appear");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for TestWindow {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 /// One frame of a clip: its middle in YUV, and the brightness of the middle of
 /// its left edge.
@@ -106,10 +53,10 @@ fn record(args: &[&str]) -> (Clip, usize) {
     // For the size of the test window in real pixels.
     // SAFETY: concerns this thread only, which ends with the test.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let folder = Folder::new();
+    let folder = Folder::new("capture");
     log::init(&folder.0.join("renver.log"));
-    let mut window = TestWindow::open(args);
-    let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), ..Config::default() };
+    let mut window = TestWindow::open(&common::test_window(), args);
+    let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..Config::default() };
 
     let recorder = Recorder::start(&config, &[window.0.id()], Arc::new(|_| {})).unwrap();
     // Only now do the seconds of the window's changes count, so that they fall
@@ -229,9 +176,9 @@ fn upright(frame: &Seen) -> bool {
 #[ignore = "needs Direct3D"]
 fn without_a_window_nothing_is_recorded_in_its_place() {
     let _alone = alone();
-    let folder = Folder::new();
+    let folder = Folder::new("capture");
     log::init(&folder.0.join("renver.log"));
-    let config = Config { fps: 30, output_dir: folder.0.to_str().unwrap().to_string(), ..Config::default() };
+    let config = Config { fps: 30, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..Config::default() };
     let recorder = Recorder::start(&config, &[], Arc::new(|text| panic!("{text}"))).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let (sender, saved) = mpsc::channel();
