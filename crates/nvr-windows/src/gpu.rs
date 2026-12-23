@@ -146,11 +146,20 @@ impl Drop for Exclusive {
     }
 }
 
+/// The graphics cards with their drivers, for a report.
+pub fn names() -> Result<Vec<String>, String> {
+    let cards = adapters()?.into_iter().map(|(adapter, _)| described(&adapter));
+    Ok(cards.map(|card| card.map_or_else(|error| format!("unknown: {error}"), |(name, driver)| format!("{name}, driver {driver}"))).collect())
+}
+
 /// Name and driver version of the adapter behind `device`.
 fn describe(device: &ID3D11Device) -> windows::core::Result<(String, String)> {
-    // SAFETY: the device and its adapter are alive.
-    let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter() }?;
-    // SAFETY: as above.
+    // SAFETY: the device is alive.
+    described(&unsafe { device.cast::<IDXGIDevice>()?.GetAdapter() }?)
+}
+
+fn described(adapter: &IDXGIAdapter) -> windows::core::Result<(String, String)> {
+    // SAFETY: the adapter is alive.
     let desc = unsafe { adapter.GetDesc() }?;
     let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
     // SAFETY: as above; the id is that of an interface.

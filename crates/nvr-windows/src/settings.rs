@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use toml_edit::{Array, DocumentMut, RawString, Value};
 
-use crate::config::Config;
+use crate::config::{CODECS, Config, MAX_SECS, MIN_SECS};
 use crate::games::{listed, plain};
 
 /// Some editors put it at the start of a file. TOML does not know it.
@@ -62,12 +62,13 @@ impl Settings {
         Some(parsed.map(|config| self.config = config))
     }
 
-    /// Adds a program to `games` in the file and takes it out of `not_games`.
+    /// Has a program recorded whenever it runs, or no longer: adds it to `games`
+    /// in the file and takes it out of `not_games`, or takes it out of `games`.
     /// A file that cannot be understood stays as it is.
-    pub fn always_record(&self, exe: &str) -> Result<(), String> {
+    pub fn autodetect(&self, exe: &str, on: bool) -> Result<(), String> {
         let text = read(&self.path).map_err(|(Unread::Blocked(error) | Unread::Encoding(error))| error)?;
         let bare = without_mark(&text);
-        let changed = with_game(bare, exe).map_err(|error| self.named(error))?;
+        let changed = with_autodetect(bare, exe, on).map_err(|error| self.named(error))?;
         if changed == bare {
             return Ok(());
         }
@@ -101,6 +102,63 @@ impl Settings {
     fn named(&self, error: String) -> String {
         format!("{}: {error}", self.path.display())
     }
+}
+
+/// Writes a config file that names the settings with their defaults, if there is
+/// none yet.
+pub fn create(path: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(failed)?;
+    }
+    match fs::File::create_new(path) {
+        Ok(mut file) => file.write_all(defaults().as_bytes()).map_err(failed),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// A config file in which every setting is a comment.
+fn defaults() -> String {
+    let config = Config::default();
+    let tracks: Vec<String> = config.audio_tracks.iter().map(|track| format!("\"{}\"", track.key())).collect();
+    let text = format!(
+        "# Settings of Renver. To change one, take away the # before it and save the
+# file. Renver reads it again by itself.
+
+# How many seconds a clip holds, from {MIN_SECS} to {MAX_SECS}.
+#duration_secs = {}
+
+#fps = {}
+#bitrate_mbps = {}
+# One of: {}.
+#codec = \"{}\"
+
+# The folder of the clips. ~ is your user folder.
+#output_dir = \"{}\"
+
+# The sound tracks of a clip, in this order.
+#audio_tracks = [{}]
+
+# The key that saves a clip.
+#save_key = \"{}\"
+
+# Programs that are recorded although Renver does not know them as games, and
+# programs that never are. Write a file name, or a full path in single quotes:
+# ['osu!.exe', 'D:\\Games\\game.exe']
+#games = []
+#not_games = []
+",
+        config.duration_secs,
+        config.fps,
+        config.bitrate_mbps,
+        CODECS.join(", "),
+        config.codec,
+        config.output_dir,
+        tracks.join(", "),
+        config.save_key,
+    );
+    text.replace('\n', "\r\n")
 }
 
 /// An error about the file in one line, for the player. The one of the TOML
@@ -150,24 +208,28 @@ fn without_mark(text: &str) -> &str {
 }
 
 /// The config file `text` with `exe` in `games` and without the entries of
-/// `not_games` that name it.
-fn with_game(text: &str, exe: &str) -> Result<String, String> {
+/// `not_games` that name it, or else without those of `games`.
+fn with_autodetect(text: &str, exe: &str, on: bool) -> Result<String, String> {
     let mut expected = Config::parse(text)?;
     let path = plain(exe);
     let names_it = |entry: &str| listed(&[entry.to_string()], &path);
-    let (known, unwanted) = (expected.games.iter().any(|entry| names_it(entry)), expected.not_games.iter().any(|entry| names_it(entry)));
-    if known && !unwanted {
+    let named = |list: &[String]| list.iter().any(|entry| names_it(entry));
+    let add = on && !named(&expected.games);
+    // The list that must not name it.
+    let (key, wrong) = if on { ("not_games", &mut expected.not_games) } else { ("games", &mut expected.games) };
+    let remove = named(wrong);
+    if !add && !remove {
         return Ok(text.to_string());
     }
 
     let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| error.to_string())?;
-    if unwanted {
-        expected.not_games.retain(|entry| !names_it(entry));
-        if let Some(list) = document.get_mut("not_games").and_then(|item| item.as_array_mut()) {
+    if remove {
+        wrong.retain(|entry| !names_it(entry));
+        if let Some(list) = document.get_mut(key).and_then(|item| item.as_array_mut()) {
             edit(list, |entries| entries.remove_all(names_it));
         }
     }
-    if !known {
+    if add {
         expected.games.push(exe.to_string());
         match document.get_mut("games").and_then(|item| item.as_array_mut()) {
             Some(list) => edit(list, |entries| entries.push(exe)),
@@ -254,7 +316,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::{Settings, ignored, one_line, with_game};
+    use super::{Settings, create, ignored, one_line, with_autodetect};
     use crate::config::Config;
 
     const OSU: &str = r"C:\Games\osu!\osu!.exe";
@@ -407,7 +469,7 @@ mod tests {
         let mut locked = writable.clone();
         locked.set_readonly(true);
         fs::set_permissions(&path, locked).unwrap();
-        let result = folder.settings().always_record(OSU);
+        let result = folder.settings().autodetect(OSU, true);
         let left = fs::read_dir(folder.0.join("Renver")).unwrap().count();
         fs::set_permissions(&path, writable).unwrap();
         let error = result.unwrap_err();
@@ -426,7 +488,7 @@ mod tests {
     fn a_program_is_added_and_the_rest_of_the_file_stays() {
         let text = "# mine\nfps = 30 # enough\n\ngames = [\"a.exe\"] # odd ones\nnot_games = [\"b.exe\"]\n# end\n";
         let expected = "# mine\nfps = 30 # enough\n\ngames = [\"a.exe\", 'C:\\Games\\osu!\\osu!.exe'] # odd ones\nnot_games = [\"b.exe\"]\n# end\n";
-        assert_eq!(with_game(text, OSU).unwrap(), expected);
+        assert_eq!(with_autodetect(text, OSU, true).unwrap(), expected);
     }
 
     #[test]
@@ -434,14 +496,14 @@ mod tests {
         for comma in [",", ""] {
             let text = format!("games = [\n    \"a.exe\", # first\n    \"b.exe\"{comma} # second\n]\n");
             let expected = format!("games = [\n    \"a.exe\", # first\n    \"b.exe\", # second\n    'C:\\Games\\osu!\\osu!.exe'{comma}\n]\n");
-            assert_eq!(with_game(&text, OSU).unwrap(), expected);
+            assert_eq!(with_autodetect(&text, OSU, true).unwrap(), expected);
         }
     }
 
     #[test]
     fn a_program_is_taken_out_of_not_games_by_name_and_by_path() {
         let text = "not_games = [\"OSU!.exe\", \"b.exe\", 'c:/games/osu!/osu!.exe', 'D:\\osu!.exe']\n";
-        let config = Config::parse(&with_game(text, OSU).unwrap()).unwrap();
+        let config = Config::parse(&with_autodetect(text, OSU, true).unwrap()).unwrap();
         assert_eq!(config.not_games, ["b.exe", r"D:\osu!.exe"]);
         assert_eq!(config.games, [OSU]);
     }
@@ -449,7 +511,7 @@ mod tests {
     #[test]
     fn comments_stay_when_an_entry_beside_them_goes() {
         let text = "not_games = [\n  \"a.exe\", # about a\n  \"osu!.exe\", # about osu\n  \"b.exe\", # about b\n]\n";
-        let changed = with_game(text, OSU).unwrap();
+        let changed = with_autodetect(text, OSU, true).unwrap();
         for comment in ["# about a", "# about osu", "# about b"] {
             assert!(changed.contains(comment), "{changed}");
         }
@@ -457,7 +519,7 @@ mod tests {
 
         // On a line of its own, before an entry on the same line as the next.
         for text in ["not_games = [\"a.exe\", # why\n \"osu!.exe\", \"b.exe\"]\n", "not_games = [ # why\n \"osu!.exe\"]\n", "not_games = [\n  \"osu!.exe\", # why\n]\n"] {
-            let changed = with_game(text, OSU).unwrap();
+            let changed = with_autodetect(text, OSU, true).unwrap();
             assert!(changed.contains("# why") && !Config::parse(&changed).unwrap().not_games.contains(&"osu!.exe".to_string()), "{changed}");
         }
     }
@@ -465,21 +527,84 @@ mod tests {
     #[test]
     fn a_program_that_is_listed_already_is_not_listed_twice() {
         for text in ["games = [\"osu!.exe\"]\n", "games = ['c:\\games\\osu!\\OSU!.exe']\n"] {
-            assert_eq!(with_game(text, OSU).unwrap(), text);
+            assert_eq!(with_autodetect(text, OSU, true).unwrap(), text);
         }
     }
 
     #[test]
     fn windows_line_ends_stay() {
-        let changed = with_game("# mine\r\nfps = 30\r\n", OSU).unwrap();
+        let changed = with_autodetect("# mine\r\nfps = 30\r\n", OSU, true).unwrap();
         assert_eq!(changed, "# mine\r\nfps = 30\r\ngames = ['C:\\Games\\osu!\\osu!.exe']\r\n");
+    }
+
+    #[test]
+    fn a_program_is_taken_out_of_games_by_name_and_by_path() {
+        let text = "# mine\ngames = [\n    \"OSU!.exe\", # by name\n    \"b.exe\",\n    'c:/games/osu!/osu!.exe',\n    'D:\\osu!.exe',\n]\nnot_games = [\"osu!.exe\"] # stays\n";
+        let changed = with_autodetect(text, OSU, false).unwrap();
+        let config = Config::parse(&changed).unwrap();
+        assert_eq!(config.games, ["b.exe", r"D:\osu!.exe"]);
+        assert_eq!(config.not_games, ["osu!.exe"]);
+        for comment in ["# mine\n", "# by name\n", " # stays\n"] {
+            assert!(changed.contains(comment), "{comment:?} is missing in {changed}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_not_in_games_changes_nothing_when_taken_out() {
+        for text in ["", "# mine\nfps = 30\n", "games = ['D:\\osu!.exe']\nnot_games = [\"osu!.exe\"]\n"] {
+            assert_eq!(with_autodetect(text, OSU, false).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_added_and_taken_out_again_leaves_the_settings_as_they_were() {
+        for text in ["", "# mine\r\nfps = 30\r\n", "games = [\"a.exe\"]\n"] {
+            let added = with_autodetect(text, OSU, true).unwrap();
+            assert_ne!(added, text);
+            let removed = with_autodetect(&added, OSU, false).unwrap();
+            assert_eq!(Config::parse(&removed), Config::parse(text));
+            assert_eq!(removed.contains("# mine\r\n"), text.contains("# mine\r\n"));
+        }
+    }
+
+    #[test]
+    fn a_new_file_names_the_defaults_and_changes_nothing() {
+        let folder = Folder::new("defaults");
+        let path = folder.0.join("Renver").join("config.toml");
+        create(&path).unwrap();
+        let text = folder.read();
+        assert_eq!(Config::parse(&text).unwrap(), Config::default());
+        // Notepad of older Windows needs these line ends.
+        assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
+
+        // With the marks taken away, each line is the default.
+        let settings: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix('#')).filter(|line| !line.starts_with(' ') && !line.is_empty()).collect();
+        assert_eq!(Config::parse(&settings.join("\n")).unwrap(), Config::default());
+        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "games", "not_games"] {
+            assert_eq!(settings.iter().filter(|line| line.starts_with(&format!("{key} = "))).count(), 1, "{key}");
+        }
+
+        // What the player wrote is never replaced.
+        folder.write("fps = 30\n");
+        create(&path).unwrap();
+        assert_eq!(folder.read(), "fps = 30\n");
+    }
+
+    #[test]
+    fn a_program_goes_into_a_new_file_as_into_any_other() {
+        let folder = Folder::new("defaults-program");
+        create(&folder.0.join("Renver").join("config.toml")).unwrap();
+        let mut settings = folder.settings();
+        settings.autodetect(OSU, true).unwrap();
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config, Config { games: vec![OSU.to_string()], ..Config::default() });
     }
 
     #[test]
     fn a_missing_file_is_created_with_the_program() {
         let folder = Folder::new("create");
         let mut settings = folder.settings();
-        settings.always_record(OSU).unwrap();
+        settings.autodetect(OSU, true).unwrap();
         assert_eq!(settings.refresh(), Some(Ok(())));
         assert_eq!(settings.config, Config { games: vec![OSU.to_string()], ..Config::default() });
     }
@@ -488,7 +613,7 @@ mod tests {
     fn a_file_with_a_byte_order_mark_keeps_it() {
         let folder = Folder::new("keep-mark");
         folder.write("\u{feff}fps = 30\n");
-        folder.settings().always_record(OSU).unwrap();
+        folder.settings().autodetect(OSU, true).unwrap();
         assert!(folder.read().starts_with("\u{feff}fps = 30\n"));
     }
 
@@ -497,7 +622,7 @@ mod tests {
         let folder = Folder::new("alone");
         for text in ["fps = \n", "games = \"a.exe\"\n"] {
             folder.write(text);
-            let error = folder.settings().always_record(OSU).unwrap_err();
+            let error = folder.settings().autodetect(OSU, true).unwrap_err();
             assert!(error.contains("config.toml"), "{error}");
             assert_eq!(folder.read(), text);
         }
@@ -509,7 +634,7 @@ mod tests {
         let folder = Folder::new("unwritable");
         // A file where the folder should be.
         fs::write(folder.0.join("Renver"), "").unwrap();
-        assert!(folder.settings().always_record(OSU).is_err());
+        assert!(folder.settings().autodetect(OSU, true).is_err());
         assert_eq!(fs::read(folder.0.join("Renver")).unwrap(), b"");
     }
 }

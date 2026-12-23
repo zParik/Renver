@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
 use windows::core::{Error, HSTRING, PCWSTR, h, w};
@@ -51,8 +52,15 @@ pub struct List {
 /// The folder that a program must be in, empty for any, and the game's name.
 type Entry = (Box<str>, Box<str>);
 
-/// The parts of Discord's answer that matter. All are optional, so that one odd
-/// entry does not cost the whole list.
+/// One odd entry must not cost the whole list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entered {
+    Known(Application),
+    Odd(IgnoredAny),
+}
+
+/// The parts of Discord's answer that matter, which may be missing.
 #[derive(Deserialize)]
 struct Application {
     name: Option<String>,
@@ -70,9 +78,10 @@ struct Executable {
 impl List {
     /// Reads Discord's answer.
     pub fn parse(json: &[u8]) -> Result<Self, String> {
-        let applications: Vec<Application> = serde_json::from_slice(json).map_err(|error| error.to_string())?;
+        let entries: Vec<Entered> = serde_json::from_slice(json).map_err(|error| error.to_string())?;
         let mut list = Self::default();
-        for application in applications {
+        for entry in entries {
+            let Entered::Known(application) = entry else { continue };
             let Some(name) = application.name else { continue };
             for program in application.executables.into_iter().flatten() {
                 // Renver does not see arguments, and without them the program
@@ -317,7 +326,9 @@ fn fetch(host: &HSTRING, port: u16, flags: WINHTTP_OPEN_REQUEST_FLAGS, etag: Opt
     // Authentication too: Windows could offer the player's account.
     request.set(WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION).map_err(failed)?;
     // Without it the answer is only larger.
-    let _ = request.set(WINHTTP_OPTION_DECOMPRESSION, WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE);
+    if let Err(error) = request.set(WINHTTP_OPTION_DECOMPRESSION, WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE) {
+        log!("Windows does not unpack downloads, so the list of games is larger: {error}");
+    }
 
     let headers: Option<Vec<u16>> = etag.map(|etag| format!("If-None-Match: {etag}\r\n").encode_utf16().collect());
     // SAFETY: the handle is open, and the headers live until the call returns:
@@ -647,6 +658,25 @@ mod tests {
 
     fn answer(head: &str, length: usize, body: &[u8]) -> Vec<u8> {
         [format!("HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").as_bytes(), body].concat()
+    }
+
+    #[test]
+    fn an_odd_application_is_skipped_by_itself() {
+        let good = r#"{"name": "Portal", "executables": [{"name": "Portal/hl2.exe", "os": "win32"}]}"#;
+        let odd = [
+            r#"{"name": 7, "executables": [{"name": "a.exe", "os": "win32"}]}"#,
+            r#"{"name": "A", "executables": {"name": "a.exe"}}"#,
+            r#"{"name": "A", "executables": [{"name": ["a.exe"], "os": "win32"}]}"#,
+            r#"{"name": "A", "executables": [{"name": "a.exe", "os": "win32", "is_launcher": "no"}]}"#,
+            "null",
+            "\"A\"",
+        ];
+        for odd in odd {
+            let list = List::parse(format!("[{odd}, {good}]").as_bytes()).unwrap();
+            assert_eq!(list.name_of(r"c:\games\portal\hl2.exe"), Some("Portal"), "{odd}");
+            assert_eq!(list.name_of(r"c:\games\a.exe"), None, "{odd}");
+        }
+        assert!(List::parse(format!("[{good}").as_bytes()).is_err());
     }
 
     #[test]

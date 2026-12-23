@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::detectable::{self, List};
-use crate::games::{Game, Libraries, game_of, is_tool, plain, stem};
+use crate::games::{Game, Libraries, game_of, is_tool, listed, plain, stem};
 use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
 use crate::recorder::Recorder;
 use crate::settings::{Settings, ignored, one_line};
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
-use crate::{libraries, log};
+use crate::{libraries, log, paths};
 
 /// How often to look for games and at the config file.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -47,8 +47,30 @@ pub enum Event {
     /// End what `RecordUntilClosed` started and look for games again. Does
     /// nothing without it.
     StopCapturing,
-    /// Add the program with this path to the config.
-    AlwaysRecord(PathBuf),
+    /// Record the program with this path whenever it runs, or no longer. Goes
+    /// into the config file, and leaves alone what is being recorded.
+    Autodetect(PathBuf, bool),
+}
+
+/// What Renver does at the moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    /// In one line, for the player.
+    pub text: String,
+    /// The program that is recorded, or about to be.
+    pub program: Option<Recorded>,
+    /// The folder of the clips.
+    pub clips: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    /// Its full path.
+    pub exe: String,
+    /// Whether the player picked it. `Event::StopCapturing` ends only that.
+    pub by_hand: bool,
+    /// Whether it is in `games` in the config file.
+    pub in_games: bool,
 }
 
 /// What the player sees and hears. Called from several threads.
@@ -59,8 +81,8 @@ pub trait Ui: Send + Sync {
     fn failed(&self, reason: &str);
     /// Something else the player should know.
     fn tell(&self, text: &str);
-    /// What Renver does at the moment, in one line. Called when it changes.
-    fn state(&self, text: &str);
+    /// What Renver does at the moment. Called when it changes.
+    fn state(&self, state: &State);
     /// The key that saves, at start and when it changes.
     fn save_key(&self, key: Option<Combo>);
 }
@@ -325,6 +347,9 @@ struct Session {
     libraries_at: Option<Instant>,
     /// Discord's list, as soon as there is one.
     list: Option<List>,
+    /// A newer one, kept aside while a game is followed: under another name, or
+    /// without its entry, the game would seem to have ended.
+    next_list: Option<List>,
     /// What `game_of` said about a program and a window class, until the
     /// libraries, the list or the config change.
     known: HashMap<(String, String), Option<Game>>,
@@ -341,7 +366,7 @@ struct Session {
     named_ignored: bool,
     saves: usize,
     /// What the player was last told.
-    state: String,
+    state: State,
     save_key: Option<Option<Combo>>,
     /// Whether a game is followed. Read by the thread that keeps the list.
     busy: Arc<AtomicBool>,
@@ -397,6 +422,7 @@ impl Session {
             libraries: Libraries::default(),
             libraries_at: None,
             list: None,
+            next_list: None,
             known: HashMap::new(),
             follow: Follow::default(),
             attempts: Attempts::default(),
@@ -406,7 +432,7 @@ impl Session {
             refused: Vec::new(),
             named_ignored: false,
             saves: 0,
-            state: String::new(),
+            state: State::default(),
             save_key: None,
             busy: Arc::new(AtomicBool::new(true)),
         }
@@ -417,16 +443,25 @@ impl Session {
             Note::From(Event::Save) => self.save(),
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
             Note::From(Event::StopCapturing) => self.stop_capturing(),
-            Note::From(Event::AlwaysRecord(exe)) => self.always_record(&exe.to_string_lossy()),
+            Note::From(Event::Autodetect(exe, on)) => self.autodetect(&exe.to_string_lossy(), on),
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
             Note::SaveEnded => self.saves -= 1,
             Note::Tell(text) => self.ui.tell(&text),
             Note::Listed(list) => {
-                self.list = Some(list);
-                self.known.clear();
+                self.next_list = Some(list);
+                self.use_next_list();
             }
+        }
+    }
+
+    fn use_next_list(&mut self) {
+        if self.follow.game().is_none()
+            && let Some(list) = self.next_list.take()
+        {
+            self.list = Some(list);
+            self.known.clear();
         }
     }
 
@@ -560,13 +595,24 @@ impl Session {
         if matches!(self.stage, Stage::Idle) && !self.held.is_empty() && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
             self.start();
         }
+        self.use_next_list();
         // Before the first look nobody knows whether a game runs.
         self.busy.store(self.libraries_at.is_none() || self.follow.game().is_some(), Ordering::Relaxed);
-        let state = self.describe();
+        let state = self.state();
         if state != self.state {
             self.ui.state(&state);
             self.state = state;
         }
+    }
+
+    fn state(&self) -> State {
+        let config = &self.settings.config;
+        let program = self.follow.game().map(|game| Recorded {
+            exe: game.exe.clone(),
+            by_hand: self.follow.by_hand(),
+            in_games: listed(&config.games, &plain(&game.exe)),
+        });
+        State { text: self.describe(), program, clips: paths::clips(config) }
     }
 
     fn describe(&self) -> String {
@@ -680,16 +726,20 @@ impl Session {
         }
     }
 
-    fn always_record(&mut self, exe: &str) {
-        if is_tool(exe) {
+    fn autodetect(&mut self, exe: &str, on: bool) {
+        if on && is_tool(exe) {
             log!("{exe} is a tool and was not added to the config file");
             return self.ui.tell(&format!("{} is a tool and not a game, so it is never recorded by itself. You can record it until it closes.", stem(exe)));
         }
-        match self.settings.always_record(exe) {
-            Ok(()) => log!("{exe} was added to games in the config file"),
+        match self.settings.autodetect(exe, on) {
+            Ok(()) => {
+                log!("{exe} was {} games in the config file", if on { "added to" } else { "taken out of" });
+                // So that the menu shows it without waiting for the next look.
+                self.read_settings();
+            }
             Err(error) => {
-                log!("{exe} was not added to the config file: {error}");
-                self.ui.tell(&format!("{} was not added to the config file. {}", stem(exe), one_line(&error)));
+                log!("autodetect was not changed for {exe}: {error}");
+                self.ui.tell(&format!("Autodetect was not changed for {}. {}", stem(exe), one_line(&error)));
             }
         }
     }
@@ -724,7 +774,7 @@ mod tests {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Attempts, Event, Follow, Note, Session, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Step, Ui, answer, chosen, in_front, members, run_with, running};
     use crate::detectable::List;
     use crate::games::Game;
     use crate::keys::Combo;
@@ -916,6 +966,20 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_is_no_longer_in_the_config_is_recorded_to_its_end() {
+        let (processes, windows) = ([process(1, r"C:\Games\a.exe")], [window(1, "x")]);
+        let (mut follow, now) = (Follow::default(), Instant::now());
+        let found = find(r"C:\Games\a.exe", "").unwrap();
+        follow.scan(now, std::slice::from_ref(&found));
+
+        // Nothing says any more that it is a game.
+        let unknown = |_: &str, _: &str| None;
+        assert_eq!(follow.scan(now + secs(60), &running(&follow, &[1], &processes, &windows, unknown)), Step::Keep);
+        assert_eq!(members(&found, false, &processes, &windows, &[1], unknown), [1]);
+        assert_eq!(follow.scan(now + secs(70), &running(&follow, &[1], &[], &[], unknown)), Step::Stop);
+    }
+
+    #[test]
     fn a_game_goes_on_while_it_is_out_of_sight() {
         let processes = [process(1, r"C:\Games\a.exe"), process(2, r"C:\Games\b.exe")];
         for view in [View::Minimised, View::Cloaked] {
@@ -1037,8 +1101,8 @@ mod tests {
             self.add(format!("tell {text}"));
         }
 
-        fn state(&self, text: &str) {
-            self.add(format!("state {text}"));
+        fn state(&self, state: &State) {
+            self.add(format!("state {}", state.text));
         }
 
         fn save_key(&self, key: Option<Combo>) {
@@ -1102,19 +1166,65 @@ mod tests {
     #[test]
     fn a_program_can_be_added_to_the_config() {
         let exe = PathBuf::from(r"C:\Games\osu!\osu!.exe");
-        let (notes, config) = told("always", "# mine\n", vec![Event::AlwaysRecord(exe.clone()), Event::Quit]);
+        let (notes, config) = told("always", "# mine\n", vec![Event::Autodetect(exe.clone(), true), Event::Quit]);
         assert!(config.contains("# mine") && config.contains("games = ['C:\\Games\\osu!\\osu!.exe']"), "{config}");
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
 
-        let (notes, config) = told("always-broken", "fps = \n", vec![Event::AlwaysRecord(exe), Event::Quit]);
+        let (notes, config) = told("always-broken", "fps = \n", vec![Event::Autodetect(exe, true), Event::Quit]);
         assert_eq!(config, "fps = \n");
         // Once for the start, and once for what the player asked for.
         assert_eq!(notes.starting("tell").len(), 2);
     }
 
     #[test]
+    fn a_program_can_be_taken_out_of_the_config() {
+        let config = "# mine\ngames = [\"osu!.exe\", \"b.exe\"]\nnot_games = [\"c.exe\"]\n";
+        let (notes, config) = told("no-longer", config, vec![Event::Autodetect(r"C:\Games\osu!\osu!.exe".into(), false), Event::Quit]);
+        assert_eq!(config, "# mine\ngames = [\"b.exe\"]\nnot_games = [\"c.exe\"]\n");
+        assert_eq!(notes.starting("tell"), Vec::<String>::new());
+
+        // A tool may be in the list by hand, and must get out of it.
+        let (notes, config) = told("no-tool", "games = [\"wallpaper64.exe\"]\n", vec![Event::Autodetect(r"D:\wallpaper64.exe".into(), false), Event::Quit]);
+        assert_eq!((config.as_str(), notes.starting("tell").len()), ("games = []\n", 0));
+    }
+
+    #[test]
+    fn the_state_says_how_the_program_came_to_be_recorded() {
+        let (mut session, _) = idle();
+        assert_eq!(session.state().program, None);
+        assert_eq!(session.state().text, session.describe());
+        assert!(session.state().clips.ends_with(r"Videos\clips"), "{:?}", session.state().clips);
+
+        let program = |by_hand, in_games| Some(Recorded { exe: game("a").exe, by_hand, in_games });
+        session.follow.scan(Instant::now(), &[game("a")]);
+        assert_eq!(session.state().program, program(false, false));
+        session.settings.config.games = vec!["A.EXE".to_string()];
+        assert_eq!(session.state().program, program(false, true));
+        session.follow.choose(Instant::now(), game("a"), &[]);
+        assert_eq!(session.state().program, program(true, true));
+        session.settings.config.games.clear();
+        assert_eq!(session.state().program, program(true, false));
+    }
+
+    #[test]
+    fn autodetect_shows_at_once_and_leaves_the_recording_alone() {
+        let dir = std::env::temp_dir().join(format!("renver-session-switch-{}", std::process::id()));
+        let notes = Arc::new(Notes::default());
+        let (sender, _receiver) = mpsc::channel();
+        let mut session = Session::new(&dir.join("config.toml"), sender, notes.clone());
+        session.follow.choose(Instant::now(), game("b"), &[]);
+        let round = session.round;
+        for on in [true, false] {
+            session.take(Note::From(Event::Autodetect(game("b").exe.into(), on)));
+            assert_eq!(session.state().program, Some(Recorded { exe: game("b").exe, by_hand: true, in_games: on }));
+        }
+        assert_eq!((session.round, notes.starting("tell").len()), (round, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_config_that_is_no_toml_is_told_in_one_line() {
-        let (notes, _) = told("no-toml", "# mine\nfps = \n", vec![Event::AlwaysRecord(r"C:\a.exe".into()), Event::Quit]);
+        let (notes, _) = told("no-toml", "# mine\nfps = \n", vec![Event::Autodetect(r"C:\a.exe".into(), true), Event::Quit]);
         let told = notes.starting("tell");
         assert_eq!(told.len(), 2);
         assert!(told.iter().all(|text| text.contains("config.toml: line 2: ") && !text.contains('\n')), "{told:?}");
@@ -1122,7 +1232,7 @@ mod tests {
 
     #[test]
     fn a_tool_is_not_added_to_the_config() {
-        let (notes, config) = told("tool", "# mine\n", vec![Event::AlwaysRecord(r"D:\wallpaper_engine\wallpaper64.exe".into()), Event::Quit]);
+        let (notes, config) = told("tool", "# mine\n", vec![Event::Autodetect(r"D:\wallpaper_engine\wallpaper64.exe".into(), true), Event::Quit]);
         assert_eq!(config, "# mine\n");
         let told = notes.starting("tell");
         assert!(told.len() == 1 && told[0].contains("wallpaper64") && told[0].contains("never"), "{told:?}");
@@ -1187,7 +1297,9 @@ mod tests {
         session.follow.choose(Instant::now(), game("b"), &[]);
         let round = session.round;
         session.take(Note::From(Event::StopCapturing));
-        assert_eq!(session.follow.game(), None);
+        // Not that nothing is followed: a game may run on this computer.
+        assert_ne!(session.follow.game(), Some(&game("b")));
+        assert!(!session.follow.by_hand());
         assert!(session.round > round, "a start that is under way would go on");
         assert!(session.libraries_at.is_some(), "it did not look");
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
@@ -1202,6 +1314,27 @@ mod tests {
         let list = List::parse(br#"[{"name": "Counter-Strike 2", "executables": [{"name": "win64/cs2.exe", "os": "win32"}]}]"#).unwrap();
         session.take(Note::Listed(list));
         assert_eq!(ask(&mut session).as_deref(), Some("Counter-Strike 2"));
+    }
+
+    #[test]
+    fn a_list_that_comes_during_a_game_waits_for_its_end() {
+        let (mut session, _) = idle();
+        let exe = r"C:\Games\game\bin\win64\cs2.exe";
+        let list = |name: &str| List::parse(format!(r#"[{{"name": "{name}", "executables": [{{"name": "win64/cs2.exe", "os": "win32"}}]}}]"#).as_bytes()).unwrap();
+        let ask = |session: &mut Session| session.finding(|find| find(exe, "SDL_app")).map(|game| game.name);
+        session.take(Note::Listed(list("Old name")));
+        let found = Game { name: "Old name".to_string(), exe: exe.to_string() };
+        session.follow.scan(Instant::now(), std::slice::from_ref(&found));
+
+        session.take(Note::Listed(list("New name")));
+        session.advance();
+        // With the new name this would be another game.
+        assert_eq!(ask(&mut session).as_deref(), Some("Old name"));
+        assert_eq!(session.follow.scan(Instant::now(), &[found]), Step::Keep);
+
+        session.follow = Follow::default();
+        session.advance();
+        assert_eq!(ask(&mut session).as_deref(), Some("New name"));
     }
 
     #[test]

@@ -39,15 +39,32 @@ pub fn init(path: &Path) {
 /// What `log!` expands to.
 #[doc(hidden)]
 pub fn write(message: fmt::Arguments) {
+    // Before the lock: what is printed may log something itself.
+    let line = line(message);
     // A panic on another thread must not take the log with it.
     if let Some(log) = LOG.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        log.line(message);
+        log.write(&line);
     }
 }
 
 pub(crate) fn local_time() -> SYSTEMTIME {
     // SAFETY: takes no arguments and cannot fail.
     unsafe { GetLocalTime() }
+}
+
+/// A message with the time, in one line.
+fn line(message: fmt::Arguments) -> String {
+    let now = local_time();
+    let mut line = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} ",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+    );
+    // Unlike `format!`, this does not panic when a value fails to print.
+    let mut text = String::new();
+    let _ = text.write_fmt(message);
+    line.extend(text.chars().map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c }));
+    line.push('\n');
+    line
 }
 
 struct Log(File);
@@ -64,17 +81,7 @@ impl Log {
         OpenOptions::new().create(true).append(true).open(path).map(Self)
     }
 
-    fn line(&mut self, message: fmt::Arguments) {
-        let now = local_time();
-        let mut line = format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} ",
-            now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
-        );
-        // Unlike `format!`, this does not panic when a value fails to print.
-        let mut text = String::new();
-        let _ = text.write_fmt(message);
-        line.extend(text.chars().map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c }));
-        line.push('\n');
+    fn write(&mut self, line: &str) {
         // The file is unbuffered, so the line reaches the system at once. A
         // full disk must not bring the recorder down.
         let _ = self.0.write_all(line.as_bytes());
@@ -85,7 +92,7 @@ impl Log {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Log, MAX_SIZE};
+    use super::{Log, MAX_SIZE, line};
 
     /// A folder of its own for one test, removed with it.
     struct Folder(PathBuf);
@@ -120,8 +127,8 @@ mod tests {
         let folder = Folder::new("lines");
         let path = folder.0.join("sub").join("renver.log");
         let mut log = Log::open(&path).unwrap();
-        log.line(format_args!("saved {} clips", 2));
-        log.line(format_args!("broke:\r\nbadly\n"));
+        log.write(&line(format_args!("saved {} clips", 2)));
+        log.write(&line(format_args!("broke:\r\nbadly\n")));
         // Read while still open: nothing may wait in a buffer.
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.ends_with('\n'));
@@ -137,15 +144,43 @@ mod tests {
         std::fs::write(&old, b"older").unwrap();
 
         std::fs::File::create(&path).unwrap().set_len(MAX_SIZE).unwrap();
-        Log::open(&path).unwrap().line(format_args!("kept"));
+        Log::open(&path).unwrap().write(&line(format_args!("kept")));
         assert!(std::fs::metadata(&path).unwrap().len() > MAX_SIZE);
         assert_eq!(std::fs::read(&old).unwrap(), b"older");
 
         // The line just added took it over the limit.
         let size = std::fs::metadata(&path).unwrap().len();
-        Log::open(&path).unwrap().line(format_args!("fresh"));
+        Log::open(&path).unwrap().write(&line(format_args!("fresh")));
         assert_eq!(std::fs::metadata(&old).unwrap().len(), size);
         assert_eq!(messages(&std::fs::read_to_string(&path).unwrap()), ["fresh"]);
+    }
+
+    /// Logs while it is printed, as the panic hook does when printing panics.
+    struct Loud;
+
+    impl std::fmt::Display for Loud {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            crate::log!("from within");
+            f.write_str("around it")
+        }
+    }
+
+    #[test]
+    fn a_message_may_log_while_it_is_put_together() {
+        let folder = Folder::new("nested");
+        let path = folder.0.join("renver.log");
+        super::init(&path);
+        let (sender, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::log!("{Loud}");
+            let _ = sender.send(());
+        });
+        assert!(done.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "it waits for itself");
+        // Other tests may log at the same time.
+        let text = std::fs::read_to_string(&path).unwrap();
+        *super::LOG.lock().unwrap() = None;
+        let ours: Vec<&str> = messages(&text).into_iter().filter(|line| ["from within", "around it"].contains(line)).collect();
+        assert_eq!(ours, ["from within", "around it"]);
     }
 
     #[test]

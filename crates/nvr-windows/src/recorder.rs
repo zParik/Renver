@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::config::{Config, Track};
 use crate::ring::Ring;
 use crate::video::VideoInfo;
-use crate::{audio, ffi, log, mux, video};
+use crate::{audio, ffi, log, mux, paths, video};
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
@@ -132,7 +132,7 @@ impl Recorder {
                 video: Arc::new(video),
                 audio: Arc::new(audio),
                 threads,
-                output_dir: config.output_dir(),
+                output_dir: paths::clips(config),
                 window_secs: config.duration_secs,
             }),
             Err(error) => {

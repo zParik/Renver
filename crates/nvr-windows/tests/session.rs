@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
 use nvr_windows::detectable::List;
 use nvr_windows::keys::Combo;
-use nvr_windows::session::{Event, Ui, run_with};
+use nvr_windows::session::{Event, State, Ui, run_with};
 use nvr_windows::window::View;
 use nvr_windows::{log, processes};
 use windows::Win32::Foundation::HWND;
@@ -66,8 +66,8 @@ impl Ui for Notes {
         self.add(format!("tell {text}"));
     }
 
-    fn state(&self, text: &str) {
-        self.add(format!("state {text}"));
+    fn state(&self, state: &State) {
+        self.add(format!("state {}", state.text));
     }
 
     fn save_key(&self, _: Option<Combo>) {}

@@ -1,0 +1,585 @@
+//! The icon beside the clock, its menu, the save key, the sounds and the
+//! notifications. All of it lives on one thread, that of a hidden window.
+//!
+//! Windows can call `procedure` again while a call in it waits, for example
+//! while the menu is open. So `App` holds no borrow during such a call.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NONE, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION,
+    NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_INFOTIP_FLAGS, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4,
+    NOTIFYICONDATAW, NOTIFYICONDATAW_0, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Owned, PCWSTR, w};
+
+use crate::config::Config;
+use crate::front::{self, Watch};
+use crate::keys::Combo;
+use crate::menu::{self, Choice, Entry};
+use crate::session::{Event, State, Ui};
+use crate::{log, paths, report, settings, shell};
+
+/// The page for a new report on GitHub, the same as in the Linux version.
+const BUG: &str = "https://github.com/zParik/Renver/issues/new";
+
+static SAVED: &[u8] = include_bytes!("../assets/saved.wav");
+static FAILED: &[u8] = include_bytes!("../assets/failed.wav");
+/// How long the longer sound is. Windows cuts it off when Renver ends.
+const SOUND: Duration = Duration::from_millis(400);
+
+/// Presses of the save key within this time are one. Each clip would hold the
+/// same seconds and take the same space.
+const ONE_PRESS: Duration = Duration::from_secs(1);
+/// How long Windows lets a program finish when the user logs off.
+const LOG_OFF: Duration = Duration::from_secs(4);
+
+/// There is news in the channel.
+const NEWS: u32 = WM_APP;
+/// Something happened at the icon.
+const ICON: u32 = WM_APP + 1;
+/// Enter or space on the icon.
+const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+/// The save key among the hotkeys.
+const SAVE_KEY: i32 = 1;
+/// The timer that adds the icon again.
+const RETRY: usize = 1;
+
+/// The class of the window.
+pub const CLASS: PCWSTR = w!("RenverTray");
+
+/// What other threads have to say.
+enum News {
+    Saved(PathBuf, Option<String>),
+    Failed(String),
+    Tell(String),
+    State(State),
+    SaveKey(Option<Combo>),
+    /// The session is over.
+    Ended,
+}
+
+/// Brings news to the window without waiting for it.
+#[derive(Clone)]
+struct Link {
+    window: isize,
+    news: Sender<News>,
+}
+
+impl Link {
+    fn send(&self, news: News) {
+        let _ = self.news.send(news);
+        // Should the queue of the window be full, the next message brings this
+        // one along.
+        // SAFETY: Windows answers the handle of a closed window with an error.
+        let _ = unsafe { PostMessageW(Some(HWND(self.window as *mut c_void)), NEWS, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+impl Ui for Link {
+    fn saved(&self, path: &Path, note: Option<&str>) {
+        self.send(News::Saved(path.to_path_buf(), note.map(str::to_string)));
+    }
+
+    fn failed(&self, reason: &str) {
+        self.send(News::Failed(reason.to_string()));
+    }
+
+    fn tell(&self, text: &str) {
+        self.send(News::Tell(text.to_string()));
+    }
+
+    fn state(&self, state: &State) {
+        self.send(News::State(state.clone()));
+    }
+
+    fn save_key(&self, key: Option<Combo>) {
+        self.send(News::SaveKey(key));
+    }
+}
+
+/// What the window knows. It is only used on its thread.
+struct App {
+    window: HWND,
+    link: Link,
+    news: Receiver<News>,
+    events: Sender<Event>,
+    watch: Watch,
+    state: RefCell<State>,
+    icon: RefCell<Option<Owned<HICON>>>,
+    /// What a click on the last notification shows.
+    clip: RefCell<Option<PathBuf>>,
+    last_press: Cell<Option<Instant>>,
+    last_sound: Cell<Option<Instant>>,
+    menu_open: Cell<bool>,
+    quitting: Cell<bool>,
+    /// What Explorer sends when it has started again.
+    taskbar_created: u32,
+}
+
+thread_local! {
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
+}
+
+/// Shows the icon and runs `session` beside it until the player quits. Called
+/// once, on the main thread.
+pub fn run(session: impl FnOnce(Receiver<Event>, Arc<dyn Ui>) + Send + 'static) -> Result<(), String> {
+    let window = create_window().map_err(|error| format!("cannot make a window: {error}"))?;
+    let (sender, news) = mpsc::channel();
+    let (events, wishes) = mpsc::channel();
+    let link = Link { window: window.0 as isize, news: sender };
+    let app = Rc::new(App {
+        window,
+        link: link.clone(),
+        news,
+        events,
+        watch: Watch::start(),
+        state: RefCell::new(State { text: "Starting".to_string(), program: None, clips: paths::clips(&Config::default()) }),
+        icon: RefCell::default(),
+        clip: RefCell::default(),
+        last_press: Cell::default(),
+        last_sound: Cell::default(),
+        menu_open: Cell::default(),
+        quitting: Cell::default(),
+        // SAFETY: the name ends with a zero.
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+    });
+    let _ = APP.with(|slot| slot.set(app.clone()));
+    app.load_icon();
+    app.add_icon();
+
+    let run = move || {
+        // The panic itself is in the log.
+        let _ = catch_unwind(AssertUnwindSafe(|| session(wishes, Arc::new(link.clone()))));
+        link.send(News::Ended);
+    };
+    std::thread::Builder::new().name("session".to_string()).spawn(run).map_err(|error| format!("cannot start a thread: {error}"))?;
+
+    let mut message = MSG::default();
+    // SAFETY: the message is a live variable, and the window is of this thread.
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    app.notify_icon(NIM_DELETE, &app.data(NOTIFY_ICON_DATA_FLAGS(0)));
+    if let Some(left) = app.last_sound.get().and_then(|at| SOUND.checked_sub(at.elapsed())) {
+        std::thread::sleep(left);
+    }
+    Ok(())
+}
+
+fn create_window() -> windows::core::Result<HWND> {
+    // SAFETY: the texts end with a zero, and the procedure lives as long as
+    // Renver. The window is not one for messages only, because Explorer does not
+    // tell those that it has started again.
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
+        RegisterClassW(&class);
+        CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Renver"), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None)
+    }
+}
+
+unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Without it the window is only being made.
+    if let Some(app) = APP.with(|slot| slot.get().cloned())
+        && app.handle(message, wparam, lparam)
+    {
+        return LRESULT(0);
+    }
+    // SAFETY: passes on what Windows gave.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+impl App {
+    /// Whether the message needs no other answer.
+    fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        match message {
+            NEWS => self.news.try_iter().for_each(|news| self.hear(news)),
+            WM_HOTKEY if wparam.0 as i32 == SAVE_KEY => {
+                let mut last = self.last_press.get();
+                if counts(&mut last, Instant::now()) {
+                    self.send(Event::Save);
+                }
+                self.last_press.set(last);
+            }
+            // With version 4 of the icon the event is in the lower half, and
+            // the place on the screen in the other argument.
+            ICON => match lparam.0 as u32 & 0xffff {
+                WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT => {
+                    self.open_menu(POINT { x: i32::from(wparam.0 as u16 as i16), y: i32::from((wparam.0 >> 16) as u16 as i16) });
+                }
+                NIN_BALLOONUSERCLICK => {
+                    let clip = self.clip.borrow().clone();
+                    if let Some(clip) = clip {
+                        self.aside(move || shell::select(&clip));
+                    }
+                }
+                _ => {}
+            },
+            WM_TIMER if wparam.0 == RETRY => self.add_icon(),
+            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                self.load_icon();
+                return false;
+            }
+            WM_CLOSE => self.quit(),
+            WM_ENDSESSION if wparam.0 != 0 => {
+                // Windows ends Renver when this returns.
+                self.quit();
+                let until = Instant::now() + LOG_OFF;
+                while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    if matches!(news, News::Ended) {
+                        break;
+                    }
+                }
+            }
+            _ if message == self.taskbar_created => {
+                self.load_icon();
+                self.add_icon();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn hear(&self, news: News) {
+        match news {
+            News::Saved(path, note) => {
+                self.play(SAVED);
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                let text = note.map_or_else(|| file.to_string(), |note| format!("{file}\n{}", sentence(&note)));
+                self.notify("Clip saved", &text, NIIF_NOSOUND, Some(path.clone()));
+            }
+            News::Failed(reason) => {
+                self.play(FAILED);
+                self.notify("Clip not saved", &sentence(&reason), NIIF_NOSOUND, None);
+            }
+            News::Tell(text) => self.notify("Renver", &text, NIIF_NONE, None),
+            News::State(state) => {
+                self.state.replace(state);
+                self.notify_icon(NIM_MODIFY, &self.data(NIF_TIP | NIF_SHOWTIP));
+            }
+            News::SaveKey(key) => self.set_key(SAVE_KEY, key),
+            // SAFETY: ends the loop of this thread.
+            News::Ended if self.quitting.get() => unsafe { PostQuitMessage(0) },
+            News::Ended => {
+                log!("the session ended by itself");
+                let clips = self.state.borrow().clips.clone();
+                self.hear(News::State(State { text: "Stopped by a fault. Please start Renver again".to_string(), program: None, clips }));
+                let text = "Something went wrong. Quit Renver from its menu and start it again. \"Create report\" collects what is needed to find out why.";
+                self.notify("Renver stopped", text, NIIF_NONE, None);
+            }
+        }
+    }
+
+    /// Tells the session something. After a fault there is none, but every press
+    /// of the save key gets an answer.
+    fn send(&self, event: Event) {
+        if self.events.send(event).is_err() && !self.quitting.get() {
+            self.hear(News::Failed("Renver stopped after a fault. Quit it from its menu and start it again".to_string()));
+        }
+    }
+
+    fn quit(&self) {
+        // The icon stays until the session has written a clip that is on its
+        // way.
+        if !self.quitting.replace(true) && self.events.send(Event::Quit).is_err() {
+            // SAFETY: ends the loop of this thread.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+
+    /// Gives a hotkey to Renver, or none, in place of the one it had.
+    fn set_key(&self, id: i32, key: Option<Combo>) {
+        // SAFETY: the window is of this thread. There may be no such key yet.
+        let _ = unsafe { UnregisterHotKey(Some(self.window), id) };
+        let Some(key) = key else { return };
+        let mods = [(key.mods.ctrl, MOD_CONTROL), (key.mods.alt, MOD_ALT), (key.mods.shift, MOD_SHIFT), (key.mods.logo, MOD_WIN)];
+        let mods = mods.into_iter().filter(|(held, _)| *held).fold(MOD_NOREPEAT, |all, (_, one)| HOT_KEY_MODIFIERS(all.0 | one.0));
+        // SAFETY: as above.
+        if let Err(error) = unsafe { RegisterHotKey(Some(self.window), id, mods, key.virtual_key()) } {
+            log!("{key} cannot be used: {error}");
+            self.notify("Renver", &key_taken(&key), NIIF_NONE, None);
+        }
+    }
+
+    fn open_menu(&self, at: POINT) {
+        if self.quitting.get() || self.menu_open.replace(true) {
+            return;
+        }
+        let front = self.watch.last();
+        // The state can change while the menu is open. What is picked is what
+        // the player saw.
+        let state = self.state.borrow().clone();
+        let entries = menu::entries(&state, front.as_ref().map(|program| &*program.exe), front::name);
+        let picked = self.track(&entries, at).unwrap_or_else(|error| {
+            log!("the menu did not open: {error}");
+            None
+        });
+        self.menu_open.set(false);
+        match picked {
+            Some(choice) => self.choose(choice),
+            // The keyboard goes back to where it was in the taskbar.
+            None => drop(self.notify_icon(NIM_SETFOCUS, &self.data(NOTIFY_ICON_DATA_FLAGS(0)))),
+        }
+    }
+
+    fn track(&self, entries: &[Entry], at: POINT) -> windows::core::Result<Option<Choice>> {
+        // SAFETY: the menu is destroyed when dropped, after it has closed. The
+        // texts outlive the calls, and Windows copies them.
+        let picked = unsafe {
+            let menu = Owned::new(CreatePopupMenu()?);
+            for (index, entry) in entries.iter().enumerate() {
+                match entry {
+                    Entry::Line => AppendMenuW(*menu, MF_SEPARATOR, 0, None)?,
+                    Entry::Grey(text) => AppendMenuW(*menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(text))?,
+                    Entry::Item { text, checked, .. } => {
+                        let mark = if *checked { MF_CHECKED } else { MF_UNCHECKED };
+                        // From 1, because 0 means that nothing was picked.
+                        AppendMenuW(*menu, MF_STRING | mark, index + 1, &HSTRING::from(text))?;
+                    }
+                }
+            }
+            // Without the focus the menu stays open when the player clicks
+            // somewhere else, and without a message after it, it may close at
+            // once the next time.
+            let _ = SetForegroundWindow(self.window);
+            let side = if GetSystemMetrics(SM_MENUDROPALIGNMENT) == 0 { TPM_LEFTALIGN } else { TPM_RIGHTALIGN };
+            let picked = TrackPopupMenuEx(*menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | side).0, at.x, at.y, self.window, None);
+            let _ = PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0));
+            picked.0 as usize
+        };
+        Ok(match picked.checked_sub(1).and_then(|index| entries.get(index)) {
+            Some(Entry::Item { choice, .. }) => Some(choice.clone()),
+            _ => None,
+        })
+    }
+
+    fn choose(&self, choice: Choice) {
+        let clips = self.state.borrow().clips.clone();
+        match choice {
+            Choice::Save => self.send(Event::Save),
+            Choice::Record(exe) => self.send(Event::RecordUntilClosed(exe)),
+            Choice::Stop => self.send(Event::StopCapturing),
+            Choice::Autodetect(exe, on) => self.send(Event::Autodetect(exe, on)),
+            Choice::Clips => self.aside(move || shell::open_folder(&clips)),
+            Choice::Config => self.aside(|| {
+                let path = Config::path();
+                settings::create(&path)?;
+                shell::edit(&path)
+            }),
+            Choice::Log => self.aside(|| shell::edit(&log::path())),
+            Choice::Report => self.aside(move || {
+                let path = report::create(&clips)?;
+                log!("a report was written");
+                shell::select(&path)
+            }),
+            Choice::Bug => self.aside(|| shell::open(BUG)),
+            Choice::Quit => self.quit(),
+        }
+    }
+
+    /// Does something that can take a while, and tells the player if it fails.
+    fn aside(&self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        let link = self.link.clone();
+        let work = move || {
+            if let Err(error) = work() {
+                log!("a choice from the menu failed: {error}");
+                link.tell(&format!("That did not work. {}", sentence(&error)));
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("shell".to_string()).spawn(work) {
+            log!("cannot start a thread: {error}");
+        }
+    }
+
+    fn play(&self, sound: &'static [u8]) {
+        // SAFETY: the sound is a whole WAV file and never goes away.
+        let played = unsafe { PlaySoundW(PCWSTR(sound.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+        if played.as_bool() {
+            self.last_sound.set(Some(Instant::now()));
+        } else {
+            log!("Windows did not play the sound");
+        }
+    }
+
+    /// Shows a notification. A click on it shows `clip`.
+    fn notify(&self, title: &str, text: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS, clip: Option<PathBuf>) {
+        self.clip.replace(clip);
+        let mut data = self.data(NIF_INFO);
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, text);
+        data.dwInfoFlags = flags;
+        if !self.notify_icon(NIM_MODIFY, &data) {
+            log!("not shown: {title}. {text}");
+        }
+    }
+
+    /// The icon in the size that the taskbar uses now.
+    fn load_icon(&self) {
+        // SAFETY: the texts end with a zero, and Windows answers a taskbar that
+        // is not there with an error. The icon is destroyed when dropped.
+        let icon = unsafe {
+            let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).map_or(0, |taskbar| GetDpiForWindow(taskbar));
+            let dpi = if taskbar == 0 { GetDpiForSystem() } else { taskbar };
+            let size = |metric| GetSystemMetricsForDpi(metric, dpi);
+            let module = GetModuleHandleW(None).unwrap_or_default();
+            // The number that `build.rs` gives it.
+            LoadImageW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, size(SM_CXSMICON), size(SM_CYSMICON), LR_DEFAULTCOLOR)
+                .map(|icon| Owned::new(HICON(icon.0)))
+        };
+        match icon {
+            Ok(icon) => {
+                let old = self.icon.replace(Some(icon));
+                self.notify_icon(NIM_MODIFY, &self.data(NIF_ICON));
+                // Only now, because the taskbar showed it until here.
+                drop(old);
+            }
+            Err(error) => log!("the icon was not found: {error}"),
+        }
+    }
+
+    /// Puts the icon beside the clock, also when Explorer has forgotten it.
+    fn add_icon(&self) {
+        let data = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP);
+        // When Explorer is busy, adding can fail although the icon is there.
+        let shown = self.notify_icon(NIM_ADD, &data) || self.notify_icon(NIM_MODIFY, &data);
+        if shown {
+            self.notify_icon(NIM_SETVERSION, &data);
+        }
+        // SAFETY: the window is of this thread.
+        unsafe {
+            if shown {
+                let _ = KillTimer(Some(self.window), RETRY);
+            } else {
+                SetTimer(Some(self.window), RETRY, 2000, None);
+            }
+        }
+    }
+
+    /// What Windows wants to know about the icon. `flags` say what of it counts.
+    fn data(&self, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.window,
+            uID: 1,
+            uFlags: flags,
+            uCallbackMessage: ICON,
+            hIcon: self.icon.borrow().as_ref().map(|icon| **icon).unwrap_or_default(),
+            Anonymous: NOTIFYICONDATAW_0 { uVersion: NOTIFYICON_VERSION_4 },
+            ..Default::default()
+        };
+        fill(&mut data.szTip, &format!("Renver: {}", self.state.borrow().text));
+        data
+    }
+
+    fn notify_icon(&self, what: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        // SAFETY: the struct says how large it is.
+        unsafe { Shell_NotifyIconW(what, data) }.as_bool()
+    }
+}
+
+/// Whether a press of the save key counts. `last` is the one that did.
+fn counts(last: &mut Option<Instant>, now: Instant) -> bool {
+    let first = last.is_none_or(|last| now.saturating_duration_since(last) >= ONE_PRESS);
+    if first {
+        *last = Some(now);
+    }
+    first
+}
+
+/// What to say when Windows does not give the key to Renver.
+fn key_taken(key: &Combo) -> String {
+    format!("{key} is used by another program. Set save_key in the config file, or save from the tray menu.")
+}
+
+/// Copies `text` into a field of fixed size that ends with a zero.
+fn fill(field: &mut [u16], text: &str) {
+    let room = field.len() - 1;
+    let fits = text.encode_utf16().count() <= room;
+    // One place is for the dots.
+    let end = if fits { room } else { room - 1 };
+    let mut at = 0;
+    for c in text.chars() {
+        if at + c.len_utf16() > end {
+            break;
+        }
+        at += c.encode_utf16(&mut field[at..]).len();
+    }
+    if !fits {
+        field[at] = '…' as u16;
+        at += 1;
+    }
+    field[at] = 0;
+}
+
+/// A reason as a sentence of its own.
+fn sentence(reason: &str) -> String {
+    let mut letters = reason.chars();
+    let Some(first) = letters.next() else { return String::new() };
+    let end = if reason.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+    first.to_uppercase().chain(letters).collect::<String>() + end
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{counts, fill, key_taken, sentence};
+    use crate::keys::Combo;
+
+    #[test]
+    fn presses_in_quick_succession_are_one() {
+        let (mut last, start) = (None, Instant::now());
+        let taken: Vec<u64> = (0..20).map(|press| press * 150).filter(|&at| counts(&mut last, start + Duration::from_millis(at))).collect();
+        assert_eq!(taken, [0, 1050, 2100]);
+        assert!(counts(&mut last, start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn a_taken_key_is_named_with_what_to_do() {
+        let key = |text| Combo::parse(text).unwrap().unwrap();
+        assert_eq!(key_taken(&key("ctrl + f10")), "CTRL+F10 is used by another program. Set save_key in the config file, or save from the tray menu.");
+        assert!(key_taken(&key("ALT+F8")).starts_with("ALT+F8 is used"));
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_ends_with_dots_and_a_zero() {
+        let filled = |text: &str| {
+            let mut field = [7u16; 6];
+            fill(&mut field, text);
+            let end = field.iter().position(|&unit| unit == 0).unwrap();
+            String::from_utf16(&field[..end]).unwrap()
+        };
+        assert_eq!(filled("12345"), "12345");
+        assert_eq!(filled("123456"), "1234…");
+        assert_eq!(filled(""), "");
+        // No half of a character that takes two units.
+        assert_eq!(filled("123😀56"), "123…");
+    }
+
+    #[test]
+    fn a_reason_becomes_a_sentence() {
+        assert_eq!(sentence("no game is running"), "No game is running.");
+        assert_eq!(sentence("disk full. Use borderless."), "Disk full. Use borderless.");
+        assert_eq!(sentence("écran noir"), "Écran noir.");
+        assert_eq!(sentence(""), "");
+    }
+}

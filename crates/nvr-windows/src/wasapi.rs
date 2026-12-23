@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, S_OK, WAIT_FAILED};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -16,8 +17,10 @@ use windows::Win32::Media::Audio::{
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, eCapture, eConsole, eRender,
 };
-use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
-use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear, PropVariantToStringAlloc,
+};
+use windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
@@ -114,6 +117,37 @@ fn failed(what: &str) -> impl Fn(Error) -> String {
 fn devices() -> Result<IMMDeviceEnumerator, String> {
     // SAFETY: COM is initialised.
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(failed("cannot list the audio devices"))
+}
+
+/// The names of the outputs and of the microphones, for a report. Needs an
+/// `Apartment` on this thread.
+pub fn names() -> Result<[Vec<String>; 2], String> {
+    let devices = devices()?;
+    let list = |flow| {
+        let failed = failed("cannot list the audio devices");
+        // SAFETY: the interfaces are alive.
+        let found = unsafe { devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }.map_err(&failed)?;
+        // SAFETY: as above.
+        let count = unsafe { found.GetCount() }.map_err(&failed)?;
+        // SAFETY: as above, and the index is below the count.
+        let names = (0..count).map(|index| unsafe { found.Item(index) }.and_then(|device| name(&device)));
+        Ok::<_, String>(names.map(|name| name.unwrap_or_else(|error| format!("unknown: {error}"))).collect())
+    };
+    Ok([list(eRender)?, list(eCapture)?])
+}
+
+fn name(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: the device is alive. The value and the text made from it are
+    // freed once, after their last use.
+    unsafe {
+        let mut value = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
+        let text = PropVariantToStringAlloc(&value);
+        let _ = PropVariantClear(&mut value);
+        let text = text?;
+        let name = String::from_utf16_lossy(text.as_wide());
+        CoTaskMemFree(Some(text.0.cast()));
+        Ok(name)
+    }
 }
 
 /// The processes that play sound at the moment, on any output device, and why

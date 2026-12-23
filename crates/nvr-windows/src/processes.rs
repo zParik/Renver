@@ -78,6 +78,11 @@ fn details(pid: u32, path: &mut [u16]) -> (u64, Option<String>) {
     }
 }
 
+/// The path of the program that a process runs.
+pub fn path(pid: u32) -> Option<String> {
+    details(pid, &mut vec![0; 32_768]).1
+}
+
 /// Why a process cannot be kept open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotHeld {
