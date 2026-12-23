@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "nvr-windows"
-version = "0.1.0-alpha"
+version = "0.1.7-alpha"
 dependencies = [
  "bindgen",
  "fontdue",
