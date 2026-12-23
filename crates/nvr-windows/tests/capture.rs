@@ -1,0 +1,260 @@
+//! Records a real window and looks at the clip.
+
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::ptr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use nvr_windows::config::Config;
+use nvr_windows::ffi::{self, check};
+use nvr_windows::recorder::Recorder;
+use nvr_windows::{log, processes};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+
+/// The colours of `examples/test-window.rs`, in its order.
+const COLOURS: [[f64; 3]; 6] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+
+/// How long the clip is meant to be.
+const LENGTH: Duration = Duration::from_secs(5);
+
+/// For all that is not the clip: a runner can be slow.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A folder of its own for one run, removed with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("renver-capture-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // All there is to see of a failure on a runner.
+            eprintln!("{}", std::fs::read_to_string(self.0.join("renver.log")).unwrap_or_default());
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The test window, closed when dropped.
+struct TestWindow(Child);
+
+impl TestWindow {
+    /// Starts it and waits until it can be seen.
+    fn open(args: &[&str]) -> Self {
+        // Cargo builds the examples next to the folder of the tests.
+        let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples/test-window.exe");
+        let window = Self(Command::new(&program).args(["--size", "640x360"]).args(args).spawn().unwrap());
+        let start = Instant::now();
+        loop {
+            if let Some(found) = processes::windows().iter().find(|found| found.pid == window.0.id()) {
+                assert_eq!((found.width, found.height, found.fullscreen), (640, 360, false));
+                return window;
+            }
+            assert!(start.elapsed() < PATIENCE, "the test window did not appear");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for TestWindow {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One frame of a clip: its middle in YUV, and the brightness of the middle of
+/// its left edge.
+struct Seen {
+    centre: [u8; 3],
+    edge: u8,
+}
+
+struct Clip {
+    streams: u32,
+    secs: f64,
+    fps: f64,
+    frames: Vec<Seen>,
+}
+
+/// One test at a time: they would take the processor from each other.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let guard = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: Windows guards its environment, and only the test that holds
+    // the lock changes it.
+    unsafe { std::env::set_var("NVR_TEST_ENCODER", "software") };
+    guard
+}
+
+/// Records the test window for five seconds and reads the clip.
+fn record(args: &[&str]) -> Clip {
+    let _alone = alone();
+    // For the size of the test window in real pixels.
+    // SAFETY: concerns this thread only, which ends with the test.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let folder = Folder::new();
+    log::init(&folder.0.join("renver.log"));
+    let window = TestWindow::open(args);
+    let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), ..Config::default() };
+
+    let recorder = Recorder::start(&config, &[window.0.id()], Arc::new(|_| {})).unwrap();
+    std::thread::sleep(LENGTH);
+    let (sender, saved) = mpsc::channel();
+    recorder.save("Test window", move |result| drop(sender.send(result)));
+    let saved = saved.recv_timeout(PATIENCE);
+    let alive = recorder.is_alive();
+    recorder.stop();
+
+    let path = saved.expect("the save never ended").unwrap();
+    assert!(alive, "the recording ended by itself");
+    let clips: Vec<_> = std::fs::read_dir(folder.0.join("Test window")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(clips, [path.clone()]);
+    read(&path)
+}
+
+/// Decodes the clip at `path`.
+fn read(path: &Path) -> Clip {
+    let name = CString::new(path.to_str().unwrap()).unwrap();
+    let mut frames = Vec::new();
+    // SAFETY: the clip is opened, read and decoded in the order FFmpeg
+    // requires. Pixels are read within the decoded picture. A failed check
+    // ends the test, and what is not freed then goes with the process.
+    unsafe {
+        let mut input = ptr::null_mut();
+        check(ffi::avformat_open_input(&mut input, name.as_ptr(), ptr::null(), ptr::null_mut()), "cannot open the clip").unwrap();
+        check(ffi::avformat_find_stream_info(input, ptr::null_mut()), "cannot read the clip").unwrap();
+        let stream = *(*input).streams;
+        let codec = ffi::avcodec_find_decoder((*(*stream).codecpar).codec_id);
+        let mut context = ffi::avcodec_alloc_context3(codec);
+        check(ffi::avcodec_parameters_to_context(context, (*stream).codecpar), "cannot set up the decoder").unwrap();
+        check(ffi::avcodec_open2(context, codec, ptr::null_mut()), "cannot open the decoder").unwrap();
+        let mut packet = ffi::av_packet_alloc();
+        let mut frame = ffi::av_frame_alloc();
+        loop {
+            let more = ffi::av_read_frame(input, packet) >= 0;
+            // Without another packet the decoder gives what it still holds.
+            check(ffi::avcodec_send_packet(context, if more { packet } else { ptr::null() }), "cannot decode").unwrap();
+            while ffi::avcodec_receive_frame(context, frame) >= 0 {
+                let picture = &*frame;
+                assert_eq!(picture.format, ffi::AV_PIX_FMT_YUV420P as i32);
+                let pixel = |plane: usize, x: i32, y: i32| *picture.data[plane].offset(y as isize * picture.linesize[plane] as isize + x as isize);
+                let (x, y) = (picture.width / 2, picture.height / 2);
+                frames.push(Seen { centre: [pixel(0, x, y), pixel(1, x / 2, y / 2), pixel(2, x / 2, y / 2)], edge: pixel(0, 2, y) });
+            }
+            if !more {
+                break;
+            }
+            ffi::av_packet_unref(packet);
+        }
+        let (base, rate) = ((*stream).time_base, (*stream).avg_frame_rate);
+        let clip = Clip {
+            streams: (*input).nb_streams,
+            secs: (*stream).duration as f64 * f64::from(base.num) / f64::from(base.den),
+            fps: f64::from(rate.num) / f64::from(rate.den),
+            frames,
+        };
+        ffi::av_frame_free(&mut frame);
+        ffi::av_packet_free(&mut packet);
+        ffi::avcodec_free_context(&mut context);
+        ffi::avformat_close_input(&mut input);
+        clip
+    }
+}
+
+/// Which of the test window's colours this is, in the limited range of BT.709.
+fn colour(centre: [u8; 3]) -> Option<usize> {
+    COLOURS.iter().position(|[red, green, blue]| {
+        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        let expected = [16.0 + 219.0 * luma, 128.0 + 224.0 * (blue - luma) / 1.8556, 128.0 + 224.0 * (red - luma) / 1.5748];
+        centre.iter().zip(expected).all(|(&value, expected)| (f64::from(value) - expected).abs() < 12.0)
+    })
+}
+
+/// Checks that the clip is one of five seconds in which the window's colours
+/// follow each other without a stop.
+fn check_clip(clip: &Clip) {
+    assert_eq!(clip.streams, 1);
+    assert!((4.5..=5.5).contains(&clip.secs), "the clip has {} s", clip.secs);
+
+    // Black before the first picture. After that a new window may show for a
+    // moment what it had before its first colour.
+    let first = clip.frames.iter().position(|frame| colour(frame.centre).is_some()).expect("no colour of the window in the clip");
+    let (before, after) = clip.frames.split_at(first);
+    assert!(before.iter().all(|frame| frame.centre[0] < 24), "not black before the first picture");
+    let strange: Vec<_> = after.iter().map(|frame| frame.centre).filter(|&centre| colour(centre).is_none()).collect();
+    assert!(strange.len() <= 3, "colours the window does not have: {strange:?}");
+
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for found in after.iter().filter_map(|frame| colour(frame.centre)) {
+        match runs.last_mut() {
+            Some((colour, frames)) if *colour == found => *frames += 1,
+            _ => runs.push((found, 1)),
+        }
+    }
+    assert!(runs.len() >= 3, "too few colours: {runs:?}");
+    // While a new window is searched one colour can pass unseen, but the
+    // colours never go back.
+    let in_order = runs.windows(2).all(|pair| (1..=2).contains(&((pair[1].0 + COLOURS.len() - pair[0].0) % COLOURS.len())));
+    assert!(in_order, "colours out of order: {runs:?}");
+    // Each stays for a second. One that stays longer is a picture that was
+    // repeated because the capture had stopped.
+    let longest = runs.iter().map(|run| run.1).max().unwrap() as f64 / clip.fps;
+    assert!(longest < 2.5, "a picture stood still for {longest} s: {runs:?}");
+}
+
+/// Whether the picture stands between black bars at its sides.
+fn upright(frame: &Seen) -> bool {
+    frame.edge < 24
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn without_a_window_nothing_is_recorded_in_its_place() {
+    let _alone = alone();
+    let folder = Folder::new();
+    log::init(&folder.0.join("renver.log"));
+    let config = Config { fps: 30, output_dir: folder.0.to_str().unwrap().to_string(), ..Config::default() };
+    let recorder = Recorder::start(&config, &[], Arc::new(|text| panic!("{text}"))).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let (sender, saved) = mpsc::channel();
+    recorder.save("Test window", move |result| drop(sender.send(result)));
+    assert_eq!(saved.recv_timeout(PATIENCE).unwrap().unwrap_err(), "the game's window has not been captured yet");
+    // The frames are there all the same, all black.
+    assert!(!recorder.status().contains(" 0 of "), "{}", recorder.status());
+    assert!(recorder.is_alive());
+    recorder.stop();
+    assert!(!folder.0.join("Test window").exists());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_window_becomes_a_clip() {
+    let clip = record(&[]);
+    check_clip(&clip);
+    // A window wider than the monitor's shape reaches both sides.
+    assert!(!upright(clip.frames.last().unwrap()));
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_resized_window_stays_in_the_same_clip() {
+    let clip = record(&["--resize-after", "2"]);
+    check_clip(&clip);
+    assert!(upright(clip.frames.last().unwrap()), "the clip does not show the new size");
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_new_window_of_the_game_stays_in_the_same_clip() {
+    check_clip(&record(&["--reopen-after", "2"]));
+}
