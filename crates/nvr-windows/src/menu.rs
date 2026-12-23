@@ -2,15 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::games::{listed, plain};
 use crate::session::State;
 
 /// What the player can pick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Save,
-    /// Record this program until it closes.
+    /// Capture this program until it closes.
     Record(PathBuf),
     Stop,
+    /// Capture this program whenever it runs, or no longer.
     Autodetect(PathBuf, bool),
     Clips,
     Config,
@@ -25,25 +27,33 @@ pub enum Entry {
     Line,
     /// Only to read.
     Grey(String),
-    Item { text: String, choice: Choice, checked: bool },
+    Item { text: String, choice: Choice },
 }
 
 /// The menu for `state`, from top to bottom. `front` is the program that was
 /// last in front, and `name` what the player knows a program as.
 pub fn entries(state: &State, front: Option<&Path>, name: impl Fn(&Path) -> String) -> Vec<Entry> {
-    let item = |text: &str, choice| Entry::Item { text: shown(text), choice, checked: false };
+    let item = |text: &str, choice| Entry::Item { text: shown(text), choice };
     let recorded = state.program.as_ref();
+    let picked = recorded.filter(|program| program.by_hand).map(|program| Path::new(&program.exe));
     let mut menu = vec![Entry::Grey(shown(&state.text)), Entry::Line, item("Save clip", Choice::Save), Entry::Line];
 
-    menu.push(match (recorded.filter(|program| program.by_hand), front) {
-        (Some(program), _) => item(&format!("Stop capturing {}", name(Path::new(&program.exe))), Choice::Stop),
-        (None, Some(exe)) => item(&format!("Record {} until it closes", name(exe)), Choice::Record(exe.to_path_buf())),
-        (None, None) => Entry::Grey("Record a program until it closes".to_string()),
+    menu.push(match (picked, front) {
+        (Some(exe), _) => item(&format!("Stop capturing {}", name(exe)), Choice::Stop),
+        (None, Some(exe)) => item(&format!("Capture {} until it closes", name(exe)), Choice::Record(exe.to_path_buf())),
+        (None, None) => Entry::Grey("Capture a program until it closes".to_string()),
     });
-    if let Some(program) = recorded.filter(|program| program.by_hand || program.in_games) {
-        let exe = PathBuf::from(&program.exe);
-        let text = shown(&format!("Autodetect {} from now on", name(&exe)));
-        menu.push(Entry::Item { text, choice: Choice::Autodetect(exe, !program.in_games), checked: program.in_games });
+
+    let remembered = || recorded.filter(|program| program.in_games).map(|program| Path::new(&program.exe));
+    if let Some(exe) = picked.or(front).or_else(remembered) {
+        let path = plain(&exe.to_string_lossy());
+        // Renver detects such a game without being told.
+        let found = recorded.is_some_and(|program| !program.by_hand && !program.in_games && plain(&program.exe) == path);
+        if listed(&state.games, &path) {
+            menu.push(item(&format!("Stop detecting {}", name(exe)), Choice::Autodetect(exe.to_path_buf(), false)));
+        } else if !found {
+            menu.push(item(&format!("Detect {} next time", name(exe)), Choice::Autodetect(exe.to_path_buf(), true)));
+        }
     }
 
     menu.extend([
@@ -84,8 +94,9 @@ mod tests {
     const PAINT: &str = r"C:\Tools\Paint.exe";
     const OSU: &str = r"C:\Games\osu!\osu!.exe";
 
-    fn menu(text: &str, program: Option<Recorded>, front: Option<&str>) -> Vec<Entry> {
-        let state = State { text: text.to_string(), program, ..State::default() };
+    fn menu(text: &str, program: Option<Recorded>, games: &[&str], front: Option<&str>) -> Vec<Entry> {
+        let games = games.iter().map(|entry| entry.to_string()).collect();
+        let state = State { text: text.to_string(), program, games, ..State::default() };
         entries(&state, front.map(Path::new), |exe| stem(exe.to_str().unwrap()))
     }
 
@@ -98,7 +109,7 @@ mod tests {
         let shown = |entry: &Entry| match entry {
             Entry::Line => None,
             Entry::Grey(text) => Some(format!("({text})")),
-            Entry::Item { text, checked, .. } => Some(format!("{}{text}", if *checked { "x " } else { "" })),
+            Entry::Item { text, .. } => Some(text.clone()),
         };
         menu.iter().filter_map(shown).collect()
     }
@@ -109,13 +120,14 @@ mod tests {
 
     #[test]
     fn everything_is_there_in_order() {
-        let menu = menu("Not recording, no game is running", None, Some(PAINT));
+        let menu = menu("Not recording, no game is running", None, &[], Some(PAINT));
         assert_eq!(
             shown(&menu),
             [
                 "(Not recording, no game is running)",
                 "Save clip",
-                "Record Paint until it closes",
+                "Capture Paint until it closes",
+                "Detect Paint next time",
                 "Open clips folder",
                 "Open config file",
                 "Open log",
@@ -129,6 +141,7 @@ mod tests {
             [
                 Choice::Save,
                 Choice::Record(PAINT.into()),
+                Choice::Autodetect(PAINT.into(), true),
                 Choice::Clips,
                 Choice::Config,
                 Choice::Log,
@@ -141,41 +154,52 @@ mod tests {
 
     #[test]
     fn without_a_program_there_is_nothing_to_record() {
-        let menu = menu("", None, None);
-        assert_eq!(shown(&menu)[2], "(Record a program until it closes)");
+        let menu = menu("", None, &[], None);
+        assert_eq!(shown(&menu)[2..4], ["(Capture a program until it closes)", "Open clips folder"]);
         assert!(!choices(menu).iter().any(|choice| matches!(choice, Choice::Record(_))));
     }
 
     #[test]
     fn a_picked_program_can_be_stopped_and_remembered() {
-        for in_games in [false, true] {
+        for (games, text) in [(&[][..], "Detect osu! next time"), (&["osu!.exe"], "Stop detecting osu!")] {
             // Another program is in front meanwhile.
-            let menu = menu("", recorded(true, in_games), Some(PAINT));
-            let tick = if in_games { "x " } else { "" };
-            assert_eq!(shown(&menu)[2..4], ["Stop capturing osu!".to_string(), format!("{tick}Autodetect osu! from now on")]);
-            assert_eq!(choices(menu)[1..3], [Choice::Stop, Choice::Autodetect(OSU.into(), !in_games)]);
+            let menu = menu("", recorded(true, !games.is_empty()), games, Some(PAINT));
+            assert_eq!(shown(&menu)[2..4], ["Stop capturing osu!", text]);
+            assert_eq!(choices(menu)[1..3], [Choice::Stop, Choice::Autodetect(OSU.into(), games.is_empty())]);
         }
     }
 
     #[test]
-    fn a_program_that_was_remembered_can_be_forgotten() {
-        let menu = menu("", recorded(false, true), Some(PAINT));
-        assert_eq!(shown(&menu)[2..4], ["Record Paint until it closes", "x Autodetect osu! from now on"]);
-        assert_eq!(choices(menu)[2], Choice::Autodetect(OSU.into(), false));
+    fn both_entries_are_about_the_program_in_front() {
+        // It is remembered, but not captured at the moment.
+        let texts = shown(&menu("", None, &["PAINT.exe"], Some(PAINT)));
+        assert_eq!(texts[2..4], ["Capture Paint until it closes", "Stop detecting Paint"]);
+        // A game was found, and another program is in front.
+        let texts = shown(&menu("", recorded(false, false), &[], Some(PAINT)));
+        assert_eq!(texts[2..4], ["Capture Paint until it closes", "Detect Paint next time"]);
     }
 
     #[test]
-    fn a_game_that_was_found_is_not_offered_for_autodetect() {
-        let texts = shown(&menu("", recorded(false, false), Some(OSU)));
-        assert_eq!(texts[2..4], ["Record osu! until it closes", "Open clips folder"]);
+    fn a_program_that_was_remembered_can_be_forgotten() {
+        for front in [Some(OSU), None] {
+            let menu = menu("", recorded(false, true), &[OSU], front);
+            assert_eq!(shown(&menu)[3], "Stop detecting osu!");
+            assert_eq!(choices(menu).into_iter().find(|choice| matches!(choice, Choice::Autodetect(..))), Some(Choice::Autodetect(OSU.into(), false)));
+        }
+    }
+
+    #[test]
+    fn a_game_that_was_found_is_not_offered_for_detection() {
+        let texts = shown(&menu("", recorded(false, false), &[], Some(r"c:\games/osu!/OSU!.exe")));
+        assert_eq!(texts[2..4], ["Capture OSU! until it closes", "Open clips folder"]);
     }
 
     #[test]
     fn names_and_messages_are_shown_as_they_are_but_not_endless() {
         // Windows underlines the letter after a single `&`.
-        let menu = menu(&format!("Tom & Jerry: {}", "é".repeat(500)), None, Some(r"C:\Q&A.exe"));
+        let menu = menu(&format!("Tom & Jerry: {}", "é".repeat(500)), None, &[], Some(r"C:\Q&A.exe"));
         let texts = shown(&menu);
         assert!(texts[0].starts_with("(Tom && Jerry: é") && texts[0].ends_with("é…)") && texts[0].chars().count() < 120, "{}", texts[0]);
-        assert_eq!(texts[2], "Record Q&&A until it closes");
+        assert_eq!(texts[2..4], ["Capture Q&&A until it closes", "Detect Q&&A next time"]);
     }
 }

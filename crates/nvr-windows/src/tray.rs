@@ -113,6 +113,15 @@ impl Ui for Link {
     }
 }
 
+/// A notification. A click on it shows `clip`.
+#[derive(Debug, Clone, PartialEq)]
+struct Notice {
+    title: String,
+    text: String,
+    flags: NOTIFY_ICON_INFOTIP_FLAGS,
+    clip: Option<PathBuf>,
+}
+
 /// What the window knows. It is only used on its thread.
 struct App {
     window: HWND,
@@ -124,10 +133,14 @@ struct App {
     icon: RefCell<Option<Owned<HICON>>>,
     /// What a click on the last notification shows.
     clip: RefCell<Option<PathBuf>>,
+    /// The last notification, if there was no icon to show it at.
+    unshown: RefCell<Option<Notice>>,
     last_press: Cell<Option<Instant>>,
     last_sound: Cell<Option<Instant>>,
     menu_open: Cell<bool>,
     quitting: Cell<bool>,
+    /// The session is over. Something else may still hold its end of `events`.
+    ended: Cell<bool>,
     /// What Explorer sends when it has started again.
     taskbar_created: u32,
 }
@@ -139,26 +152,9 @@ thread_local! {
 /// Shows the icon and runs `session` beside it until the player quits. Called
 /// once, on the main thread.
 pub fn run(session: impl FnOnce(Receiver<Event>, Arc<dyn Ui>) + Send + 'static) -> Result<(), String> {
-    let window = create_window().map_err(|error| format!("cannot make a window: {error}"))?;
-    let (sender, news) = mpsc::channel();
     let (events, wishes) = mpsc::channel();
-    let link = Link { window: window.0 as isize, news: sender };
-    let app = Rc::new(App {
-        window,
-        link: link.clone(),
-        news,
-        events,
-        watch: Watch::start(),
-        state: RefCell::new(State { text: "Starting".to_string(), program: None, clips: paths::clips(&Config::default()) }),
-        icon: RefCell::default(),
-        clip: RefCell::default(),
-        last_press: Cell::default(),
-        last_sound: Cell::default(),
-        menu_open: Cell::default(),
-        quitting: Cell::default(),
-        // SAFETY: the name ends with a zero.
-        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-    });
+    let app = Rc::new(App::new(events)?);
+    let link = app.link.clone();
     let _ = APP.with(|slot| slot.set(app.clone()));
     app.load_icon();
     app.add_icon();
@@ -209,6 +205,30 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 }
 
 impl App {
+    /// With a window of its own, and without an icon yet.
+    fn new(events: Sender<Event>) -> Result<Self, String> {
+        let window = create_window().map_err(|error| format!("cannot make a window: {error}"))?;
+        let (sender, news) = mpsc::channel();
+        Ok(Self {
+            window,
+            link: Link { window: window.0 as isize, news: sender },
+            news,
+            events,
+            watch: Watch::start(),
+            state: RefCell::new(State { text: "Starting".to_string(), clips: paths::clips(&Config::default()), ..State::default() }),
+            icon: RefCell::default(),
+            clip: RefCell::default(),
+            unshown: RefCell::default(),
+            last_press: Cell::default(),
+            last_sound: Cell::default(),
+            menu_open: Cell::default(),
+            quitting: Cell::default(),
+            ended: Cell::default(),
+            // SAFETY: the name ends with a zero.
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        })
+    }
+
     /// Whether the message needs no other answer.
     fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         match message {
@@ -239,16 +259,21 @@ impl App {
                 self.load_icon();
                 return false;
             }
-            WM_CLOSE => self.quit(),
+            WM_CLOSE => drop(self.quit()),
             WM_ENDSESSION if wparam.0 != 0 => {
                 // Windows ends Renver when this returns.
-                self.quit();
-                let until = Instant::now() + LOG_OFF;
-                while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                    if matches!(news, News::Ended) {
-                        break;
+                if self.quit() {
+                    let until = Instant::now() + LOG_OFF;
+                    while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        if matches!(news, News::Ended) {
+                            break;
+                        }
                     }
                 }
+                // Should Windows let Renver live, it must not stay without a
+                // session.
+                // SAFETY: ends the loop of this thread.
+                unsafe { PostQuitMessage(0) };
             }
             _ if message == self.taskbar_created => {
                 self.load_icon();
@@ -280,9 +305,10 @@ impl App {
             // SAFETY: ends the loop of this thread.
             News::Ended if self.quitting.get() => unsafe { PostQuitMessage(0) },
             News::Ended => {
+                self.ended.set(true);
                 log!("the session ended by itself");
                 let clips = self.state.borrow().clips.clone();
-                self.hear(News::State(State { text: "Stopped by a fault. Please start Renver again".to_string(), program: None, clips }));
+                self.hear(News::State(State { text: "Stopped by a fault. Please start Renver again".to_string(), clips, ..State::default() }));
                 let text = "Something went wrong. Quit Renver from its menu and start it again. \"Create report\" collects what is needed to find out why.";
                 self.notify("Renver stopped", text, NIIF_NONE, None);
             }
@@ -292,18 +318,24 @@ impl App {
     /// Tells the session something. After a fault there is none, but every press
     /// of the save key gets an answer.
     fn send(&self, event: Event) {
-        if self.events.send(event).is_err() && !self.quitting.get() {
-            self.hear(News::Failed("Renver stopped after a fault. Quit it from its menu and start it again".to_string()));
+        if (self.ended.get() || self.events.send(event).is_err()) && !self.quitting.get() {
+            self.link.failed("Renver stopped after a fault. Quit it from its menu and start it again");
         }
     }
 
-    fn quit(&self) {
+    /// Ends the session, and Renver after it. Whether there is one to wait for.
+    fn quit(&self) -> bool {
         // The icon stays until the session has written a clip that is on its
         // way.
-        if !self.quitting.replace(true) && self.events.send(Event::Quit).is_err() {
+        if self.quitting.replace(true) {
+            return !self.ended.get();
+        }
+        let waits = !self.ended.get() && self.events.send(Event::Quit).is_ok();
+        if !waits {
             // SAFETY: ends the loop of this thread.
             unsafe { PostQuitMessage(0) };
         }
+        waits
     }
 
     /// Gives a hotkey to Renver, or none, in place of the one it had.
@@ -350,10 +382,9 @@ impl App {
                 match entry {
                     Entry::Line => AppendMenuW(*menu, MF_SEPARATOR, 0, None)?,
                     Entry::Grey(text) => AppendMenuW(*menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(text))?,
-                    Entry::Item { text, checked, .. } => {
-                        let mark = if *checked { MF_CHECKED } else { MF_UNCHECKED };
+                    Entry::Item { text, .. } => {
                         // From 1, because 0 means that nothing was picked.
-                        AppendMenuW(*menu, MF_STRING | mark, index + 1, &HSTRING::from(text))?;
+                        AppendMenuW(*menu, MF_STRING, index + 1, &HSTRING::from(text))?;
                     }
                 }
             }
@@ -392,7 +423,7 @@ impl App {
                 shell::select(&path)
             }),
             Choice::Bug => self.aside(|| shell::open(BUG)),
-            Choice::Quit => self.quit(),
+            Choice::Quit => drop(self.quit()),
         }
     }
 
@@ -420,15 +451,22 @@ impl App {
         }
     }
 
-    /// Shows a notification. A click on it shows `clip`.
     fn notify(&self, title: &str, text: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS, clip: Option<PathBuf>) {
-        self.clip.replace(clip);
+        self.show(Notice { title: title.to_string(), text: text.to_string(), flags, clip });
+    }
+
+    /// Shows a notification, or keeps it until there is an icon.
+    fn show(&self, notice: Notice) {
         let mut data = self.data(NIF_INFO);
-        fill(&mut data.szInfoTitle, title);
-        fill(&mut data.szInfo, text);
-        data.dwInfoFlags = flags;
-        if !self.notify_icon(NIM_MODIFY, &data) {
-            log!("not shown: {title}. {text}");
+        fill(&mut data.szInfoTitle, &notice.title);
+        fill(&mut data.szInfo, &notice.text);
+        data.dwInfoFlags = notice.flags;
+        if self.notify_icon(NIM_MODIFY, &data) {
+            self.clip.replace(notice.clip);
+            self.unshown.replace(None);
+        } else {
+            log!("not shown yet: {}. {}", notice.title, notice.text);
+            self.unshown.replace(Some(notice));
         }
     }
 
@@ -463,6 +501,9 @@ impl App {
         let shown = self.notify_icon(NIM_ADD, &data) || self.notify_icon(NIM_MODIFY, &data);
         if shown {
             self.notify_icon(NIM_SETVERSION, &data);
+            if let Some(notice) = self.unshown.take() {
+                self.show(notice);
+            }
         }
         // SAFETY: the window is of this thread.
         unsafe {
@@ -540,10 +581,88 @@ fn sentence(reason: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use super::{counts, fill, key_taken, sentence};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Shell::NIIF_NONE;
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_QUIT};
+
+    use super::{App, News, counts, fill, key_taken, sentence};
     use crate::keys::Combo;
+    use crate::session::Event;
+
+    /// Whether the loop of this thread is told to end.
+    fn told_to_end() -> bool {
+        // SAFETY: the message is a live variable.
+        unsafe { PeekMessageW(&mut MSG::default(), None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool()
+    }
+
+    #[test]
+    fn logging_off_does_not_wait_for_a_session_that_is_gone() {
+        for heard in [false, true] {
+            // Something still holds the other end of the channel at times.
+            let (events, wishes) = mpsc::channel();
+            let app = App::new(events).unwrap();
+            let _wishes = heard.then_some(wishes);
+            if heard {
+                app.hear(News::Ended);
+            }
+            let start = Instant::now();
+            assert!(app.handle(WM_ENDSESSION, WPARAM(1), LPARAM(0)));
+            assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+            assert!(told_to_end());
+        }
+    }
+
+    #[test]
+    fn logging_off_waits_for_the_session_and_ends_renver() {
+        let (events, wishes) = mpsc::channel();
+        let app = App::new(events).unwrap();
+        // Another program has called the logging off off.
+        app.handle(WM_ENDSESSION, WPARAM(0), LPARAM(0));
+        assert!(!told_to_end() && wishes.try_recv().is_err());
+
+        let link = app.link.clone();
+        let session = std::thread::spawn(move || {
+            let asked = matches!(wishes.recv(), Ok(Event::Quit));
+            std::thread::sleep(Duration::from_millis(300));
+            link.send(News::Ended);
+            asked
+        });
+        let start = Instant::now();
+        app.handle(WM_ENDSESSION, WPARAM(1), LPARAM(0));
+        assert!(start.elapsed() >= Duration::from_millis(300) && told_to_end());
+        assert!(session.join().unwrap());
+    }
+
+    #[test]
+    fn the_save_key_and_quit_work_after_the_session_is_gone() {
+        for heard in [false, true] {
+            let (events, wishes) = mpsc::channel();
+            let app = App::new(events).unwrap();
+            let _wishes = heard.then_some(wishes);
+            if heard {
+                app.hear(News::Ended);
+            }
+            app.send(Event::Save);
+            assert!(matches!(app.news.try_recv(), Ok(News::Failed(reason)) if reason.contains("start it again")), "{heard}");
+            app.quit();
+            assert!(told_to_end(), "{heard}");
+            // Not while Renver ends.
+            app.send(Event::Save);
+            assert!(app.news.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn the_last_notification_is_kept_until_there_is_an_icon() {
+        let app = App::new(mpsc::channel().0).unwrap();
+        app.notify("Renver", "first", NIIF_NONE, None);
+        app.notify("Renver", "second", NIIF_NONE, Some("a.mp4".into()));
+        let kept = app.unshown.borrow().clone().unwrap();
+        assert_eq!((kept.text.as_str(), kept.clip), ("second", Some("a.mp4".into())));
+    }
 
     #[test]
     fn presses_in_quick_succession_are_one() {

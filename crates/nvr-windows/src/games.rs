@@ -1,5 +1,7 @@
 //! Which running program is a game, and what it is called.
 
+use std::borrow::Cow;
+
 use crate::config::Config;
 use crate::detectable::List;
 
@@ -69,7 +71,23 @@ pub(crate) fn plain(path: &str) -> String {
 
 /// Whether `path`, which is plain, is in a list of file names and full paths.
 pub(crate) fn listed(list: &[String], path: &str) -> bool {
-    list.iter().map(|entry| plain(entry)).any(|entry| if entry.contains('\\') { entry == path } else { path.rsplit('\\').next() == Some(&entry) })
+    let (file, path) = (path.rsplit('\\').next(), unversioned(path));
+    list.iter().map(|entry| plain(entry)).any(|entry| if entry.contains('\\') { unversioned(&entry) == path } else { file == Some(&entry) })
+}
+
+/// The plain path of a Store app without its version and architecture. Windows
+/// puts each version into a folder of its own, called
+/// `name_version_architecture_resource_publisher`.
+fn unversioned(path: &str) -> Cow<'_, str> {
+    const STORE: &str = r"\windowsapps\";
+    let split = path.find(STORE).and_then(|at| {
+        let (store, rest) = path.split_at(at + STORE.len());
+        let (package, file) = rest.split_once('\\')?;
+        let [name, version, _, resource, publisher] = package.split('_').collect::<Vec<_>>().try_into().ok()?;
+        let numbers = version.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+        numbers.then(|| format!(r"{store}{name}_{resource}_{publisher}\{file}"))
+    });
+    split.map_or(Cow::Borrowed(path), Cow::Owned)
 }
 
 /// The name of the folder that holds `path`, which is plain.
@@ -100,7 +118,7 @@ pub(crate) fn stem(exe: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Game, Libraries, game_of, is_tool};
+    use super::{Game, Libraries, game_of, is_tool, listed, plain};
     use crate::config::Config;
     use crate::detectable::List;
 
@@ -140,6 +158,41 @@ mod tests {
 
     fn is(name: &str) -> Option<String> {
         Some(name.to_string())
+    }
+
+    #[test]
+    fn an_update_of_a_store_app_does_not_make_it_another_program() {
+        let app = |folder: &str| format!(r"C:\Program Files\WindowsApps\{folder}\bin\App.exe");
+        let entry = app("Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe");
+        let matches = |path: &str| listed(std::slice::from_ref(&entry), &plain(path));
+        assert!(matches(&entry));
+        assert!(matches(&app("Microsoft.WindowsCalculator_12.0.0.0_x64__8wekyb3d8bbwe")));
+        assert!(matches(&app("microsoft.windowscalculator_11.2502.2.0_ARM64__8wekyb3d8bbwe").replace('\\', "/")));
+        assert!(!matches(&app("Microsoft.WindowsCamera_11.2502.2.0_x64__8wekyb3d8bbwe")));
+        assert!(!matches(&app("Microsoft.WindowsCalculator_11.2502.2.0_x64__abcdefghjkmnp")));
+        assert!(!matches(&app("Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe").replace("App.exe", "Other.exe")));
+    }
+
+    #[test]
+    fn other_folders_with_underscores_are_compared_as_they_are() {
+        for (entry, path) in [
+            (r"D:\Games\a_1.0.0.0_x64__b\a.exe", r"D:\Games\a_2.0.0.0_x64__b\a.exe"),
+            (r"D:\WindowsApps\mods\a_1.0.0.0_x64__b\a.exe", r"D:\WindowsApps\mods\a_2.0.0.0_x64__b\a.exe"),
+            (r"D:\WindowsApps\my_old_game\a.exe", r"D:\WindowsApps\my_new_game\a.exe"),
+            (r"D:\WindowsApps\a_one_x64__b\a.exe", r"D:\WindowsApps\a_two_x64__b\a.exe"),
+        ] {
+            assert!(listed(&[entry.to_string()], &plain(entry)), "{entry}");
+            assert!(!listed(&[entry.to_string()], &plain(path)), "{entry}");
+        }
+    }
+
+    #[test]
+    fn a_store_app_in_the_config_is_known_after_its_update() {
+        let (old, new) = (r"C:\WindowsApps\Tribez_1.0.0.0_x64__abc\Tribez.exe", r"C:\WindowsApps\Tribez_1.1.0.0_x64__abc\Tribez.exe");
+        let list = |entries: &[&str]| entries.iter().map(|entry| entry.to_string()).collect::<Vec<_>>();
+        let config = |games: &[&str], not: &[&str]| Config { games: list(games), not_games: list(not), ..Config::default() };
+        assert!(game_of(new, "", &Libraries::default(), None, &config(&[old], &[])).is_some());
+        assert_eq!(game_of(new, "", &Libraries::default(), None, &config(&[new], &[old])), None);
     }
 
     #[test]

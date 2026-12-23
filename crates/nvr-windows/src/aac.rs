@@ -173,6 +173,7 @@ mod tests {
             target: Mutex::new(Vec::new()),
             window: AtomicIsize::new(0),
             has_picture: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
             restart_now: AtomicBool::new(false),
         })

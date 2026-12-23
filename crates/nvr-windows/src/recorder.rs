@@ -38,6 +38,8 @@ pub struct Shared {
     pub window: AtomicIsize,
     /// A window has delivered a picture. Until then all frames are black.
     pub has_picture: AtomicBool,
+    /// The window that is captured covers its monitor.
+    pub fullscreen: AtomicBool,
     /// The game has the focus, but its picture stands still.
     pub frozen: AtomicBool,
     /// The recording ended for a reason that a new one does not have.
@@ -53,6 +55,7 @@ impl Shared {
             target: Mutex::new(game.to_vec()),
             window: AtomicIsize::new(0),
             has_picture: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
             restart_now: AtomicBool::new(false),
         }

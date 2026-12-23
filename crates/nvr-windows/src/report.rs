@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW, OSVERSIONINFOW};
-use windows::core::PWSTR;
+use windows::core::{HSTRING, PWSTR};
 
 use crate::config::{Config, home};
 use crate::video::Apartment;
@@ -40,13 +41,13 @@ impl Names {
         let variable = |name| std::env::var(name).ok();
         // The folder keeps its name when the user gets another one, and the log
         // can hold paths of other users.
-        let folder = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
         let home = home();
         let shared = ["public", "default", "default user", "all users"];
         let profiles = home.parent().and_then(|users| fs::read_dir(users).ok()).into_iter().flatten().flatten();
-        let profiles = profiles.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|entry| folder(&entry.path()));
-        let mut users: Vec<String> = profiles.filter(|name| !shared.contains(&name.to_lowercase().as_str())).collect();
-        users.extend(folder(&home));
+        let profiles = profiles.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path());
+        let own = |folder: &PathBuf| folder.file_name().is_some_and(|name| !shared.contains(&name.to_string_lossy().to_lowercase().as_str()));
+        let mut users: Vec<String> = profiles.filter(own).flat_map(|folder| named_after(&folder)).collect();
+        users.extend(named_after(&home));
         users.extend(variable("USERNAME"));
 
         // Headphones are often called after their owner.
@@ -67,6 +68,36 @@ impl Names {
     }
 }
 
+/// The names of a folder.
+fn named_after(folder: &Path) -> Vec<String> {
+    folder.file_name().map(|name| name.to_string_lossy().into_owned()).into_iter().chain(short(folder)).collect()
+}
+
+/// The name of a folder in the short form that old programs use.
+fn short(folder: &Path) -> Option<String> {
+    let mut buffer = [0u16; 512];
+    // SAFETY: the path ends with a zero.
+    let len = unsafe { GetShortPathNameW(&HSTRING::from(folder), Some(&mut buffer)) } as usize;
+    // When the buffer is too small, this is the size it should have.
+    let path = PathBuf::from(String::from_utf16_lossy(buffer.get(..len)?));
+    path.file_name().map(|name| name.to_string_lossy().into_owned())
+}
+
+/// The text of a file, which can be in another encoding than Renver's own. What
+/// cannot be read for certain is left out, because no name would be found in it.
+fn decode(bytes: &[u8]) -> String {
+    const GONE: &str = "# This is left out, because it is not in UTF-8.\r\n";
+    let units = |pair: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|unit| pair([unit[0], unit[1]])).collect::<Vec<u16>>());
+    let text = match bytes {
+        [0xff, 0xfe, ..] => units(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => units(u16::from_be_bytes),
+        // A line with an accent in an older encoding, or one that was cut off.
+        _ => bytes.split_inclusive(|&byte| byte == b'\n').map(|line| std::str::from_utf8(line).unwrap_or(GONE)).collect(),
+    };
+    // UTF-16 without a mark has a zero beside each letter.
+    if text.contains('\0') { GONE.to_string() } else { text }
+}
+
 /// What `fill` writes into a buffer of the size it is given.
 fn text(fill: impl FnOnce(PWSTR, *mut u32) -> bool) -> Option<String> {
     let mut buffer = [0u16; 512];
@@ -79,7 +110,7 @@ fn text(fill: impl FnOnce(PWSTR, *mut u32) -> bool) -> Option<String> {
 /// The files of a report, with their names in it.
 fn files(log: &Path, config: &Path, computer: String, names: &Names) -> Result<Vec<(&'static str, String)>, String> {
     let read = |path: &Path| match fs::read(path) {
-        Ok(bytes) => Ok(Some(names.hide(&String::from_utf8_lossy(&bytes)))),
+        Ok(bytes) => Ok(Some(names.hide(&decode(&bytes)))),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     };
@@ -255,7 +286,7 @@ mod tests {
 
     use windows::Win32::Foundation::SYSTEMTIME;
 
-    use super::{Names, anonymous, crc32, files, zip};
+    use super::{Names, anonymous, crc32, files, named_after, short, zip};
 
     #[test]
     fn the_user_and_the_computer_are_replaced_in_any_case() {
@@ -322,7 +353,7 @@ mod tests {
         if let Some(config) = config {
             std::fs::write(&path, config).unwrap();
         }
-        let names = Names { users: vec!["Zoë".to_string(), "zoe_x".to_string()], computers: vec!["ZOE-PC".to_string()] };
+        let names = Names { users: ["Zoë", "zoe_x", "Şahin"].map(str::to_string).to_vec(), computers: vec!["ZOE-PC".to_string()] };
         files(&log, &path, "Output: Zoë's headphones\n".to_string(), &names).unwrap()
     }
 
@@ -334,6 +365,44 @@ mod tests {
         for (name, text) in &files {
             let text = text.to_lowercase();
             assert!(text.contains("user") && !["zoë", "zoe"].iter().any(|name| text.contains(name)), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_config_that_is_not_utf_8_does_not_give_the_name_away() {
+        let text = "# Zoë, zoe_x and Şahin\r\nfps = 30\r\n";
+        let units = |bytes: fn(u16) -> [u8; 2], mark: &str| (mark.to_string() + text).encode_utf16().flat_map(bytes).collect::<Vec<u8>>();
+        let wide: Vec<u8> = "\u{feff}".chars().chain(text.chars()).flat_map(|c| u32::from(c).to_le_bytes()).collect();
+        let cases = [
+            ("little", units(u16::to_le_bytes, "\u{feff}")),
+            ("big", units(u16::to_be_bytes, "\u{feff}")),
+            ("little-bare", units(u16::to_le_bytes, "")),
+            ("big-bare", units(u16::to_be_bytes, "")),
+            ("wide", wide),
+            ("ansi", b"# Zo\xeb, zoe_x and \xdeahin\r\nfps = 30\r\n".to_vec()),
+            // As when PowerShell adds lines to a file.
+            ("mixed", [b"fps = 30\r\n".to_vec(), units(u16::to_le_bytes, "")].concat()),
+        ];
+        for (name, bytes) in cases {
+            let config = &report(name, false, Some(&bytes))[1].1;
+            // Also not with something between its letters or in place of one.
+            let left: String = config.to_lowercase().chars().filter(char::is_ascii_alphabetic).collect();
+            assert!(!left.contains("zo") && !left.contains("ahin"), "{name}: {config}");
+            // What can be read is there, and what is missing is said.
+            assert_eq!(config.matches("left out").count(), usize::from(!matches!(name, "little" | "big")), "{name}: {config}");
+            assert_eq!(config.ends_with("fps = 30\r\n"), matches!(name, "little" | "big" | "ansi"), "{name}: {config}");
+        }
+    }
+
+    #[test]
+    fn the_short_name_of_the_home_folder_is_replaced_too() {
+        let home = format!("Zoe Hansen {}", std::process::id());
+        let folder = Folder(std::env::temp_dir().join(&home));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let short = short(&folder.0).unwrap();
+        let names = Names { users: named_after(&folder.0), computers: Vec::new() };
+        for name in [short, home] {
+            assert_eq!(names.hide(&format!(r"D:\Profiles\{name}\clips")), r"D:\Profiles\user\clips");
         }
     }
 

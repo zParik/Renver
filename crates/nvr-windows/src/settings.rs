@@ -550,6 +550,15 @@ mod tests {
     }
 
     #[test]
+    fn a_store_app_is_taken_out_after_its_update() {
+        let app = |version: &str| format!(r"C:\Program Files\WindowsApps\Tribez_{version}_x64__abc\Tribez.exe");
+        let text = format!("games = ['{}', \"b.exe\"]\n", app("1.0.0.0"));
+        assert_eq!(Config::parse(&with_autodetect(&text, &app("1.1.0.0"), false).unwrap()).unwrap().games, ["b.exe"]);
+        // Nor is it added a second time.
+        assert_eq!(with_autodetect(&text, &app("1.1.0.0"), true).unwrap(), text);
+    }
+
+    #[test]
     fn a_program_that_is_not_in_games_changes_nothing_when_taken_out() {
         for text in ["", "# mine\nfps = 30\n", "games = ['D:\\osu!.exe']\nnot_games = [\"osu!.exe\"]\n"] {
             assert_eq!(with_autodetect(text, OSU, false).unwrap(), text);

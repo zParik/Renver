@@ -45,11 +45,13 @@ const REPORT_EVERY: Duration = Duration::from_secs(60);
 pub(crate) const BORDERLESS: &str = "Set the game to borderless mode, so that Renver can record it.";
 
 /// What to tell the player about a game that gives no new pictures. `captured`
-/// tells whether it ever gave one.
-pub(crate) fn hint(captured: bool) -> &'static str {
+/// tells whether it ever gave one, and `fullscreen` whether its window covers
+/// the monitor. A smaller one cannot be in exclusive fullscreen, so there a
+/// still picture only means that nothing moves.
+pub(crate) fn hint(captured: bool, fullscreen: bool) -> Option<&'static str> {
     match captured {
-        true => "The game's picture stands still. Set the game to borderless mode, so that Renver can record it.",
-        false => "Renver gets no picture from the game. Set the game to borderless mode, so that Renver can record it.",
+        true => fullscreen.then_some("The game's picture stands still. Set the game to borderless mode, so that Renver can record it."),
+        false => Some("Renver gets no picture from the game. Set the game to borderless mode, so that Renver can record it."),
     }
 }
 
@@ -223,6 +225,11 @@ impl Source<'_> {
         }
         let target = self.shared.target.lock().unwrap().clone();
         let windows = processes::windows();
+        // One that is minimised stays as it was.
+        let captured = self.shared.window.load(Ordering::Relaxed);
+        if let Some(window) = windows.iter().find(|window| window.id == captured) {
+            self.shared.fullscreen.store(window.fullscreen, Ordering::Relaxed);
+        }
         // A minimised game has none. Its capture stays, for when it is back.
         let Some(window) = choose(&windows, |pid| target.contains(&pid)) else { return Ok(()) };
         if self.capture.is_some() && self.shared.window.load(Ordering::Relaxed) == window.id {
@@ -234,6 +241,7 @@ impl Source<'_> {
                 log!("recording window {:#x}, {}x{}, {place}", window.id, window.width, window.height);
                 self.capture = Some(capture);
                 self.shared.window.store(window.id, Ordering::Relaxed);
+                self.shared.fullscreen.store(window.fullscreen, Ordering::Relaxed);
                 Ok(())
             }
             Err(error) => self.failure(window.id, error),
@@ -393,10 +401,15 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         if let Some(Alert::Frozen) = health.on_tick(elapsed, is_new, source.focused()) {
             log!("no new picture from the game, {}", if picture.is_some() { "the last one stands still" } else { "and none before" });
             shared.frozen.store(true, Ordering::Relaxed);
-            if !told {
-                told = true;
-                tell(hint(picture.is_some()));
-            }
+        }
+        // Looked at again and again, because an idle window can become a
+        // fullscreen one that gives no pictures.
+        if !told
+            && shared.frozen.load(Ordering::Relaxed)
+            && let Some(hint) = hint(picture.is_some(), shared.fullscreen.load(Ordering::Relaxed))
+        {
+            told = true;
+            tell(hint);
         }
     }
     Ok(())
@@ -410,8 +423,17 @@ mod tests {
 
     #[test]
     fn a_picture_that_never_came_does_not_stand_still() {
-        assert!(hint(true).contains("stands still") && hint(true).ends_with(BORDERLESS));
-        assert!(!hint(false).contains("still") && hint(false).ends_with(BORDERLESS));
+        let still = hint(true, true).unwrap();
+        assert!(still.contains("stands still") && still.ends_with(BORDERLESS));
+        for fullscreen in [false, true] {
+            let none = hint(false, fullscreen).unwrap();
+            assert!(!none.contains("still") && none.ends_with(BORDERLESS));
+        }
+    }
+
+    #[test]
+    fn a_window_that_does_not_cover_its_monitor_may_stand_still() {
+        assert_eq!(hint(true, false), None);
     }
 
     #[test]

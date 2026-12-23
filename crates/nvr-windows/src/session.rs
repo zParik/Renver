@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::detectable::{self, List};
-use crate::games::{Game, Libraries, game_of, is_tool, listed, plain, stem};
+use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
 use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
 use crate::recorder::Recorder;
 use crate::settings::{Settings, ignored, one_line};
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
-use crate::{libraries, log, paths};
+use crate::{front, libraries, log, paths};
 
 /// How often to look for games and at the config file.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -59,6 +59,8 @@ pub struct State {
     pub text: String,
     /// The program that is recorded, or about to be.
     pub program: Option<Recorded>,
+    /// `games` of the config file.
+    pub games: Vec<String>,
     /// The folder of the clips.
     pub clips: PathBuf,
 }
@@ -241,11 +243,11 @@ impl Attempts {
 
 /// Tells the player how a save went. `frozen` and `captured` are how the
 /// recording was at that time: the picture stood still, and there was one.
-fn answer(ui: &dyn Ui, result: Result<PathBuf, String>, frozen: bool, captured: bool) {
+fn answer(ui: &dyn Ui, result: Result<PathBuf, String>, frozen: bool, captured: bool, fullscreen: bool) {
     match result {
         Ok(path) => {
             log!("saved {}", path.display());
-            ui.saved(&path, frozen.then(|| hint(true)));
+            ui.saved(&path, frozen.then(|| hint(true, fullscreen)).flatten());
         }
         Err(error) => {
             log!("not saved: {error}");
@@ -305,7 +307,7 @@ fn chosen(exe: &str, processes: &[Process], windows: &[Window], mut find: impl F
     let own: Vec<_> = processes.iter().filter(|process| same_program(&process.exe, exe)).collect();
     let first = own.first()?;
     let known = own.iter().find_map(|process| game_in(process, windows, &mut find));
-    Some(known.unwrap_or_else(|| Game { name: stem(&first.exe), exe: first.exe.clone() }))
+    Some(known.unwrap_or_else(|| Game { name: front::name(Path::new(&first.exe)), exe: first.exe.clone() }))
 }
 
 /// What wakes the session.
@@ -612,7 +614,7 @@ impl Session {
             by_hand: self.follow.by_hand(),
             in_games: listed(&config.games, &plain(&game.exe)),
         });
-        State { text: self.describe(), program, clips: paths::clips(config) }
+        State { text: self.describe(), program, games: config.games.clone(), clips: paths::clips(config) }
     }
 
     fn describe(&self) -> String {
@@ -695,12 +697,13 @@ impl Session {
             }
         };
         let (frozen, captured) = (recorder.shared.frozen.load(Ordering::Relaxed), recorder.shared.has_picture.load(Ordering::Relaxed));
+        let fullscreen = recorder.shared.fullscreen.load(Ordering::Relaxed);
         let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
         self.saves += 1;
         recorder.save(&game.name, move |result| {
             // Dropped once the player knows.
             let _saving = saving;
-            answer(&*ui, result, frozen, captured);
+            answer(&*ui, result, frozen, captured, fullscreen);
         });
     }
 
@@ -708,7 +711,7 @@ impl Session {
         let (processes, windows) = (processes::list(), processes::open_windows());
         let Some(game) = self.finding(|find| chosen(exe, &processes, &windows, find)) else {
             log!("{exe} was chosen, but does not run");
-            return self.ui.tell(&format!("{} is not running any more.", stem(exe)));
+            return self.ui.tell(&format!("{} is not running any more.", front::name(Path::new(exe))));
         };
         log!("{} is recorded until it closes", game.exe);
         let pids = self.pids();
@@ -729,7 +732,7 @@ impl Session {
     fn autodetect(&mut self, exe: &str, on: bool) {
         if on && is_tool(exe) {
             log!("{exe} is a tool and was not added to the config file");
-            return self.ui.tell(&format!("{} is a tool and not a game, so it is never recorded by itself. You can record it until it closes.", stem(exe)));
+            return self.ui.tell(&format!("{} is a tool and not a game, so it is never captured by itself. You can capture it until it closes.", front::name(Path::new(exe))));
         }
         match self.settings.autodetect(exe, on) {
             Ok(()) => {
@@ -738,8 +741,8 @@ impl Session {
                 self.read_settings();
             }
             Err(error) => {
-                log!("autodetect was not changed for {exe}: {error}");
-                self.ui.tell(&format!("Autodetect was not changed for {}. {}", stem(exe), one_line(&error)));
+                log!("games was not changed for {exe}: {error}");
+                self.ui.tell(&format!("Renver could not remember that for {}. {}", front::name(Path::new(exe)), one_line(&error)));
             }
         }
     }
@@ -1035,6 +1038,14 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_program_that_is_no_game_has_the_name_of_the_menu() {
+        let exe = format!(r"{}\System32\kernel32.dll", std::env::var("SystemRoot").unwrap());
+        let game = chosen(&exe, &[process(1, &exe)], &[], |_: &str, _: &str| None).unwrap();
+        assert_ne!(game.name, "kernel32.dll");
+        assert_eq!(game.name, crate::front::name(Path::new(&exe)));
+    }
+
+    #[test]
     fn a_failed_start_is_told_once_and_tried_again_after_fifteen_seconds() {
         let (mut attempts, now) = (Attempts::default(), Instant::now());
         assert!(attempts.due(now));
@@ -1111,10 +1122,20 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_idle_is_no_reason_for_a_note() {
+        let notes = Notes::default();
+        answer(&notes, Ok(PathBuf::from("a.mp4")), true, true, false);
+        assert_eq!(notes.starting("saved"), ["saved a.mp4 -"]);
+        // Without any picture the size of the window says nothing.
+        answer(&notes, Err("nothing yet".to_string()), true, false, false);
+        assert!(notes.starting("failed")[0].contains("borderless"));
+    }
+
+    #[test]
     fn a_clip_with_a_still_picture_comes_with_a_note() {
         let notes = Notes::default();
-        answer(&notes, Ok(PathBuf::from("a.mp4")), true, true);
-        answer(&notes, Ok(PathBuf::from("b.mp4")), false, true);
+        answer(&notes, Ok(PathBuf::from("a.mp4")), true, true, true);
+        answer(&notes, Ok(PathBuf::from("b.mp4")), false, true, true);
         let saved = notes.starting("saved");
         assert!(saved[0].contains("stands still") && saved[0].contains("borderless"), "{saved:?}");
         assert_eq!(saved[1], "saved b.mp4 -");
@@ -1123,10 +1144,10 @@ mod tests {
     #[test]
     fn a_game_that_never_gave_a_picture_gets_the_hint_with_the_failure() {
         let notes = Notes::default();
-        answer(&notes, Err("nothing yet".to_string()), true, false);
-        answer(&notes, Err("nothing yet".to_string()), false, false);
+        answer(&notes, Err("nothing yet".to_string()), true, false, true);
+        answer(&notes, Err("nothing yet".to_string()), false, false, true);
         // Not the reason when the disk is full.
-        answer(&notes, Err("disk full".to_string()), true, true);
+        answer(&notes, Err("disk full".to_string()), true, true, true);
         let failed = notes.starting("failed");
         assert!(failed[0].starts_with("failed nothing yet. ") && failed[0].contains("borderless") && !failed[0].contains("still"), "{failed:?}");
         assert_eq!(failed[1..], ["failed nothing yet", "failed disk full"]);
