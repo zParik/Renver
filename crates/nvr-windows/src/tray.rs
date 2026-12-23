@@ -646,9 +646,12 @@ fn below(from_tray: bool, foreground: isize, last: Option<Program>) -> (isize, O
         return (foreground, front::recordable(foreground));
     }
     // Closing the panel must not bring up what the player had put away.
-    // SAFETY: Windows answers the handle of a closed window with no.
-    let shown = last.as_ref().map(|program| program.window).filter(|window| !unsafe { IsIconic(HWND(*window as *mut c_void)) }.as_bool());
-    (shown.unwrap_or_default(), last)
+    let is_shown = |window: &isize| {
+        let window = HWND(*window as *mut c_void);
+        // SAFETY: Windows answers the handle of a closed window with no.
+        unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
+    };
+    (last.as_ref().map(|program| program.window).filter(is_shown).unwrap_or_default(), last)
 }
 
 /// The number of a hotkey for Windows, which counts from 1.
@@ -700,7 +703,7 @@ mod tests {
 
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Shell::NIIF_NONE;
-    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_HOTKEY, WM_QUIT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_HOTKEY, WM_QUIT};
 
     use super::{App, News, below, counts, fill, key_taken, sentence};
     use crate::front::Program;
@@ -810,11 +813,16 @@ mod tests {
 
     #[test]
     fn from_the_tray_the_panel_opens_over_the_program_last_in_front() {
-        let paint = Program { window: 0x1234, pid: 7, exe: r"C:\Tools\Paint.exe".into() };
-        assert_eq!(below(true, 1, Some(paint.clone())), (0x1234, Some(paint.clone())));
+        // SAFETY: takes nothing. The desktop is a window that is always shown.
+        let desktop = unsafe { GetDesktopWindow() }.0 as isize;
+        let paint = |window| Program { window, pid: 7, exe: r"C:\Tools\Paint.exe".into() };
+        assert_eq!(below(true, 1, Some(paint(desktop))), (desktop, Some(paint(desktop))));
         assert_eq!(below(true, 1, None), (0, None));
+        // A window that is hidden, like the one of the tray, stays that way.
+        let hidden = App::new(mpsc::channel().0).unwrap().window.0 as isize;
+        assert_eq!(below(true, 1, Some(paint(hidden))), (0, Some(paint(hidden))));
         // Otherwise only what is in front counts, here a window that is gone.
-        assert_eq!(below(false, 1, Some(paint)), (1, None));
+        assert_eq!(below(false, 1, Some(paint(desktop))), (1, None));
     }
 
     #[test]

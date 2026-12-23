@@ -157,9 +157,10 @@ fn trouble(opened: bool, error: &str) -> String {
 fn show(over: isize, mut overlay: Overlay, opened: &Cell<bool>) -> Result<(), String> {
     let mut window = win32::Window::open(over)?;
     overlay.link.window.store(window.id(), Ordering::SeqCst);
-    window.show(&mut overlay)?;
-    opened.set(true);
-    let outcome = window.run(&mut overlay);
+    let outcome = window.show(&mut overlay).and_then(|()| {
+        opened.set(true);
+        window.run(&mut overlay)
+    });
     // Windows may give the handle to another window later.
     overlay.link.window.store(0, Ordering::SeqCst);
     overlay.finish();
@@ -182,8 +183,8 @@ struct Overlay {
     front: Option<Front>,
     state: State,
     taken: [bool; 2],
-    /// The program that `Effect::Remember` and `Effect::Forget` are about: two
-    /// can have the same name.
+    /// The program that `Effect::Capture`, `Effect::Remember` and
+    /// `Effect::Forget` are about: two can have the same name.
     target: Option<PathBuf>,
     events: Sender<Event>,
     news: Receiver<News>,
@@ -270,11 +271,11 @@ impl Overlay {
                 }
                 // This version makes no small copies.
                 Effect::CancelCopies => {}
-                // The number is that of `front`, which was offered.
                 Effect::Capture(_) => {
-                    if let Some(front) = &self.front {
-                        let exe = front.exe.clone();
-                        self.panel.set_note(&format!("capturing {} until it closes", front.name), false);
+                    if let Some(exe) = self.target.clone() {
+                        let recorded = self.state.program.as_ref().map(|program| &program.name);
+                        let name = self.front.as_ref().map(|front| &front.name).or(recorded).cloned().unwrap_or_default();
+                        self.panel.set_note(&format!("capturing {name} until it closes"), false);
                         self.send(Event::RecordUntilClosed(exe));
                     }
                 }
@@ -324,11 +325,16 @@ impl Overlay {
 }
 
 /// What the panel shows of the session, and the program that "Detect next time"
-/// is about: the picked one, or else the one below the panel.
+/// is about: the picked one, or else the one below the panel, or else the one
+/// that is recorded.
 fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option<PathBuf>) {
     let program = state.program.as_ref();
     let picked = program.filter(|program| program.by_hand);
-    let target = picked.map(|program| PathBuf::from(&program.exe)).or_else(|| front.map(|front| front.exe.clone()));
+    // Without a program below, the row is about the recorded one. It has no
+    // number here, and needs none: the path is what counts.
+    let below = front.map(|front| (front.window as u64, &front.name, front.exe.clone()));
+    let below = below.or_else(|| program.map(|program| (0, &program.name, PathBuf::from(&program.exe))));
+    let target = picked.map(|program| PathBuf::from(&program.exe)).or_else(|| below.as_ref().map(|(.., exe)| exe.clone()));
     let remembered = target.as_ref().and_then(|exe| {
         let path = plain(&exe.to_string_lossy());
         let known = listed(&state.games, &path);
@@ -358,7 +364,7 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         buffered: state.buffered,
         capture: Some(true),
         picked: picked.map(|program| program.name.clone()),
-        window: front.filter(|_| picked.is_none()).map(|front| (front.window as u64, front.name.clone())),
+        window: below.filter(|_| picked.is_none()).map(|(window, name, _)| (window, name.clone())),
         remembered,
         ..Info::default()
     };
@@ -487,7 +493,7 @@ mod tests {
         // What the file says, or a change of something else would replace it.
         assert_eq!(info.record.as_deref(), Some("always"));
         assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program"]);
-        assert_eq!((info.capture, info.picked, info.window), (Some(true), None, None));
+        assert_eq!((info.capture, info.picked, info.window), (Some(true), None, Some((0, "Paint".to_string()))));
 
         let quiet = State { detail: "Not recording, no game is running".to_string(), config: Config { save_key: String::new(), ..Config::default() }, ..State::default() };
         let (info, _) = super::info(&quiet, None, [false; 2]);
@@ -518,11 +524,39 @@ mod tests {
     }
 
     #[test]
-    fn no_program_below_means_no_buttons() {
-        for state in [State::default(), recorded(PAINT, false, true)] {
-            let (info, target) = info(&state, None, [false; 2]);
-            assert_eq!((info.window, info.picked, info.remembered, target), (None, None, None, None));
-        }
+    fn without_a_program_there_are_no_buttons() {
+        let (info, target) = info(&State::default(), None, [false; 2]);
+        assert_eq!((info.window, info.picked, info.remembered, target), (None, None, None, None));
+    }
+
+    #[test]
+    fn over_the_desktop_the_row_is_about_what_is_recorded() {
+        let name = |info: &super::Info| info.window.as_ref().map(|(_, name)| name.clone());
+        let mut state = recorded(OTHER_PAINT, false, true);
+        state.games = vec![OTHER_PAINT.to_string()];
+        let (listed, target) = info(&state, None, [false; 2]);
+        assert_eq!((name(&listed).as_deref(), listed.picked, listed.remembered), (Some("Paint"), None, Some(true)));
+        assert_eq!(target, Some(PathBuf::from(OTHER_PAINT)));
+
+        // Taken out of `games`, it can be put back.
+        let program = state.program.take().map(|program| Recorded { in_games: false, ..program });
+        assert_eq!(info(&State { program, ..State::default() }, None, [false; 2]).0.remembered, Some(false));
+
+        // One found through Steam has nothing to turn off.
+        let (steam, _) = info(&recorded(OTHER_PAINT, false, false), None, [false; 2]);
+        assert_eq!((name(&steam).as_deref(), steam.remembered), (Some("Paint"), None));
+
+        // Another program below goes first.
+        let (other, target) = info(&recorded(OTHER_PAINT, false, true), front(PAINT).as_ref(), [false; 2]);
+        assert_eq!((other.window.map(|(id, _)| id), other.remembered), (Some(0x1234), Some(false)));
+        assert_eq!(target, Some(PathBuf::from(PAINT)));
+    }
+
+    #[test]
+    fn over_the_desktop_the_buttons_reach_what_is_recorded() {
+        let (mut one, wishes) = overlay(None, recorded(OTHER_PAINT, false, true));
+        one.act(vec![Effect::Forget("Paint".to_string()), Effect::Capture(0)]);
+        assert_eq!(sent(&wishes), [format!("detect {OTHER_PAINT} false"), format!("record {OTHER_PAINT}")]);
     }
 
     #[test]

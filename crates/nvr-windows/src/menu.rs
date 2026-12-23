@@ -54,6 +54,11 @@ pub fn entries(state: &State, front: Option<&Path>, name: impl Fn(&Path) -> Stri
         } else if !found {
             menu.push(item(&format!("Detect {} next time", name(exe)), Choice::Autodetect(exe.to_path_buf(), true)));
         }
+        // There is always a place to turn off what records by itself.
+        if let Some(other) = recorded.filter(|program| !program.by_hand && program.in_games && program.from_games && plain(&program.exe) != path) {
+            let exe = Path::new(&other.exe);
+            menu.push(item(&format!("Stop detecting {}", name(exe)), Choice::Autodetect(exe.to_path_buf(), false)));
+        }
     }
 
     menu.extend([
@@ -194,6 +199,13 @@ mod tests {
             assert_eq!(shown(&menu)[3], "Stop detecting osu!");
             assert_eq!(choices(menu).into_iter().find(|choice| matches!(choice, Choice::Autodetect(..))), Some(Choice::Autodetect(OSU.into(), false)));
         }
+    }
+
+    #[test]
+    fn a_remembered_program_can_be_forgotten_while_another_is_in_front() {
+        let menu = menu("", recorded(false, true), &[OSU], Some(PAINT));
+        assert_eq!(shown(&menu)[2..5], ["Capture Paint until it closes", "Detect Paint next time", "Stop detecting osu!"]);
+        assert_eq!(choices(menu)[3], Choice::Autodetect(OSU.into(), false));
     }
 
     #[test]
