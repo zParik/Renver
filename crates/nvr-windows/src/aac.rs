@@ -124,7 +124,9 @@ impl Track {
     }
 
     /// The samples that follow the ones appended before, interleaved stereo.
+    /// Whole frames only: half a one would swap the channels from then on.
     pub fn append(&mut self, samples: &[f32]) -> Result<(), String> {
+        debug_assert!(samples.len().is_multiple_of(CHANNELS), "half a sample frame");
         self.pending.extend_from_slice(samples);
         self.position += (samples.len() / CHANNELS) as i64;
         let frame_len = self.encoder.frame_size * CHANNELS;

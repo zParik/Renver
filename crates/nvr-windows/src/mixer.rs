@@ -65,13 +65,22 @@ impl Mixer {
 
     /// Adds a block of `source` whose last sample was recorded at clock
     /// position `now`.
+    ///
+    /// A block is kept whole if it is added no later than the caller's delay,
+    /// less the block's own length, after `now`: the delay `take` runs behind
+    /// the clock has to cover that much delivery latency.
     pub fn add(&mut self, source: u64, now: i64, samples: &[f32]) {
         let frames = (samples.len() / CHANNELS) as i64;
         if frames == 0 {
             return;
         }
         // A source that was not heard yet is placed by the clock.
-        let Source { position, catching_up } = self.sources.get(&source).copied().unwrap_or(Source { position: now - frames, catching_up: false });
+        let Source { mut position, catching_up } = self.sources.get(&source).copied().unwrap_or(Source { position: now - frames, catching_up: false });
+        // A source may lag the clock within the tolerance, but not behind what
+        // is taken: each block would be cut and the next one would lag as much.
+        if position < self.taken {
+            position = position.max(now - frames);
+        }
         let start = match place(position, now, frames, catching_up) {
             Placement::Append => position,
             Placement::AfterSilence(gap) => position + gap,
@@ -108,7 +117,9 @@ impl Mixer {
         }
     }
 
-    /// Forgets where `source` was. What it added stays.
+    /// Forgets where `source` was. What it added stays, so a restarted stream
+    /// needs a new id: under the old one it could land on its own earlier
+    /// sound, if it had run ahead.
     pub fn remove(&mut self, source: u64) {
         self.sources.remove(&source);
     }
@@ -323,5 +334,78 @@ mod tests {
         mixer.add(1, 960, &block(480, 0.25));
         let sound = mixer.take(960);
         assert!(all(span(&sound, 480, 960), 0.25));
+    }
+
+    /// How long the caller waits for blocks before it takes their time.
+    const DELAY: i64 = RATE * 150 / 1000;
+
+    #[test]
+    fn a_source_that_lags_behind_what_is_taken_moves_to_the_clock() {
+        let latency = RATE * 60 / 1000;
+        let mut mixer = Mixer::new(0);
+        let mut sound = Vec::new();
+        let ends: Vec<i64> = (1..=100).map(|number| RATE + number * 480).collect();
+        for (number, &end) in ends.iter().enumerate() {
+            sound.extend(mixer.take(end + latency - DELAY));
+            // The first timestamp is 100 ms early, which leaves the source that
+            // far behind: further than the delay covers with this latency.
+            let now = if number == 0 { end - TOLERANCE } else { end };
+            mixer.add(1, now, &block(480, 0.5));
+        }
+        let last = ends[ends.len() - 1];
+        sound.extend(mixer.take(last));
+        for &end in &ends[1..] {
+            assert!(all(span(&sound, end as usize - 480, end as usize), 0.5), "block that ends at {end}");
+        }
+    }
+
+    /// Feeds 10 ms blocks of a source whose clock is off by `drift` (0.001 is
+    /// 1000 ppm fast) for six minutes, and returns how often it was corrected.
+    ///
+    /// Six minutes at 1000 ppm drift as far as an hour at 100 ppm, and either
+    /// rate moves less than a frame per block against a tolerance of 4800, so
+    /// the corrections are the same in a tenth of the time.
+    fn corrections_with_drift(drift: f64) -> usize {
+        let latency = RATE * 20 / 1000;
+        let mut mixer = Mixer::new(0);
+        let (mut fed, mut dropped, mut heard) = (0, 0, 0);
+        let (mut corrections, mut dropping, mut position) = (0, false, 0);
+        let count = |sound: Vec<f32>| sound.iter().filter(|&&sample| sample == 0.5).count() / CHANNELS;
+        let mut now = 0;
+        for number in 1.. {
+            now = (f64::from(number * 480) / (1.0 + drift)).round() as i64;
+            if now > 360 * RATE {
+                break;
+            }
+            heard += count(mixer.take(now + latency - DELAY));
+            mixer.add(1, now, &block(480, 0.5));
+            fed += 480;
+            let after = mixer.sources[&1].position;
+            if after == position {
+                dropped += 480;
+                corrections += usize::from(!dropping);
+                dropping = true;
+            } else {
+                // Anything but the block's own length is a jump over silence.
+                corrections += usize::from(number > 1 && after != position + 480);
+                dropping = false;
+            }
+            position = after;
+            assert!((position - now).abs() <= TOLERANCE + 1, "off by {} at {now}", position - now);
+        }
+        heard += count(mixer.take(now + RATE));
+        assert_eq!(heard, fed - dropped, "sound was lost outside the corrections");
+        corrections
+    }
+
+    #[test]
+    fn a_source_with_a_fast_clock_is_rarely_cut_back() {
+        // 360 ms of drift, corrected each time it passes 100 ms.
+        assert_eq!(corrections_with_drift(0.001), 3);
+    }
+
+    #[test]
+    fn a_source_with_a_slow_clock_is_rarely_moved_on() {
+        assert_eq!(corrections_with_drift(-0.001), 3);
     }
 }
