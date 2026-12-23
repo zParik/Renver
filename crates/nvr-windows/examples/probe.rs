@@ -3,8 +3,9 @@
 //! Every check runs in a process of its own: a driver that crashes or a call
 //! that never returns then costs that line only.
 
+use std::io::{BufRead, BufReader};
 use std::mem::ManuallyDrop;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,38 +80,62 @@ fn main() {
         }
         None => {
             for (index, (name, _)) in CHECKS.iter().enumerate() {
-                // A check that ended well has printed its own line.
-                if let Err(why) = run_apart(index) {
-                    say(name, Err(why));
+                let (lines, ended) = run_apart(index);
+                for line in &lines {
+                    println!("{line}");
+                }
+                match ended {
+                    Ok(()) => {}
+                    Err(why) if lines.is_empty() => say(name, Err(why)),
+                    // The answer stands: the check failed only while ending.
+                    Err(why) => eprintln!("{name}: exit failed after the answer ({why})"),
                 }
             }
         }
     }
 }
 
-/// Runs one check in a child that prints to the same place as this process.
-fn run_apart(index: usize) -> Answer {
+/// Runs one check in a child. Returns what it printed and how it ended.
+fn run_apart(index: usize) -> (Vec<String>, Answer) {
     let fail = |error: std::io::Error| error.to_string();
-    let mut child = Command::new(std::env::current_exe().map_err(fail)?)
-        .arg(index.to_string())
-        .spawn()
-        .map_err(fail)?;
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(fail)? {
-            return match status.code() {
-                Some(0) => Ok(()),
-                // For a crash this is the exception code.
-                code => Err(format!("{:#010x}", code.unwrap_or(-1))),
-            };
-        }
-        if start.elapsed() > CHECK_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("timed out after {} s", CHECK_LIMIT.as_secs()));
-        }
-        thread::sleep(Duration::from_millis(20));
+    let spawned = std::env::current_exe().and_then(|program| {
+        Command::new(program).arg(index.to_string()).stdout(Stdio::piped()).spawn()
+    });
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return (Vec::new(), Err(fail(error))),
+    };
+    let (sender, printed) = mpsc::channel();
+    if let Some(output) = child.stdout.take() {
+        // Read on a thread: whatever a crash leaves holding the pipe open must
+        // not stop the probe.
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
     }
+    let start = Instant::now();
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                break match status.code() {
+                    Some(0) => Ok(()),
+                    // For a crash this is the exception code.
+                    code => Err(format!("{:#010x}", code.unwrap_or(-1))),
+                };
+            }
+            Ok(None) if start.elapsed() <= CHECK_LIMIT => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("timed out after {} s", CHECK_LIMIT.as_secs()));
+            }
+            Err(error) => break Err(fail(error)),
+        }
+    };
+    let lines = std::iter::from_fn(|| printed.recv_timeout(Duration::from_secs(1)).ok()).collect();
+    (lines, ended)
 }
 
 fn say(name: &str, answer: Answer) {
@@ -250,10 +275,13 @@ struct Capture {
     window: HWND,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    _item: GraphicsCaptureItem,
+    _device: IDirect3DDevice,
 }
 
-/// The window and the capture objects are left to the end of the process.
-fn capture_own_window() -> Result<Capture, String> {
+/// The window and the capture objects are left to the end of the process, so
+/// that a crash while releasing them cannot come before the answer.
+fn capture_own_window() -> Result<ManuallyDrop<Capture>, String> {
     // SAFETY: STATIC is a class every process has, and the strings are constant.
     let window = unsafe {
         CreateWindowExW(
@@ -289,7 +317,7 @@ fn capture_own_window() -> Result<Capture, String> {
     )
     .map_err(code)?;
     let session = pool.CreateCaptureSession(&item).map_err(code)?;
-    Ok(Capture { window, pool, session })
+    Ok(ManuallyDrop::new(Capture { window, pool, session, _item: item, _device: device }))
 }
 
 fn first_frame() -> Answer {
@@ -302,7 +330,11 @@ fn first_frame() -> Answer {
         colour ^= 0x00ff_ffff;
         paint(capture.window, COLORREF(colour));
         match capture.pool.TryGetNextFrame() {
-            Ok(_) => return Ok(()),
+            // Not released either, for the same reason.
+            Ok(frame) => {
+                std::mem::forget(frame);
+                return Ok(());
+            }
             // No frame yet is a null result, which arrives as a success code.
             Err(error) if error.code().is_ok() => {}
             Err(error) => return Err(code(error)),
@@ -368,7 +400,9 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
 /// Activates loopback of this process and its children and opens it as 48 kHz
 /// stereo float, the form the recorder will ask for.
 fn loopback() -> Answer {
-    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+    // Neither this nor `property` is ever freed: an activation that times out
+    // is still pending, and may read them later.
+    let params = Box::leak(Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
@@ -376,30 +410,31 @@ fn loopback() -> Answer {
                 ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
             },
         },
-    };
-    let property = PROPVARIANT {
+    }));
+    // ManuallyDrop, because dropping a PROPVARIANT frees its blob with
+    // CoTaskMemFree, and this blob is not from that allocator.
+    let property = Box::leak(Box::new(ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_BLOB,
                 Anonymous: PROPVARIANT_0_0_0 {
                     blob: BLOB {
                         cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-                        pBlobData: (&raw mut params).cast(),
+                        pBlobData: std::ptr::from_mut(params).cast(),
                     },
                 },
                 ..Default::default()
             }),
         },
-    };
+    })));
     let (sender, done) = mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Activated(sender).into();
-    // SAFETY: `property` and the parameters it points at outlive the wait for
-    // the completion.
+    // SAFETY: `property` and the parameters it points at are never freed.
     let operation = unsafe {
         ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&property),
+            Some(&**property),
             &handler,
         )
     }
