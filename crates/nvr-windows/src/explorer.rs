@@ -75,7 +75,7 @@ fn turn_on(classes: &str, exe: &str) -> Result<(), String> {
 }
 
 fn turn_off(classes: &str) -> Result<(), String> {
-    EXTENSIONS.into_iter().try_for_each(|extension| {
+    each_extension(|extension| {
         let key = menu_key(classes, extension);
         // SAFETY: the text outlives the call.
         match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) } {
@@ -83,6 +83,12 @@ fn turn_off(classes: &str) -> Result<(), String> {
             result => check(result, &key),
         }
     })
+}
+
+/// Goes on after a failure, so that one key that stays does not keep the rest.
+/// Gives the first error.
+fn each_extension(run: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+    EXTENSIONS.into_iter().map(run).fold(Ok(()), Result::and)
 }
 
 fn check(result: WIN32_ERROR, key: &str) -> Result<(), String> {
@@ -234,6 +240,16 @@ mod tests {
         // SAFETY: the text outlives the call.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&root)) }.ok().unwrap();
         assert_eq!((left, theirs.as_deref()), (0, Some("theirs")));
+    }
+
+    #[test]
+    fn a_failure_does_not_stop_the_removal() {
+        let mut tried = Vec::new();
+        let result = each_extension(|extension| {
+            tried.push(extension.to_string());
+            if [".mkv", ".ts"].contains(&extension) { Err(extension.to_string()) } else { Ok(()) }
+        });
+        assert_eq!((tried.as_slice(), result), (EXTENSIONS.map(str::to_string).as_slice(), Err(".mkv".to_string())));
     }
 
     #[test]
