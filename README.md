@@ -277,9 +277,8 @@ that fits into 10, 50 or 500 MB. It appears next to the clip as
 `Replay_<time>_10MB.mp4`, and a second notification says when it is ready. A
 clip that is already small enough gets no copy.
 
-Copies are made after you close the game, because making one during a game
-can cost frames. To get one at once, right-click the clip in
-[the file manager](#compress-any-video-from-the-file-manager).
+Copies are made after you close the game. To get one at once, right-click the
+clip in [the file manager](#compress-any-video-from-the-file-manager).
 
 While copies are made or wait, the settings panel has a "Cancel compressing"
 button beside the status. It drops all of them and keeps the clips.
