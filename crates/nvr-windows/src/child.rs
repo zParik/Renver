@@ -20,7 +20,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS, SetPriorityClass};
 use windows::core::PCWSTR;
 
 use crate::config::Encoder;
@@ -122,6 +122,11 @@ pub fn start(command: &Command, program: &str, _game: bool) -> Result<Child, Str
             let _ = child.wait();
             return Err(format!("cannot keep hold of {program}: {error}"));
         }
+    }
+    // Again, because Wine leaves the flag of the start out.
+    // SAFETY: `child` keeps its process open.
+    if let Err(error) = unsafe { SetPriorityClass(process, IDLE_PRIORITY_CLASS) } {
+        log!("{program} runs at the usual priority: {error}");
     }
     // SAFETY: the class takes a `u32`, which outlives the call.
     let status = unsafe { NtSetInformationProcess(process, ProcessIoPriority, (&raw const IO_PRIORITY_VERY_LOW).cast(), size_of::<u32>() as u32) };
