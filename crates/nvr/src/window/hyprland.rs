@@ -12,7 +12,7 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_tople
 use wayland_protocols_hyprland::toplevel_mapping::v1::client::hyprland_toplevel_mapping_manager_v1::HyprlandToplevelMappingManagerV1;
 use wayland_protocols_hyprland::toplevel_mapping::v1::client::hyprland_toplevel_window_mapping_handle_v1::{Event, HyprlandToplevelWindowMappingHandleV1};
 
-use super::{Desktop, Names, Window};
+use super::{Desktop, Names, Window, UNNAMED};
 use crate::ipc;
 use crate::toplevel::State;
 
@@ -113,7 +113,7 @@ fn parse(clients: &str) -> Result<Vec<Window>, String> {
         // The program chooses its class, and the name has to fit on one line
         // of the daemon's replies.
         let class: String = client.class.chars().filter(|c| !c.is_control()).collect();
-        let name = if class.trim().is_empty() { "Unnamed window".to_string() } else { class.trim().to_string() };
+        let name = if class.trim().is_empty() { UNNAMED.to_string() } else { class.trim().to_string() };
         Some(Window {
             name,
             id: u64::from_str_radix(client.address.trim_start_matches("0x"), 16).ok()?,

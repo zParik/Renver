@@ -87,6 +87,8 @@ pub enum Control {
     Save,
     /// Capture the window below the panel until it closes, or stop that.
     Capture,
+    /// Capture that window by itself the next time it opens, or stop that.
+    Next,
     Report,
 }
 
@@ -112,6 +114,7 @@ pub enum Stop {
     Discard,
     Save,
     Capture,
+    Next,
     Report,
     Close,
 }
@@ -119,10 +122,11 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 25] = [
+const STOPS: [Stop; 26] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Capture,
+    Stop::Next,
     Stop::Length,
     Stop::Fps,
     Stop::Bitrate,
@@ -164,7 +168,7 @@ const INPUTS_MISSING: &str = "The key reader is not installed";
 const SCREEN: (f32, f32) = (160.0, 90.0);
 
 /// What the panel asks of its owner after input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Write the settings in the scope and have the daemon apply them.
     /// `Scope::Mode` and `Scope::InPlace` never stop a recording. `Scope::All` is asked for
@@ -180,6 +184,9 @@ pub enum Effect {
     CancelCopies,
     /// Record the window with this number until it closes.
     Capture(u64),
+    /// Capture windows with this name by themselves, or no longer.
+    Remember(String),
+    Forget(String),
     /// Stop recording the picked window.
     Release,
     /// Open the page where bugs are reported.
@@ -227,6 +234,9 @@ pub struct Info {
     pub picked: Option<String>,
     /// The window that can be picked: the desktop's number and its name.
     pub window: Option<(u64, String)>,
+    /// Whether that window, or the picked one, is captured by itself the
+    /// next time. Not said by an older daemon and for a window without a name.
+    pub remembered: Option<bool>,
 }
 
 impl Info {
@@ -253,6 +263,7 @@ impl Info {
                 Some(("input_problem", value)) => info.input_problem = Some(value.to_string()),
                 Some(("compress", _)) => info.compress = true,
                 Some(("capture", value)) => info.capture = Some(value != "missing"),
+                Some(("remembered", value)) => info.remembered = Some(value == "true"),
                 Some(("picked", value)) => info.picked = Some(value.to_string()),
                 Some(("window", value)) => info.window = value.split_once(' ').and_then(|(id, name)| Some((u64::from_str_radix(id, 16).ok()?, name.to_string()))),
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
@@ -726,6 +737,13 @@ impl Panel {
         }
     }
 
+    /// What pressing the button beside it does, if it is there.
+    fn next_offer(&self) -> Option<Effect> {
+        let Daemon::Running(info) = &self.daemon else { return None };
+        let name = info.picked.as_ref().or(info.window.as_ref().map(|(_, name)| name))?.clone();
+        info.remembered.map(|remembered| if remembered { Effect::Forget(name) } else { Effect::Remember(name) })
+    }
+
     /// How many small copies there are to cancel.
     fn copies(&self) -> usize {
         if let Daemon::Running(info) = &self.daemon { info.copies } else { 0 }
@@ -1041,17 +1059,23 @@ impl Panel {
         }
         y += 18.0 + 16.0;
 
-        sketch.label(y, "This window");
         let (offer, text) = self.capture_offer();
-        let mut x = COLUMN;
         if let Some(offer) = offer {
+            // The two buttons fill the row, so the name goes below the label.
+            sketch.label(y - 9.0, "This window");
+            if let Some(name) = fonts.wrap(Face::Regular, 13.0, text, COLUMN - PAD - 12.0, 1).first() {
+                sketch.text(Face::Regular, 13.0, PAD, y + CONTROL / 2.0 + 10.0, GREY, name);
+            }
             let label = if offer == Effect::Release { "Stop capturing" } else { "Capture until it closes" };
-            let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
+            let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
             sketch.button(Stop::Capture, Control::Capture, rect, label);
-            x = rect.right() + 12.0;
-        }
-        if let Some(text) = fonts.wrap(Face::Regular, 13.0, text, right - x, 1).first() {
-            sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, text);
+            if let Some(next) = self.next_offer() {
+                let label = if matches!(next, Effect::Forget(_)) { "Stop detecting" } else { "Detect next time" };
+                sketch.button(Stop::Next, Control::Next, Rect::new(rect.right() + 8.0, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL), label);
+            }
+        } else {
+            sketch.label(y, "This window");
+            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, text);
         }
         y += ROW;
 
@@ -1431,6 +1455,7 @@ impl Panel {
             }
             Control::Save => effects.push(Effect::SaveClip),
             Control::Capture => effects.extend(self.capture_offer().0),
+            Control::Next => effects.extend(self.next_offer()),
             Control::Report => effects.push(Effect::Report),
         }
     }
@@ -1500,6 +1525,7 @@ impl Panel {
             Stop::Cancel => self.copies() > 0,
             Stop::Record => self.lock().is_none(),
             Stop::Capture => self.capture_offer().0.is_some(),
+            Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
             Stop::Inputs => self.inputs_hint().is_none(),
             Stop::Position | Stop::Theme => self.places_inputs(),
@@ -1571,6 +1597,7 @@ impl Panel {
                     Some(Stop::Close) => Control::Close,
                     Some(Stop::Cancel) => Control::Cancel,
                     Some(Stop::Capture) => Control::Capture,
+                    Some(Stop::Next) => Control::Next,
                     Some(Stop::Report) => Control::Report,
                     _ => return,
                 };
@@ -1636,7 +1663,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1675,7 +1702,7 @@ mod tests {
     #[test]
     fn every_control_is_there_and_answers_at_its_middle() {
         let panel = panel();
-        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Report];
+        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Next, Control::Report];
         expected.extend([0, 1].map(Control::Record));
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
@@ -1701,20 +1728,26 @@ mod tests {
     fn the_window_below_the_panel_is_captured_and_let_go() {
         let mut panel = panel();
         assert_eq!(click(&mut panel, Control::Capture), [Effect::Capture(0x5f3a)]);
+        assert_eq!(click(&mut panel, Control::Next), [Effect::Remember("Minecraft 1.12.2".to_string())]);
         assert!(texts(&panel).contains(&"Minecraft 1.12.2".to_string()));
+        let rect = panel.scene.stop(Stop::Next).unwrap();
+        assert!(rect.right() <= PAD + SIDE, "both buttons fit: {}", rect.right());
 
         let Daemon::Running(mut info) = running(true) else { unreachable!() };
         (info.picked, info.window, info.source) = (Some("Minecraft 1.12.2".to_string()), None, Some("window".to_string()));
         panel.set_daemon(Daemon::Running(info.clone()));
         assert_eq!(panel.source_note(), Some(("Records only the window you picked", false)));
         assert_eq!(click(&mut panel, Control::Capture), [Effect::Release]);
+        info.remembered = Some(true);
+        panel.set_daemon(Daemon::Running(info.clone()));
+        assert_eq!(click(&mut panel, Control::Next), [Effect::Forget("Minecraft 1.12.2".to_string())]);
         shot("captured", &mut panel, 1.0);
 
         // Nothing to press: no window, no Hyprland, an older daemon.
         for (capture, text) in [(Some(true), "No other window to capture"), (Some(false), "Works on Hyprland only"), (None, DAEMON_OLD)] {
             (info.capture, info.picked) = (capture, None);
             panel.set_daemon(Daemon::Running(info.clone()));
-            assert!(panel.scene.stop(Stop::Capture).is_none());
+            assert!(panel.scene.stop(Stop::Capture).is_none() && panel.scene.stop(Stop::Next).is_none());
             assert!(texts(&panel).contains(&text.to_string()), "{text}");
         }
     }
@@ -2054,6 +2087,8 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Capture));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::Capture(0x5f3a)]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Remember("Minecraft 1.12.2".to_string())]);
         panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Length));
         assert_eq!(panel.input(key(Key::Left)), [Effect::ApplySoon(Scope::InPlace)]);
@@ -2475,6 +2510,8 @@ mod tests {
         assert!(!shown.iter().any(|text| text == "During games"), "{shown:?}");
         assert!(panel.scene.stop(Stop::Record).is_none() && panel.scene.hit_of(Control::Record(0)).is_none() && panel.scene.hit_of(Control::Record(1)).is_none());
         // Tab passes the row by, in both directions.
+        panel.input(key(Key::BackTab));
+        assert_eq!(panel.focus, Some(Stop::Next));
         panel.input(key(Key::BackTab));
         assert_eq!(panel.focus, Some(Stop::Capture));
         panel.input(key(Key::BackTab));

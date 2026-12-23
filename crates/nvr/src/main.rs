@@ -43,6 +43,7 @@ use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
+use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
 const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr --version
@@ -175,6 +176,11 @@ struct Daemon {
     game: Option<String>,
     /// The window the user picked, until it closes.
     picked: Option<Window>,
+    /// `picked` was not picked just now, but is a remembered window that
+    /// opened. It counts like a detected game.
+    by_itself: bool,
+    /// The windows that are picked by themselves when they open.
+    remembered: Remembered,
     last_game: Instant,
     retry_at: Instant,
     hotkeys: Hotkeys,
@@ -208,8 +214,9 @@ impl Daemon {
     /// What a recording holds: the picked window while there is one, else
     /// the game's window whenever it is the game that decides when to record.
     fn aim(&self) -> Aim {
-        let picked = self.picked.as_ref().map(Picked::of);
-        Aim { one_window: picked.is_some() || (!self.always && !self.config.always()), picked }
+        let always = self.always || self.config.always();
+        let picked = self.picked.as_ref().filter(|_| !(always && self.by_itself)).map(Picked::of);
+        Aim { one_window: picked.is_some() || !always, picked }
     }
 
     /// The window the user was in last, unless it is recorded already.
@@ -226,7 +233,7 @@ impl Daemon {
         let window = window::desktop()?.windows()?.into_iter().find(|window| window.id == id && window.pid != 0).ok_or("that window is closed")?;
         let name = window.name.clone();
         eprintln!("nvr: capturing the window of {name} until it closes");
-        self.picked = Some(window);
+        (self.picked, self.by_itself) = (Some(window), false);
         self.game = Some(name.clone());
         self.last_game = Instant::now();
         // The user asked, so try now, also after a failure.
@@ -243,11 +250,49 @@ impl Daemon {
     /// Lets go of the picked window. A game that runs is recorded again.
     fn release(&mut self) -> String {
         let Some(window) = self.picked.take() else { return "no window was being captured".to_string() };
+        // Else a remembered window would be captured again at once.
+        if let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows()) {
+            self.remembered.pass(&window.name, &windows);
+        }
         self.game = detect::running_game();
         self.compressor.set_game(self.game.is_some());
         self.follow("capture stopped");
         self.steer();
         format!("stopped capturing {}", window.name)
+    }
+
+    /// Captures windows called `name` by themselves, from the next one on.
+    fn remember(&mut self, name: &str) -> Result<String, String> {
+        self.remembered.add(name, &window::desktop()?.windows()?)?;
+        Ok(format!("{name} is captured by itself the next time it opens"))
+    }
+
+    fn forget(&mut self, name: &str) -> Result<String, String> {
+        self.remembered.remove(name)?;
+        Ok(format!("{name} is not captured by itself any more"))
+    }
+
+    /// Lets go of a picked window that closed, and picks a remembered one
+    /// that opened. A game that is detected goes before a remembered window.
+    fn look_at_windows(&mut self, game_runs: bool) {
+        if self.picked.is_none() && self.remembered.is_empty() {
+            return;
+        }
+        // A list that cannot be read says nothing about the windows.
+        let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows()) else { return };
+        if let Some(window) = self.picked.take_if(|window| Picked::of(window).find(&windows).is_none()) {
+            eprintln!("nvr: the captured window of {} closed", window.name);
+        }
+        if game_runs && self.by_itself {
+            self.picked = None;
+        }
+        if !game_runs && self.picked.is_none() {
+            self.picked = self.remembered.due(&windows);
+            self.by_itself = self.picked.is_some();
+            if let Some(window) = &self.picked {
+                eprintln!("nvr: {} opened, capturing its window until it closes", window.name);
+            }
+        }
     }
 
     /// Passes the mode on to a running recording, and tells the
@@ -292,14 +337,7 @@ impl Daemon {
             self.recorder.take().unwrap().stop();
             self.retry_at = Instant::now() + RETRY_DELAY;
         }
-        // A list that cannot be read says nothing about the window.
-        if let Some(window) = &self.picked
-            && let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows())
-            && Picked::of(window).find(&windows).is_none()
-        {
-            eprintln!("nvr: the captured window of {} closed", window.name);
-            self.picked = None;
-        }
+        self.look_at_windows(running.is_some());
         let running = self.picked.as_ref().map(|window| window.name.clone()).or(running);
         if running.is_some() {
             self.game = running;
@@ -343,7 +381,7 @@ impl Daemon {
     /// `source` in words.
     fn source_words(&self) -> Option<String> {
         self.source().map(|source| match source {
-            Source::Window if self.picked.is_some() => "the window you picked only".to_string(),
+            Source::Window if self.aim().picked.is_some() => "the window you picked only".to_string(),
             source => source.words(),
         })
     }
@@ -425,10 +463,17 @@ impl Daemon {
                 // `window` the one that `capture` can be asked for.
                 let pickable = self.pickable();
                 info += &format!("\ncapture={}", if pickable.is_ok() { "known" } else { "missing" });
-                if let Some(window) = &self.picked {
-                    info += &format!("\npicked={}", window.name);
-                } else if let Ok(Some(window)) = pickable {
-                    info += &format!("\nwindow={:x} {}", window.id, window.name);
+                let picked = self.picked.as_ref().filter(|_| self.aim().picked.is_some());
+                let window = picked.cloned().or(pickable.ok().flatten());
+                if let Some(window) = window {
+                    info += &match picked {
+                        Some(_) => format!("\npicked={}", window.name),
+                        None => format!("\nwindow={:x} {}", window.id, window.name),
+                    };
+                    // Whether that window is captured by itself from now on.
+                    if window.name != window::UNNAMED {
+                        info += &format!("\nremembered={}", self.remembered.has(&window.name));
+                    }
                 }
                 info
             }
@@ -465,11 +510,15 @@ impl Daemon {
                 None => format!("error: {}", idle_reason(&self.failure)),
             },
             "release" => self.release(),
-            _ => match command.strip_prefix("capture ").map(|id| self.capture(id)) {
-                Some(Ok(done)) => done,
-                Some(Err(error)) => format!("error: {error}"),
-                None => "error: unknown command".to_string(),
-            },
+            _ => {
+                let done = match command.split_once(' ') {
+                    Some(("capture", id)) => self.capture(id),
+                    Some(("remember", name)) => self.remember(name),
+                    Some(("forget", name)) => self.forget(name),
+                    _ => Err("unknown command".to_string()),
+                };
+                done.unwrap_or_else(|error| format!("error: {error}"))
+            }
         };
         let _ = writeln!(stream, "{reply}");
     }
@@ -508,7 +557,7 @@ fn daemon(always: bool) -> Result<(), String> {
         eprintln!("nvr: {text}");
         notify(text);
     });
-    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, picked: None, last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
+    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
     daemon.hotkeys.apply(daemon.config.save_key(), daemon.config.overlay_key());
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));

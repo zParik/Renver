@@ -4,6 +4,7 @@
 //! monitor stays out of it.
 
 pub mod hyprland;
+pub mod remembered;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -22,6 +23,9 @@ use crate::toplevel::{State, WindowCapture};
 pub const WINDOW_WAIT: Duration = Duration::from_secs(30);
 /// Time between two looks at the window list.
 const LOOK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The name of a window whose program gives none.
+pub const UNNAMED: &str = "Unnamed window";
 
 /// One open window, as the desktop describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]

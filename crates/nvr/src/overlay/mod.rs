@@ -227,6 +227,8 @@ impl Overlay {
                     self.reloads.push(self.ask("cancel-copies", Reply::Done));
                 }
                 Effect::Capture(id) => self.reloads.push(self.ask(format!("capture {id:x}"), Reply::Done)),
+                Effect::Remember(name) => self.reloads.push(self.ask(format!("remember {name}"), Reply::Done)),
+                Effect::Forget(name) => self.reloads.push(self.ask(format!("forget {name}"), Reply::Done)),
                 Effect::Release => self.reloads.push(self.ask("release", Reply::Done)),
                 // The browser opens below the panel, so the panel goes.
                 Effect::Report => match Command::new("xdg-open").arg(REPORT).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
