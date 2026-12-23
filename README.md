@@ -18,7 +18,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.6-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.7-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -151,8 +151,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.6-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.6-alpha-x86_64-archlinux
+tar -xzf renver-0.1.7-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.7-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -340,7 +340,7 @@ closes it, and so does Esc.
 | Setting       | What the panel offers                                     |
 |---------------|-----------------------------------------------------------|
 | Record        | During games, or all the time                             |
-| This window   | Capture the window below the panel until it closes        |
+| This window   | Capture the window below the panel, now or the next time  |
 | Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds             |
 | Frame rate    | 30, 60, 120, 144 or 240                                   |
 | Bitrate       | 1 Mbit/s, then 5 to 300 Mbit/s in steps of 5              |
@@ -361,6 +361,14 @@ that window and press it. The clips then hold that window only, and the sound
 of its program goes to the `game` track. Clips go to a folder named after the
 program. It ends when the window closes or when you press "Stop capturing".
 This needs Hyprland.
+
+"Detect next time" makes Renver capture that program's window by itself
+whenever it opens, starting with the next time. "Stop detecting" ends that. A
+game that Renver detects goes before such a window. Windows are known by the
+class that `hyprctl clients` shows, so a program that changes its class, as
+Minecraft does with each version, has to be added again. The list is in
+`~/.local/state/nvr/detected-windows`, one class on each line, and the daemon
+reads it when it starts.
 
 With the keyboard: Tab and Shift+Tab move between the settings and the
 buttons, the left and right arrows change the selected setting, and Enter or
@@ -656,7 +664,7 @@ settings.
 | Message | Cause and fix |
 |---------|---------------|
 | `missing CAP_SYS_ADMIN` | The helper lost its capability, usually after an update. Run the `setcap` line again. |
-| `not recording, no game is running` | No process carries a Steam, Heroic, Lutris or Prism marker. For a game started another way, press "Capture until it closes" in the settings panel, or run `nvr daemon --always`. |
+| `not recording, no game is running` | No process carries a Steam, Heroic, Lutris or Prism marker. For a game started another way, press "Capture until it closes" or "Detect next time" in the settings panel, or run `nvr daemon --always`. |
 | `cannot open the NVIDIA GPU for encoding` | The NVIDIA driver or its CUDA library is missing or does not match the loaded kernel module. Reboot after a driver update. |
 | `no active output named ...` | The `monitor` setting names a connector that is off or absent. `hyprctl monitors` lists the valid names. |
 
