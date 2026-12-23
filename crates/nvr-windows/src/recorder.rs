@@ -9,10 +9,12 @@ pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 /// Longest folder name made from a game name, in characters.
 const MAX_FOLDER_NAME: usize = 80;
 
-/// Names Windows keeps for devices, in any case and before any extension.
-const RESERVED_NAMES: [&str; 22] = [
+/// Names Windows keeps for devices. Windows 10 looks only at the part before the
+/// first dot, in any case and without the spaces that end it.
+const RESERVED_NAMES: [&str; 28] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4",
     "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
 ];
 
 /// Owned codec parameters of one encoded stream.
@@ -60,8 +62,10 @@ pub fn folder_name(game: &str) -> String {
     if name.is_empty() {
         "Unknown".to_string()
     } else if RESERVED_NAMES.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved)) {
-        let kept: String = name.chars().take(MAX_FOLDER_NAME - 1).collect();
-        format!("{kept}_")
+        let (stem, rest) = name.split_at(stem.len());
+        let changed: String = format!("{stem}_{rest}").chars().take(MAX_FOLDER_NAME).collect();
+        // The cut can leave a dot or space at the end again.
+        changed.trim_end_matches([' ', '.']).to_string()
     } else {
         name.to_string()
     }
@@ -117,17 +121,23 @@ mod tests {
 
     #[test]
     fn names_windows_reserves_are_changed() {
-        for (name, folder) in [("CON", "CON_"), ("nul", "nul_"), ("COM1", "COM1_"), ("Aux.Game", "Aux.Game_"), ("Control", "Control")] {
+        for (name, folder) in [("CON", "CON_"), ("nul", "nul_"), ("COM1", "COM1_"), ("Aux.Game", "Aux_.Game"), ("Control", "Control")] {
             assert_eq!(folder_name(name), folder);
         }
-        for name in ["PRN", "lpt9", "CON .txt"] {
+        for (name, folder) in [("PRN", "PRN_"), ("LPT9", "LPT9_"), ("lpt9.a.b", "lpt9_.a.b"), ("CON .x", "CON_ .x")] {
+            assert_eq!(folder_name(name), folder);
+        }
+        for name in ["COM¹", "com²", "COM³", "LPT¹", "LPT²", "lpt³"] {
             assert_eq!(folder_name(name), format!("{name}_"));
         }
-        for name in ["COM0", "LPT10", "My CON"] {
+        for name in ["COM0", "LPT10", "My CON", "Game.CON"] {
             assert_eq!(folder_name(name), name);
         }
         let long = format!("con.{}", "x".repeat(500));
-        assert_eq!(folder_name(&long), format!("con.{}_", "x".repeat(75)));
+        assert_eq!(folder_name(&long), format!("con_.{}", "x".repeat(75)));
+        // The underscore pushes the last letter out and leaves a dot at the end.
+        let long = format!("con.{}.tail", "x".repeat(74));
+        assert_eq!(folder_name(&long), format!("con_.{}", "x".repeat(74)));
     }
 
     #[test]
