@@ -75,35 +75,62 @@ fn steam_game(text: &str) -> Option<(String, String)> {
     Some((first("installdir")?, first("name")?))
 }
 
-/// The folder and the name in one of Epic's manifests, which are JSON. Only
-/// two strings of the outermost object are needed, and they are taken from
-/// however much of it is there.
+/// The folder and the name in one of Epic's manifests, which are JSON, if it
+/// is a game's. Only a few fields of the outermost object are needed, and they
+/// are taken from however much of it is there.
 fn epic_game(text: &str) -> Option<(String, String)> {
-    let (mut folder, mut name) = (None, None);
+    let (mut folder, mut name, mut app, mut main_app) = (None, None, None, None);
+    // The strings of `AppCategories` while it is being read, and then whether
+    // "games" was one of them.
+    let (mut categories, mut is_game) = (None::<Vec<String>>, None);
     let (mut depth, mut string, mut key) = (0u32, None, None);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
             '"' => {
                 let Some(found) = json_string(&mut chars) else { break };
+                if let Some(list) = categories.as_mut().filter(|_| depth == 2) {
+                    list.push(found);
+                    continue;
+                }
                 if depth != 1 {
                     continue;
                 }
                 match key.take().as_deref() {
                     Some("InstallLocation") => folder = Some(found),
                     Some("DisplayName") => name = Some(found),
+                    Some("AppName") => app = Some(found),
+                    Some("MainGameAppName") => main_app = Some(found),
                     Some(_) => {}
                     None => string = Some(found),
                 }
             }
             ':' if depth == 1 => key = string.take(),
-            '{' | '[' => (depth, key) = (depth + 1, None),
-            '}' | ']' => depth = depth.saturating_sub(1),
+            '{' | '[' => {
+                if c == '[' && depth == 1 && key.as_deref() == Some("AppCategories") {
+                    categories = Some(Vec::new());
+                }
+                (depth, key) = (depth + 1, None);
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 1
+                    && let Some(list) = categories.take()
+                {
+                    is_game = Some(list.iter().any(|category| category == "games"));
+                }
+            }
             ',' => key = None,
             _ => {}
         }
     }
     let full = |value: Option<String>| value.filter(|value| !value.is_empty());
+    // An add-on has a manifest of its own, which may name the game's folder,
+    // and Unreal Engine one like a game's.
+    let add_on = full(main_app).zip(app).is_some_and(|(main, app)| main != app);
+    if add_on || is_game == Some(false) {
+        return None;
+    }
     Some((full(folder)?, full(name)?))
 }
 
@@ -301,13 +328,57 @@ mod tests {
         assert_eq!(epic_game("}]}\\\"\\u"), None);
     }
 
+    /// A manifest of a program in Unreal Engine's folder, with `rest` added.
+    fn manifest(name: &str, rest: &str) -> String {
+        format!(r#"{{"DisplayName": "{name}", "InstallLocation": "C:\\Epic Games\\UE_5", {rest}}}"#)
+    }
+
+    fn named(text: &str) -> Option<String> {
+        epic_game(text).map(|(_, name)| name)
+    }
+
+    #[test]
+    fn an_epic_add_on_is_not_a_game() {
+        let base = manifest("Base", r#""AppName": "base", "MainGameAppName": "base""#);
+        let add_on = manifest("Add-on", r#""AppName": "extra", "MainGameAppName": "base", "bIsApplication": true"#);
+        assert_eq!(named(&base), Some("Base".to_string()));
+        assert_eq!(named(&add_on), None);
+        // What is not said does not make an add-on.
+        for rest in [r#""AppName": "x""#, r#""MainGameAppName": "x""#, r#""AppName": "x", "MainGameAppName": """#] {
+            assert_eq!(named(&manifest("Base", rest)), Some("Base".to_string()), "{rest}");
+        }
+        assert_eq!(named(cut(&add_on, "bIsApplication")), None);
+        assert_eq!(named(cut(&add_on, "MainGameAppName")), Some("Add-on".to_string()));
+        let dir = scratch("add-on");
+        fs::write(dir.join("a.item"), add_on).unwrap();
+        fs::write(dir.join("b.item"), base).unwrap();
+        assert_eq!(epic(&dir), [pair(r"C:\Epic Games\UE_5", "Base")]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_epic_does_not_file_under_games_is_not_one() {
+        let listed = |categories: &str| named(&manifest("x", &format!(r#""AppCategories": {categories}"#)));
+        assert_eq!(listed(r#"["public", "games", "applications"]"#), Some("x".to_string()));
+        for categories in [r#"["public", "engines"]"#, "[]", r#"["engines", {"a": "games"}]"#] {
+            assert_eq!(listed(categories), None, "{categories}");
+        }
+        // Without a whole list there is nothing to go by.
+        assert_eq!(named(&manifest("x", r#""AppName": "x""#)), Some("x".to_string()));
+        let engine = manifest("x", r#""AppCategories": ["public", "engines"]"#);
+        assert_eq!(named(cut(&engine, "engines")), Some("x".to_string()));
+    }
+
     #[test]
     fn the_games_of_every_steam_library_are_read() {
         let dir = scratch("steam");
         let (root, second) = (dir.join("Steam"), dir.join("second"));
         fs::create_dir_all(root.join("steamapps")).unwrap();
         fs::create_dir_all(second.join("steamapps")).unwrap();
-        let folders = format!("\"path\" \"{}\"\n\"path\" \"Z:\\\\gone\"", second.to_str().unwrap().replace('\\', "\\\\"));
+        let listed = |path: &str| format!("\"path\" \"{}\"\n", path.replace('\\', "\\\\"));
+        // Steam lists its own folder too, spelled another way.
+        let again = root.to_str().unwrap().replace('\\', "/").to_uppercase();
+        let folders = listed(&again) + &listed(second.to_str().unwrap()) + &listed(r"Z:\gone");
         fs::write(root.join("steamapps/libraryfolders.vdf"), folders).unwrap();
         fs::write(root.join("steamapps/appmanifest_1.acf"), "\"name\" \"One\"\n\"installdir\" \"one\"").unwrap();
         fs::write(second.join("steamapps/appmanifest_2.acf"), "\"name\" \"Two\"\n\"installdir\" \"two\"").unwrap();

@@ -69,7 +69,8 @@ fn installed(folders: &[(String, String)], path: &str) -> Option<String> {
     folders.iter().find_map(|(folder, name)| {
         let folder = plain(folder);
         let folder = folder.trim_end_matches('\\');
-        (!folder.is_empty() && path.strip_prefix(folder)?.starts_with('\\')).then(|| name.clone())
+        // A whole drive holds everything else as well.
+        (folder.contains('\\') && path.strip_prefix(folder)?.starts_with('\\')).then(|| name.clone())
     })
 }
 
@@ -138,6 +139,15 @@ mod tests {
         assert_eq!(named(r"D:\SteamLibrary\steamapps\common\Hollow Knight\bin\x64\x.exe"), is("Hollow Knight"));
         assert_eq!(named(r"D:\SteamLibrary\steamapps\common\Hollow Knight 2\x.exe"), None);
         assert_eq!(named(r"E:\SteamLibrary\steamapps\common\Hollow Knight\x.exe"), None);
+    }
+
+    #[test]
+    fn a_whole_drive_is_not_the_folder_of_a_game() {
+        for folder in [r"C:\", "C:/", "C:", r"\", ""] {
+            let all = vec![(folder.to_string(), "Everything".to_string())];
+            let libraries = Libraries { steam: all.clone(), epic: all, ..Libraries::default() };
+            assert_eq!(game_of(r"C:\Windows\explorer.exe", "", &libraries, &Config::default()), None, "{folder}");
+        }
     }
 
     #[test]
