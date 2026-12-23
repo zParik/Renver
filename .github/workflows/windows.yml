@@ -34,4 +34,6 @@ jobs:
           "FFMPEG_DIR=$PWD\target\ffmpeg" >> $env:GITHUB_ENV
           "$PWD\target\ffmpeg\bin" >> $env:GITHUB_PATH
       - run: cargo test --locked
+      # What the runner supports, which says what can be tested here.
+      - run: cargo run --locked --example probe
       - run: cargo build --release --locked
