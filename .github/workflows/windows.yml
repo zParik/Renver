@@ -1,8 +1,7 @@
 name: Windows branch
 
 on:
-  push:
-    branches: [windows]
+  # Only by hand: the tests run on our own computers.
   workflow_dispatch:
 
 permissions:
