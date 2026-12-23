@@ -6,7 +6,7 @@ use std::collections::hash_map::Entry;
 use std::ffi::{CStr, CString, c_void};
 use std::ptr;
 
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Texture2D};
 use windows::core::Interface;
 
 use crate::config::Config;
@@ -135,6 +135,23 @@ fn encoder(kind: Kind, codec: &str) -> (String, Vec<(&'static CStr, &'static CSt
     }
 }
 
+/// What the textures of the pool are for, besides being encoded.
+fn bind_flags(kind: Kind) -> u32 {
+    let flags = match kind {
+        // FFmpeg wants AMF's textures readable by shaders, but asks for it
+        // only when the encoder is opened. By then the pool has its flags.
+        Kind::Amd => D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+        Kind::Nvidia | Kind::Software => D3D11_BIND_RENDER_TARGET,
+    };
+    flags.0 as u32
+}
+
+/// The error of a hardware encoder that does not start. Usually FFmpeg refuses
+/// a driver older than the one it was built for, or the card lacks the codec.
+fn not_started(name: &str, error: String) -> String {
+    format!("cannot start the {name} encoder: {error}. Update the graphics driver, or set another codec in the config file")
+}
+
 /// A pool of NV12 textures on Renver's device, for the hardware encoders.
 fn pool(gpu: &Gpu, size: (u32, u32)) -> Result<Buffer, String> {
     // SAFETY: a new device context of this type holds an
@@ -167,7 +184,7 @@ fn pool(gpu: &Gpu, size: (u32, u32)) -> Result<Buffer, String> {
         // A texture for each frame, made when it is needed. The slices of one
         // array would need views that say which slice they show.
         (*context).initial_pool_size = 0;
-        (*(*context).hwctx.cast::<D3d11FramesContext>()).bind_flags = D3D11_BIND_RENDER_TARGET.0 as u32;
+        (*(*context).hwctx.cast::<D3d11FramesContext>()).bind_flags = bind_flags(gpu.kind);
         check(ffi::av_hwframe_ctx_init(frames.0), "cannot make video frames on the graphics card")?;
         Ok(frames)
     }
@@ -186,8 +203,9 @@ enum Target {
 /// Encodes video frame by frame.
 ///
 /// Drawing and encoding use the immediate context of the device in turns, so
-/// both happen on the thread that calls `encode`. The type is not `Send`: it is
-/// made on the thread that uses it.
+/// both happen on the thread that calls `encode`. Threads of the graphics
+/// driver may use it as well, which is why the scaler locks it. The type is
+/// not `Send`: it is made on the thread that uses it.
 pub struct Encoder {
     context: Context,
     packet: Packet,
@@ -204,7 +222,10 @@ impl Encoder {
         let context = Context::new(gpu.kind, &config.codec)?;
         let (name, _) = encoder(gpu.kind, &config.codec);
         let target = match gpu.kind {
-            Kind::Nvidia | Kind::Amd => Target::Pool { frames: pool(gpu, size)?, views: HashMap::new() },
+            Kind::Nvidia | Kind::Amd => {
+                let frames = pool(gpu, size).map_err(|error| not_started(&name, error))?;
+                Target::Pool { frames, views: HashMap::new() }
+            }
             Kind::Software => Target::Memory(Nv12::planes(gpu, size)?),
         };
         // SAFETY: takes no arguments.
@@ -247,11 +268,10 @@ impl Encoder {
             context.flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
             ffi::avcodec_open2(context, ptr::null(), ptr::null_mut())
         };
-        check(code, &format!("cannot start the {name} encoder")).map_err(|error| match gpu.kind {
-            // FFmpeg refuses a driver older than the one it was built for.
-            Kind::Nvidia | Kind::Amd => format!("{error}. Please update the graphics driver"),
-            Kind::Software => error,
-        })?;
+        match gpu.kind {
+            Kind::Nvidia | Kind::Amd => check(code, "it does not open").map_err(|error| not_started(&name, error))?,
+            Kind::Software => check(code, &format!("cannot start the {name} encoder"))?,
+        };
         Ok(Self { context, packet, target, gpu: gpu.clone(), size, name })
     }
 
@@ -280,7 +300,7 @@ impl Encoder {
                 // this format has its texture in `data[0]`, and in `data[1]`
                 // the index into the texture, not a pointer.
                 let (texture, index) = unsafe {
-                    check(ffi::av_hwframe_get_buffer(frames.0, frame.0, 0), "cannot get a video frame on the graphics card")?;
+                    check(ffi::av_hwframe_get_buffer(frames.0, frame.0, 0), &format!("the {} encoder got no video frame on the graphics card", self.name))?;
                     ((*frame.0).data[0].cast::<c_void>(), (*frame.0).data[1] as usize)
                 };
                 // The views show the first picture of a texture.
@@ -349,7 +369,7 @@ fn fill(frame: &Frame, size: (u32, u32), planes: [&[u8]; 2]) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
+        D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 
@@ -384,6 +404,28 @@ mod tests {
     fn an_encoder_that_does_not_exist_is_named() {
         let error = Context::new(Kind::Nvidia, "vp9").err().unwrap();
         assert!(error.contains("vp9_nvenc"), "{error}");
+    }
+
+    #[test]
+    fn amd_gets_textures_its_encoder_can_read() {
+        let (target, shader) = (D3D11_BIND_RENDER_TARGET.0 as u32, D3D11_BIND_SHADER_RESOURCE.0 as u32);
+        assert_eq!(bind_flags(Kind::Amd), target | shader);
+        assert_eq!(bind_flags(Kind::Nvidia), target);
+    }
+
+    /// The software device has neither encoder. Windows already refuses to
+    /// make video frames on it, and Wine only fails to open the encoder.
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_hardware_encoder_that_does_not_start_says_what_to_do() {
+        let mut gpu = Gpu::create(true).unwrap();
+        for (kind, name) in [(Kind::Nvidia, "h264_nvenc"), (Kind::Amd, "h264_amf")] {
+            gpu.kind = kind;
+            let error = Encoder::new(&gpu, &Config::default(), (1280, 720), FPS).err().unwrap();
+            for part in [name, "Update the graphics driver", "another codec"] {
+                assert!(error.contains(part), "{error}");
+            }
+        }
     }
 
     fn software(size: (u32, u32)) -> (Gpu, Scaler, Encoder) {

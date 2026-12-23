@@ -1,6 +1,8 @@
 //! The graphics card a recording runs on, and the Direct3D 11 device that the
 //! capture, the scaler and the video encoder share.
 
+use std::marker::PhantomData;
+
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -122,6 +124,28 @@ fn adapters() -> Result<Vec<(IDXGIAdapter, u32)>, String> {
         .collect())
 }
 
+/// Keeps other threads off a device's context until it is dropped. The
+/// protection that `create` turns on covers single calls, not a sequence.
+/// The thread that took it has to give it back, so it cannot be sent.
+pub struct Exclusive(ID3D11Multithread, PhantomData<*const ()>);
+
+impl Exclusive {
+    pub fn new(context: &ID3D11DeviceContext) -> Result<Self, String> {
+        let multithread: ID3D11Multithread =
+            context.cast().map_err(|error| format!("cannot lock the graphics device: {error}"))?;
+        // SAFETY: the context is alive. The drop leaves what is entered here.
+        unsafe { multithread.Enter() };
+        Ok(Self(multithread, PhantomData))
+    }
+}
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        // SAFETY: entered once in `new`, on this thread.
+        unsafe { self.0.Leave() }
+    }
+}
+
 /// Name and driver version of the adapter behind `device`.
 fn describe(device: &ID3D11Device) -> windows::core::Result<(String, String)> {
     // SAFETY: the device and its adapter are alive.
@@ -144,6 +168,9 @@ fn driver_version(answer: windows::core::Result<i64>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
 
     use super::*;
@@ -161,6 +188,33 @@ mod tests {
     fn a_driver_that_does_not_answer_is_unknown() {
         assert_eq!(driver_version(Ok(0x001f_0000_000f_0e27)), "31.0.15.3623");
         assert_eq!(driver_version(Err(DXGI_ERROR_UNSUPPORTED.into())), "unknown");
+    }
+
+    /// Whether another thread gets at the context within `wait`.
+    fn free(gpu: &Gpu, wait: Duration) -> bool {
+        let (context, (sender, receiver)) = (gpu.context.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            let _exclusive = Exclusive::new(&context).unwrap();
+            let _ = sender.send(());
+        });
+        receiver.recv_timeout(wait).is_ok()
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_context_is_exclusive_until_the_guard_goes() {
+        // Long, as Wine has one lock for all devices and other tests use it.
+        const LONG: Duration = Duration::from_secs(30);
+        let gpu = Gpu::create(true).unwrap();
+        let exclusive = Exclusive::new(&gpu.context).unwrap();
+        assert!(!free(&gpu, Duration::from_millis(300)));
+        drop(exclusive);
+        assert!(free(&gpu, LONG));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _exclusive = Exclusive::new(&gpu.context).unwrap();
+            panic!("on purpose");
+        }));
+        assert!(panicked.is_err() && free(&gpu, LONG));
     }
 
     #[test]

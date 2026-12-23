@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{PCSTR, s};
 
-use crate::gpu::Gpu;
+use crate::gpu::{Exclusive, Gpu};
 use crate::window::fit;
 
 const SHADER: &str = include_str!("scale.hlsl");
@@ -225,6 +225,9 @@ impl Scaler {
     /// corner, that holds the picture. Without a picture the frame is black.
     pub fn draw(&mut self, source: Option<&ID3D11Texture2D>, content: (u32, u32), target: &Nv12) -> Result<(), String> {
         let context = &self.context;
+        // Until the state is cleared again. A driver may have threads that use
+        // the context, and one call of theirs in between spoils the frame.
+        let _exclusive = Exclusive::new(context)?;
         // SAFETY: the views belong to this context's device and the colours are
         // four floats. The encoder leaves its own state on the shared context,
         // so all of it goes before and after.
@@ -458,6 +461,27 @@ mod tests {
         let white = source(&gpu, (64, 38), |_, _| WHITE);
         let frame = drawn(&gpu, &mut scaler, (64, 64), Some(&white), (64, 38));
         check(&frame, (64, 64), |_, y| if (12..50).contains(&y) { WHITE_YUV } else { BLACK_YUV });
+    }
+
+    /// A graphics driver may use the context on a thread of its own.
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn another_thread_does_not_disturb_a_drawing() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (64, 32)).unwrap();
+        let red = source(&gpu, (64, 32), |_, _| RED);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                for _ in 0..50_000 {
+                    // SAFETY: a call without arguments on a live context.
+                    unsafe { gpu.context.ClearState() };
+                }
+            });
+            while !other.is_finished() {
+                let frame = drawn(&gpu, &mut scaler, (64, 32), Some(&red), (64, 32));
+                check(&frame, (64, 32), |_, _| RED_YUV);
+            }
+        });
     }
 
     #[test]
