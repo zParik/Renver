@@ -1,6 +1,6 @@
 [package]
 name = "nvr-input-helper"
-version = "0.1.4-alpha"
+version = "0.1.5-alpha"
 edition = "2024"
 description = "Renver: the helper that reads the keys of the input overlay"
 license = "GPL-3.0-or-later"

@@ -2,8 +2,8 @@
 
 pkgbase=renver
 pkgname=(renver renver-input-helper)
-_version=0.1.4-alpha
-# A pacman version cannot hold a hyphen. 0.1.4alpha sorts before 0.1.4.
+_version=0.1.5-alpha
+# A pacman version cannot hold a hyphen. 0.1.5alpha sorts before 0.1.5.
 pkgver=${_version/-/}
 pkgrel=1
 arch=(x86_64)

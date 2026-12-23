@@ -31,7 +31,7 @@
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Game recorder",
   "operatingSystem": "Linux",
-  "softwareVersion": "0.1.4-alpha",
+  "softwareVersion": "0.1.5-alpha",
   "softwareRequirements": "NVIDIA GPU with NVENC, PipeWire, FFmpeg",
   "downloadUrl": "https://github.com/zParik/Renver/releases",
   "releaseNotes": "https://github.com/zParik/Renver/releases",
@@ -90,7 +90,7 @@
       <h1>Clip it after it happens.</h1>
       <p class="lede">Renver is an instant-replay recorder for Linux gamers. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
       <p class="actions">
-        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.4-alpha/renver-0.1.4-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.4-alpha</span></a>
+        <a class="btn btn--primary" id="download" href="https://github.com/zParik/Renver/releases/download/v0.1.5-alpha/renver-0.1.5-alpha-x86_64-archlinux.tar.gz">Download <span data-version>0.1.5-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
     </div>
@@ -169,7 +169,7 @@
       </li>
       <li class="lane lane--discord">
         <span class="lane__name">Discord</span><span class="lane__strip"></span>
-        <span class="lane__note">The other people in a call. Off until you turn it on; until then Discord is not in your clips.</span>
+        <span class="lane__note">The other people in a call. Always its own track, never mixed into Background. Off until you turn it on; until then Discord is not in your clips.</span>
       </li>
       <li class="lane lane--mic">
         <span class="lane__name">Microphone</span><span class="lane__strip"></span>
@@ -180,10 +180,6 @@
     <h3>Input overlay</h3>
     <p>Renver can draw the keys and mouse buttons you hold into the video, with a line that shows which way the mouse moves. It covers the left half of a keyboard and a mouse with five buttons and a wheel. Your screen does not show it.</p>
     <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme. It is part of the picture, so it cannot be taken out of a saved clip. It needs the optional <a href="#key-reader">key reader</a>.</p>
-
-    <h3>Small copies</h3>
-    <p>Renver can make a copy of every clip that fits into 10, 50 or 500 MB, for the upload limit of Discord. It makes them after you close the game. Turn on Auto-compress in the settings panel, where you also choose whether the original is kept. A clip over about 30 seconds looks bad at 10 MB.</p>
-    <p>The installer can also add this to the right-click menu of Dolphin, Nautilus, Nemo and Thunar, for any video.</p>
   </div>
 </section>
 
@@ -201,6 +197,24 @@
 └── <b>Desktop</b>
     └── Replay_2026-12-24_09-02-33.mp4</pre>
     <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Clips saved while no game runs go to <code>Desktop</code>.</p>
+  </div>
+</section>
+
+<section class="band" id="compress">
+  <div class="band__text">
+    <h2>Clips that fit on Discord</h2>
+    <p>Turn on Auto-compress in the settings panel, and every clip that is too large gets a small copy that fits into 10, 50 or 500 MB. The copy goes next to the clip:</p>
+<pre class="tree">~/Videos/clips
+└── <b>Celeste</b>
+    ├── Replay_2026-12-23_20-41-17.mp4
+    └── Replay_2026-12-23_20-41-17_10MB.mp4</pre>
+    <ul class="plain">
+      <li>Copies are made after you close the game.</li>
+      <li>You choose whether the CPU or the GPU makes them, and whether the original is kept.</li>
+      <li>All audio tracks are mixed into one, because Discord plays only the first.</li>
+      <li>A clip over about 30 seconds looks bad at 10 MB. At 50 MB the limit is about 150 seconds.</li>
+    </ul>
+    <p>For any other video, right-click it in Dolphin, Nautilus, Nemo or Thunar and pick a size. The installer asks whether to add this. Nautilus also needs the package <code>nautilus-python</code>.</p>
   </div>
 </section>
 
@@ -230,8 +244,8 @@ renver-setup</code></pre>
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux.tar.gz
-cd renver-<span data-version>0.1.4-alpha</span>-x86_64-archlinux
+tar -xzf renver-<span data-version>0.1.5-alpha</span>-x86_64-archlinux.tar.gz
+cd renver-<span data-version>0.1.5-alpha</span>-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -270,7 +284,7 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
   <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
   <div class="band__text">
     <h2>Status</h2>
-    <p>Version <span data-version>0.1.4-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <p>Version <span data-version>0.1.5-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
     <ul class="plain">
       <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
       <li>No drop in frame rate has been noticed in games. It has not been benchmarked.</li>
