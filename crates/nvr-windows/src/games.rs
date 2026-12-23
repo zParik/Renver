@@ -55,12 +55,12 @@ const TOOLS: [&str; 2] = ["wallpaper64.exe", "wallpaper32.exe"];
 const TOOL_FOLDER: &str = r"\steamapps\common\steamvr\";
 
 /// A path as it is compared: Windows takes either slash and any letter case.
-fn plain(path: &str) -> String {
+pub(crate) fn plain(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
 /// Whether `path`, which is plain, is in a list of file names and full paths.
-fn listed(list: &[String], path: &str) -> bool {
+pub(crate) fn listed(list: &[String], path: &str) -> bool {
     list.iter().map(|entry| plain(entry)).any(|entry| if entry.contains('\\') { entry == path } else { path.rsplit('\\').next() == Some(&entry) })
 }
 
@@ -82,7 +82,7 @@ fn xbox_game(exe: &str) -> Option<String> {
 }
 
 /// The file name of `exe` without `.exe`.
-fn stem(exe: &str) -> String {
+pub(crate) fn stem(exe: &str) -> String {
     let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
     match file.len().checked_sub(4).and_then(|end| file.split_at_checked(end)) {
         Some((stem, ending)) if ending.eq_ignore_ascii_case(".exe") => stem.to_string(),

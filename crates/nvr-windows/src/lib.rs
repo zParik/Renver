@@ -30,6 +30,8 @@ pub mod mixer;
 pub mod processes;
 pub mod recorder;
 pub mod scale;
+pub mod session;
+pub mod settings;
 pub mod sources;
 pub mod video;
 pub mod wasapi;

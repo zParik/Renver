@@ -41,7 +41,17 @@ const LONGEST_GAP_SECS: i64 = 5;
 /// How often late frames are logged, at most.
 const REPORT_EVERY: Duration = Duration::from_secs(60);
 
-const FROZEN: &str = "The game's picture stands still. Set the game to borderless mode, so that Renver can record it.";
+/// What helps against exclusive fullscreen, the usual reason for no picture.
+pub(crate) const BORDERLESS: &str = "Set the game to borderless mode, so that Renver can record it.";
+
+/// What to tell the player about a game that gives no new pictures. `captured`
+/// tells whether it ever gave one.
+pub(crate) fn hint(captured: bool) -> &'static str {
+    match captured {
+        true => "The game's picture stands still. Set the game to borderless mode, so that Renver can record it.",
+        false => "Renver gets no picture from the game. Set the game to borderless mode, so that Renver can record it.",
+    }
+}
 
 /// What a clip needs to know about the video.
 pub struct VideoInfo {
@@ -384,11 +394,11 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
             shared.frozen.store(false, Ordering::Relaxed);
         }
         if let Some(Alert::Frozen) = health.on_tick(elapsed, is_new, source.focused()) {
-            log!("the game's picture stands still");
+            log!("no new picture from the game, {}", if picture.is_some() { "the last one stands still" } else { "and none before" });
             shared.frozen.store(true, Ordering::Relaxed);
             if !told {
                 told = true;
-                tell(FROZEN);
+                tell(hint(picture.is_some()));
             }
         }
     }
@@ -399,7 +409,13 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
 mod tests {
     use std::time::Duration;
 
-    use super::{Alert, Health, Pace, capped_fps, due, in_game, slept, tick_at};
+    use super::{Alert, BORDERLESS, Health, Pace, capped_fps, due, hint, in_game, slept, tick_at};
+
+    #[test]
+    fn a_picture_that_never_came_does_not_stand_still() {
+        assert!(hint(true).contains("stands still") && hint(true).ends_with(BORDERLESS));
+        assert!(!hint(false).contains("still") && hint(false).ends_with(BORDERLESS));
+    }
 
     #[test]
     fn a_still_picture_is_reported_once_and_only_with_focus() {

@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -71,10 +72,38 @@ fn details(pid: u32, path: &mut [u16]) -> (u64, Option<String>) {
     // call replaces it with the length of what it wrote.
     unsafe {
         let known = GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
-        let created = if known { u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime) } else { 0 };
+        let created = if known { units(created) } else { 0 };
         let named = QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).is_ok();
         (created, named.then(|| String::from_utf16_lossy(&path[..len as usize])))
     }
+}
+
+/// A process that is kept open, so that Windows gives its id to no other.
+pub struct Held(Owned<HANDLE>);
+
+impl Held {
+    /// `None` if it has ended since it was listed, or cannot be opened.
+    pub fn open(process: &Process) -> Option<Self> {
+        // SAFETY: the handle is closed when dropped.
+        let held = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process.pid).map(|handle| Self(Owned::new(handle))) }.ok()?;
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: the process is open, and the call fills in the four times.
+        unsafe { GetProcessTimes(*held.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+        // Another process may have got the id since then.
+        (units(created) == process.created && held.runs()).then_some(held)
+    }
+
+    pub fn runs(&self) -> bool {
+        // Not by the exit code: a process may end with the one that stands for
+        // a running process.
+        // SAFETY: the process is open, and the call does not wait.
+        unsafe { WaitForSingleObject(*self.0, 0) == WAIT_TIMEOUT }
+    }
+}
+
+/// A time in units of 100 ns.
+fn units(time: FILETIME) -> u64 {
+    u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
 }
 
 /// Which process started which.
@@ -177,9 +206,11 @@ fn covers(area: &RECT, monitor: &RECT) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+
     use windows::Win32::Foundation::RECT;
 
-    use super::{Process, Tree, class_of, covers, list};
+    use super::{Held, Process, Tree, class_of, covers, list};
 
     fn process(pid: u32, parent: u32, created: u64) -> Process {
         Process { pid, parent, created, exe: String::new() }
@@ -228,6 +259,32 @@ mod tests {
         let found = processes.iter().find(|process| process.pid == own).unwrap();
         assert_eq!(found.exe.to_lowercase(), std::env::current_exe().unwrap().to_str().unwrap().to_lowercase());
         assert_ne!(found.created, 0);
+    }
+
+    #[test]
+    fn a_held_process_is_noticed_when_it_ends() {
+        // Waits for its standard input.
+        let mut child = Command::new("cmd.exe").args(["/c", "set /p x="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let listed = list().into_iter().find(|process| process.pid == child.id());
+        let held = listed.as_ref().and_then(Held::open);
+        let runs = held.as_ref().is_some_and(Held::runs);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(runs);
+        assert!(!held.unwrap().runs());
+        // Its id is no way back to it, nor is one that began at another time.
+        assert!(Held::open(&listed.unwrap()).is_none());
+        let own = list().into_iter().find(|process| process.pid == std::process::id()).unwrap();
+        assert!(Held::open(&Process { created: own.created + 1, ..own }).is_none());
+    }
+
+    #[test]
+    fn a_process_that_ends_with_the_code_of_a_running_one_has_ended() {
+        let mut child = Command::new("cmd.exe").args(["/c", "set /p x= & exit 259"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let held = list().iter().find(|process| process.pid == child.id()).and_then(Held::open);
+        drop(child.stdin.take());
+        assert_eq!(child.wait().unwrap().code(), Some(259));
+        assert!(!held.unwrap().runs());
     }
 
     #[test]

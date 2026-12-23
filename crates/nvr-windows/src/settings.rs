@@ -1,0 +1,431 @@
+//! The config file while the program runs: read again when it changes, and
+//! written when the player adds a program to it.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use toml_edit::{Array, DocumentMut, RawString, Value};
+
+use crate::config::Config;
+use crate::games::{listed, plain};
+
+/// Some editors put it at the start of a file. TOML does not know it.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Changes when a file does. `None` for a file that does not exist.
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+pub struct Settings {
+    /// The last good settings, or the defaults.
+    pub config: Config,
+    path: PathBuf,
+    /// The file as it was when it was last read.
+    seen: Option<Stamp>,
+    /// How many times in a row the file was out of reach.
+    misses: u32,
+}
+
+impl Settings {
+    pub fn new(path: PathBuf) -> Self {
+        Self { config: Config::default(), path, seen: None, misses: 0 }
+    }
+
+    /// Reads the file if it changed. `None` when there is nothing new. An error
+    /// is returned once, and the settings stay as they were.
+    pub fn refresh(&mut self) -> Option<Result<(), String>> {
+        let stamp = stamp(&self.path);
+        if self.seen == Some(stamp) {
+            return None;
+        }
+        let text = match (stamp, read(&self.path)) {
+            // An editor that saves the file can lock it or take it away for a
+            // moment, so the next look decides.
+            (None, _) if self.seen.is_some_and(|seen| seen.is_some()) && self.misses == 0 => {
+                self.misses = 1;
+                return None;
+            }
+            (_, Err(Unread::Blocked(error))) => {
+                self.misses += 1;
+                return (self.misses == 2).then_some(Err(error));
+            }
+            (_, Err(Unread::Encoding(error))) => Err(error),
+            (_, Ok(text)) => Ok(text),
+        };
+        (self.seen, self.misses) = (Some(stamp), 0);
+        let parsed = text.and_then(|text| Config::parse(without_mark(&text)).map_err(|error| self.named(error)));
+        Some(parsed.map(|config| self.config = config))
+    }
+
+    /// Adds a program to `games` in the file and takes it out of `not_games`.
+    /// A file that cannot be understood stays as it is.
+    pub fn always_record(&self, exe: &str) -> Result<(), String> {
+        let text = read(&self.path).map_err(|(Unread::Blocked(error) | Unread::Encoding(error))| error)?;
+        let bare = without_mark(&text);
+        let changed = with_game(bare, exe).map_err(|error| self.named(error))?;
+        if changed == bare {
+            return Ok(());
+        }
+        let mark = &text[..text.len() - bare.len()];
+        let partial = self.path.with_extension("toml.partial");
+        // Renamed when complete, so that a full disk does not cost the file.
+        let written = fs::create_dir_all(self.path.parent().unwrap_or(Path::new("")))
+            .and_then(|()| fs::write(&partial, format!("{mark}{changed}")))
+            .and_then(|()| fs::rename(&partial, &self.path));
+        written.map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            self.named(error.to_string())
+        })
+    }
+
+    fn named(&self, error: String) -> String {
+        format!("{}: {error}", self.path.display())
+    }
+}
+
+/// Settings in use that only the Linux version has, as the file names them.
+pub fn ignored(config: &Config) -> Vec<&'static str> {
+    let all = [(config.always(), "record = \"always\""), (config.compress, "compress"), (config.input_overlay, "input_overlay")];
+    all.into_iter().filter(|(used, _)| *used).map(|(_, name)| name).collect()
+}
+
+fn stamp(path: &Path) -> Stamp {
+    match fs::metadata(path) {
+        Ok(file) => Some((file.modified().ok(), file.len())),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        // There is something, and `read` will say why it is out of reach.
+        Err(_) => Some((None, 0)),
+    }
+}
+
+enum Unread {
+    /// Another program may have locked it, which passes.
+    Blocked(String),
+    Encoding(String),
+}
+
+/// The text of the file, empty if there is none.
+fn read(path: &Path) -> Result<String, Unread> {
+    match fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| Unread::Encoding(format!("{}: save the file as UTF-8", path.display()))),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(Unread::Blocked(format!("{}: {error}", path.display()))),
+    }
+}
+
+fn without_mark(text: &str) -> &str {
+    text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
+}
+
+/// The config file `text` with `exe` in `games` and without the entries of
+/// `not_games` that name it.
+fn with_game(text: &str, exe: &str) -> Result<String, String> {
+    let mut expected = Config::parse(text)?;
+    let path = plain(exe);
+    let names_it = |entry: &str| listed(&[entry.to_string()], &path);
+    let (known, unwanted) = (expected.games.iter().any(|entry| names_it(entry)), expected.not_games.iter().any(|entry| names_it(entry)));
+    if known && !unwanted {
+        return Ok(text.to_string());
+    }
+
+    let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| error.to_string())?;
+    if unwanted {
+        expected.not_games.retain(|entry| !names_it(entry));
+        if let Some(list) = document.get_mut("not_games").and_then(|item| item.as_array_mut()) {
+            edit(list, |entries| entries.remove_all(names_it));
+        }
+    }
+    if !known {
+        expected.games.push(exe.to_string());
+        match document.get_mut("games").and_then(|item| item.as_array_mut()) {
+            Some(list) => edit(list, |entries| entries.push(exe)),
+            None => document["games"] = toml_edit::value(Array::from_iter([exe])),
+        }
+    }
+    let mut changed = document.to_string();
+    // The library writes its own line ends.
+    if text.contains("\r\n") {
+        changed = changed.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    match Config::parse(&changed) {
+        Ok(written) if written == expected => Ok(changed),
+        Ok(_) => Err("the settings did not survive being written".to_string()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A list in the file: each entry with the space and comments before it, and
+/// those before the closing bracket.
+struct Entries {
+    list: Vec<(String, Value)>,
+    end: String,
+}
+
+/// Changes a list. The library keeps a comment with the entry after it, and
+/// would drop or misplace those beside the entry that changes.
+fn edit(array: &mut Array, change: impl FnOnce(&mut Entries)) {
+    let raw = |text: Option<&RawString>| text.and_then(RawString::as_str).unwrap_or_default().to_string();
+    let mut entries = Entries { list: Vec::new(), end: String::new() };
+    let mut before = String::new();
+    for value in array.iter() {
+        before += &raw(value.decor().prefix());
+        entries.list.push((std::mem::take(&mut before), value.clone()));
+        before = raw(value.decor().suffix());
+    }
+    entries.end = before + &raw(Some(array.trailing()));
+    let comma = array.trailing_comma();
+
+    change(&mut entries);
+    array.clear();
+    for (before, mut value) in entries.list {
+        *value.decor_mut() = toml_edit::Decor::new(before, "");
+        array.push_formatted(value);
+    }
+    array.set_trailing_comma(comma && !array.is_empty());
+    array.set_trailing(entries.end);
+}
+
+impl Entries {
+    fn remove_all(&mut self, unwanted: impl Fn(&str) -> bool) {
+        while let Some(at) = self.list.iter().position(|(_, value)| value.as_str().is_some_and(&unwanted)) {
+            let (before, _) = self.list.remove(at);
+            let last = at == self.list.len();
+            let after = if last { &mut self.end } else { &mut self.list[at].0 };
+            *after = match (before.contains('#'), after.contains('#')) {
+                (_, true) => before + after,
+                // Up to the end of the comment's line.
+                (true, false) if last => before.trim_end_matches([' ', '\t']).to_string(),
+                (false, false) if last => continue,
+                _ => before,
+            };
+        }
+    }
+
+    fn push(&mut self, entry: &str) {
+        let before = match self.end.rfind('\n') {
+            Some(line) => {
+                let indent = self.list.iter().rev().find_map(|(before, _)| before.rsplit_once('\n')).map_or("    ", |(_, indent)| indent);
+                let before = format!("{}{indent}", &self.end[..=line]);
+                self.end.replace_range(..line, "");
+                before
+            }
+            None if self.list.is_empty() => String::new(),
+            None => " ".to_string(),
+        };
+        self.list.push((before, entry.into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{Settings, ignored, with_game};
+    use crate::config::Config;
+
+    const OSU: &str = r"C:\Games\osu!\osu!.exe";
+
+    /// A folder of its own for one test, removed with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("renver-settings-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn settings(&self) -> Settings {
+            Settings::new(self.0.join("Renver").join("config.toml"))
+        }
+
+        fn write(&self, text: impl AsRef<[u8]>) {
+            fs::create_dir_all(self.0.join("Renver")).unwrap();
+            fs::write(self.0.join("Renver").join("config.toml"), text).unwrap();
+        }
+
+        fn read(&self) -> String {
+            fs::read_to_string(self.0.join("Renver").join("config.toml")).unwrap()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_byte_order_mark_is_read() {
+        let folder = Folder::new("mark");
+        folder.write("\u{feff}fps = 30\n");
+        let mut settings = folder.settings();
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config.fps, 30);
+    }
+
+    #[test]
+    fn a_missing_file_means_defaults() {
+        let folder = Folder::new("missing");
+        let mut settings = folder.settings();
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config, Config::default());
+        assert_eq!(settings.refresh(), None);
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_when_it_changed() {
+        let folder = Folder::new("changed");
+        folder.write("fps = 30\n");
+        let mut settings = folder.settings();
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.refresh(), None);
+        folder.write("fps = 120\n");
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config.fps, 120);
+    }
+
+    #[test]
+    fn a_broken_file_is_reported_once_and_the_last_good_settings_stay() {
+        let folder = Folder::new("broken");
+        folder.write("fps = \n");
+        let mut settings = folder.settings();
+        assert!(settings.refresh().unwrap().is_err());
+        assert_eq!(settings.refresh(), None);
+        assert_eq!(settings.config, Config::default());
+
+        folder.write("fps = 30\n");
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        folder.write("fps = 1000\n");
+        let error = settings.refresh().unwrap().unwrap_err();
+        assert!(error.contains("config.toml") && error.contains("fps must be between 1 and 240, not 1000"), "{error}");
+        assert_eq!(settings.refresh(), None);
+        assert_eq!(settings.config.fps, 30);
+    }
+
+    #[test]
+    fn a_file_in_another_encoding_is_reported() {
+        let folder = Folder::new("encoding");
+        folder.write([0xff, 0xfe, b'f', 0, b'p', 0]);
+        let error = folder.settings().refresh().unwrap().unwrap_err();
+        assert!(error.contains("UTF-8"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported_once_and_tried_again() {
+        let folder = Folder::new("blocked");
+        // A folder in its place cannot be read, like a file that another
+        // program has locked.
+        fs::create_dir_all(folder.0.join("Renver").join("config.toml")).unwrap();
+        let mut settings = folder.settings();
+        // The first time it may be an editor that saves it at this moment.
+        assert_eq!(settings.refresh(), None);
+        assert!(settings.refresh().unwrap().is_err());
+        assert_eq!(settings.refresh(), None);
+        fs::remove_dir(folder.0.join("Renver").join("config.toml")).unwrap();
+        folder.write("fps = 30\n");
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config.fps, 30);
+    }
+
+    #[test]
+    fn settings_without_effect_on_windows_are_named() {
+        assert_eq!(ignored(&Config::default()), Vec::<&str>::new());
+        let config = Config { record: "always".to_string(), compress: true, input_overlay: true, ..Config::default() };
+        assert_eq!(ignored(&config), ["record = \"always\"", "compress", "input_overlay"]);
+    }
+
+    #[test]
+    fn a_program_is_added_and_the_rest_of_the_file_stays() {
+        let text = "# mine\nfps = 30 # enough\n\ngames = [\"a.exe\"] # odd ones\nnot_games = [\"b.exe\"]\n# end\n";
+        let expected = "# mine\nfps = 30 # enough\n\ngames = [\"a.exe\", 'C:\\Games\\osu!\\osu!.exe'] # odd ones\nnot_games = [\"b.exe\"]\n# end\n";
+        assert_eq!(with_game(text, OSU).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_list_over_several_lines_keeps_each_comment_at_its_entry() {
+        for comma in [",", ""] {
+            let text = format!("games = [\n    \"a.exe\", # first\n    \"b.exe\"{comma} # second\n]\n");
+            let expected = format!("games = [\n    \"a.exe\", # first\n    \"b.exe\", # second\n    'C:\\Games\\osu!\\osu!.exe'{comma}\n]\n");
+            assert_eq!(with_game(&text, OSU).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_program_is_taken_out_of_not_games_by_name_and_by_path() {
+        let text = "not_games = [\"OSU!.exe\", \"b.exe\", 'c:/games/osu!/osu!.exe', 'D:\\osu!.exe']\n";
+        let config = Config::parse(&with_game(text, OSU).unwrap()).unwrap();
+        assert_eq!(config.not_games, ["b.exe", r"D:\osu!.exe"]);
+        assert_eq!(config.games, [OSU]);
+    }
+
+    #[test]
+    fn comments_stay_when_an_entry_beside_them_goes() {
+        let text = "not_games = [\n  \"a.exe\", # about a\n  \"osu!.exe\", # about osu\n  \"b.exe\", # about b\n]\n";
+        let changed = with_game(text, OSU).unwrap();
+        for comment in ["# about a", "# about osu", "# about b"] {
+            assert!(changed.contains(comment), "{changed}");
+        }
+        assert_eq!(Config::parse(&changed).unwrap().not_games, ["a.exe", "b.exe"]);
+
+        // On a line of its own, before an entry on the same line as the next.
+        for text in ["not_games = [\"a.exe\", # why\n \"osu!.exe\", \"b.exe\"]\n", "not_games = [ # why\n \"osu!.exe\"]\n", "not_games = [\n  \"osu!.exe\", # why\n]\n"] {
+            let changed = with_game(text, OSU).unwrap();
+            assert!(changed.contains("# why") && !Config::parse(&changed).unwrap().not_games.contains(&"osu!.exe".to_string()), "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_listed_already_is_not_listed_twice() {
+        for text in ["games = [\"osu!.exe\"]\n", "games = ['c:\\games\\osu!\\OSU!.exe']\n"] {
+            assert_eq!(with_game(text, OSU).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn windows_line_ends_stay() {
+        let changed = with_game("# mine\r\nfps = 30\r\n", OSU).unwrap();
+        assert_eq!(changed, "# mine\r\nfps = 30\r\ngames = ['C:\\Games\\osu!\\osu!.exe']\r\n");
+    }
+
+    #[test]
+    fn a_missing_file_is_created_with_the_program() {
+        let folder = Folder::new("create");
+        let mut settings = folder.settings();
+        settings.always_record(OSU).unwrap();
+        assert_eq!(settings.refresh(), Some(Ok(())));
+        assert_eq!(settings.config, Config { games: vec![OSU.to_string()], ..Config::default() });
+    }
+
+    #[test]
+    fn a_file_with_a_byte_order_mark_keeps_it() {
+        let folder = Folder::new("keep-mark");
+        folder.write("\u{feff}fps = 30\n");
+        folder.settings().always_record(OSU).unwrap();
+        assert!(folder.read().starts_with("\u{feff}fps = 30\n"));
+    }
+
+    #[test]
+    fn a_broken_file_is_left_alone() {
+        let folder = Folder::new("alone");
+        for text in ["fps = \n", "games = \"a.exe\"\n"] {
+            folder.write(text);
+            let error = folder.settings().always_record(OSU).unwrap_err();
+            assert!(error.contains("config.toml"), "{error}");
+            assert_eq!(folder.read(), text);
+        }
+        assert_eq!(fs::read_dir(folder.0.join("Renver")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_is_an_error() {
+        let folder = Folder::new("unwritable");
+        // A file where the folder should be.
+        fs::write(folder.0.join("Renver"), "").unwrap();
+        assert!(folder.settings().always_record(OSU).is_err());
+        assert_eq!(fs::read(folder.0.join("Renver")).unwrap(), b"");
+    }
+}
