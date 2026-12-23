@@ -1,5 +1,6 @@
 //! Turns the picture of a window into a frame for the video encoder: scaled to
-//! fit, centred on black, and in NV12 with the limited range of BT.709.
+//! fit, centred on black, and in NV12 with the limited range of BT.709. The
+//! input overlay is laid over it.
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D11_SRV_DIMENSION_TEXTURE2D, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
@@ -160,10 +161,59 @@ struct Content {
     last: [f32; 2],
 }
 
+/// What it takes to blend a picture into the planes of a frame.
+struct Ink {
+    luma: ID3D11PixelShader,
+    chroma: ID3D11PixelShader,
+    blend: ID3D11BlendState,
+}
+
+impl Ink {
+    fn new(device: &ID3D11Device) -> Result<Self, String> {
+        let fail = |error: windows::core::Error| format!("cannot prepare the input overlay: {error}");
+        let (luma_code, chroma_code) = (compile(SHADER, s!("over_luma"), s!("ps_5_0"))?, compile(SHADER, s!("over_chroma"), s!("ps_5_0"))?);
+        let mut desc = D3D11_BLEND_DESC::default();
+        desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let (mut luma, mut chroma, mut blend) = (None, None, None);
+        // SAFETY: the shader code is what the compiler returned, the
+        // description is complete and the out pointers valid.
+        unsafe {
+            device.CreatePixelShader(&luma_code, None, Some(&mut luma)).map_err(fail)?;
+            device.CreatePixelShader(&chroma_code, None, Some(&mut chroma)).map_err(fail)?;
+            device.CreateBlendState(&desc, Some(&mut blend)).map_err(fail)?;
+        }
+        let missing = "the graphics driver returned no object for the input overlay";
+        Ok(Self { luma: luma.ok_or(missing)?, chroma: chroma.ok_or(missing)?, blend: blend.ok_or(missing)? })
+    }
+}
+
+/// The picture that `Scaler::draw_over` lays over frames.
+struct Layer {
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    size: (u32, u32),
+}
+
 pub struct Scaler {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    size: (u32, u32),
+    pub size: (u32, u32),
+    /// Empty until something is first laid over a frame.
+    ink: Option<Ink>,
+    layer: Option<Layer>,
+    /// Where the layer goes in the next frame, if it does.
+    over: Option<(u32, u32)>,
+    /// Why nothing could be laid over the frame.
+    pub problem: Option<String>,
     vertex: ID3D11VertexShader,
     luma: ID3D11PixelShader,
     chroma: ID3D11PixelShader,
@@ -213,6 +263,10 @@ impl Scaler {
             device: gpu.device.clone(),
             context: gpu.context.clone(),
             size,
+            ink: None,
+            layer: None,
+            over: None,
+            problem: None,
             vertex: vertex.ok_or(missing)?,
             luma: luma.ok_or(missing)?,
             chroma: chroma.ok_or(missing)?,
@@ -221,9 +275,64 @@ impl Scaler {
         })
     }
 
+    /// Lays a picture of `size` pixels over the next frame, with its top left
+    /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
+    /// byte. Without them the picture of the last call is used again. What goes
+    /// wrong is left in `problem`, and the frame comes without the picture.
+    pub fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
+        if let Some(pixels) = pixels {
+            self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32)).err();
+            if self.problem.is_some() {
+                self.layer = None;
+            }
+        }
+        // An even corner, so that a chroma pixel covers four of the layer.
+        self.over = self.layer.as_ref().map(|_| (at.0.max(0) as u32 & !1, at.1.max(0) as u32 & !1));
+    }
+
+    fn upload(&mut self, pixels: &[u32], size: (u32, u32)) -> Result<(), String> {
+        assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
+        if self.ink.is_none() {
+            self.ink = Some(Ink::new(&self.device)?);
+        }
+        if self.layer.as_ref().is_none_or(|layer| layer.size != size) {
+            self.layer = Some(self.new_layer(size)?);
+        }
+        let Some(layer) = &self.layer else { return Ok(()) };
+        let _exclusive = Exclusive::new(&self.context)?;
+        // SAFETY: the texture has `size`, and the assertion says that `pixels`
+        // has as many rows of that length.
+        unsafe { self.context.UpdateSubresource(&layer.texture, 0, None, pixels.as_ptr().cast(), size.0 * 4, 0) };
+        Ok(())
+    }
+
+    fn new_layer(&self, size: (u32, u32)) -> Result<Layer, String> {
+        let fail = |error: windows::core::Error| format!("cannot keep the input overlay on the graphics card: {error}");
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let (mut texture, mut view) = (None, None);
+        let missing = "the graphics driver returned no texture for the input overlay";
+        // SAFETY: the description and the out pointers are valid.
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(fail)?;
+        let texture = texture.ok_or(missing)?;
+        // SAFETY: as above. The view is of the whole texture.
+        unsafe { self.device.CreateShaderResourceView(&texture, None, Some(&mut view)) }.map_err(fail)?;
+        Ok(Layer { texture, view: view.ok_or(missing)?, size })
+    }
+
     /// Draws one frame. `content` is the part of `source`, from its top left
     /// corner, that holds the picture. Without a picture the frame is black.
     pub fn draw(&mut self, source: Option<&ID3D11Texture2D>, content: (u32, u32), target: &Nv12) -> Result<(), String> {
+        let over = self.over.take();
         let context = &self.context;
         // Until the state is cleared again. A driver may have threads that use
         // the context, and one call of theirs in between spoils the frame.
@@ -288,6 +397,24 @@ impl Scaler {
                 context.RSSetViewports(Some(&[viewport(scale)]));
                 context.PSSetShader(shader, None);
                 context.Draw(3, 0);
+            }
+            if let (Some(at), Some(layer), Some(ink)) = (over, &self.layer, &self.ink) {
+                context.PSSetShaderResources(0, Some(&[Some(layer.view.clone())]));
+                context.OMSetBlendState(&ink.blend, None, u32::MAX);
+                for (plane, shader, scale) in [(&target.luma, &ink.luma, 1.0), (&target.chroma, &ink.chroma, 0.5)] {
+                    let place = D3D11_VIEWPORT {
+                        TopLeftX: at.0 as f32 * scale,
+                        TopLeftY: at.1 as f32 * scale,
+                        Width: layer.size.0 as f32 * scale,
+                        Height: layer.size.1 as f32 * scale,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    context.OMSetRenderTargets(Some(&[Some(plane.clone())]), None);
+                    context.RSSetViewports(Some(&[place]));
+                    context.PSSetShader(shader, None);
+                    context.Draw(3, 0);
+                }
             }
             // Lets go of the source and the frame.
             context.ClearState();
@@ -517,6 +644,41 @@ mod tests {
         let texture = source(&gpu, (40, 24), |x, y| if x < 16 && y < 8 { WHITE } else { RED });
         let frame = drawn(&gpu, &mut scaler, (128, 64), Some(&texture), (16, 8));
         check(&frame, (128, 64), |_, _| WHITE_YUV);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_layer_is_blended_where_it_belongs_and_for_one_frame() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (64, 32)).unwrap();
+        let texture = source(&gpu, (64, 32), |_, _| RED);
+        // Solid white, nothing, and half black: each four pixels wide.
+        let layer: Vec<u32> = (0..12 * 6).map(|at| [0xffff_ffff, 0, 0x8000_0000][at % 12 / 4]).collect();
+        // Half of the red that the test for red alone expects.
+        let dark = [16 + (63 - 16) / 2, 128 - (128 - 102) / 2, 128 + (240 - 128) / 2];
+        let expected = |x: u32, y: u32| match x.wrapping_sub(20) / 4 {
+            _ if !(10..16).contains(&y) => RED_YUV,
+            0 => WHITE_YUV,
+            2 => dark,
+            _ => RED_YUV,
+        };
+        scaler.draw_over(Some(&layer), (12, 6), (20, 10));
+        check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
+        // Without a call there is no layer, and with one it is still known.
+        check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), |_, _| RED_YUV);
+        scaler.draw_over(None, (12, 6), (20, 10));
+        check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
+        assert_eq!(scaler.problem, None);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn a_frame_without_an_overlay_prepares_nothing_for_it() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (64, 32)).unwrap();
+        let texture = source(&gpu, (64, 32), |_, _| RED);
+        drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32));
+        assert!(scaler.ink.is_none() && scaler.layer.is_none());
     }
 
     #[test]

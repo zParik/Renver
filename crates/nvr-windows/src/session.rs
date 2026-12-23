@@ -75,6 +75,8 @@ pub struct State {
     /// The settings of the config file, and those a recording runs with.
     pub config: Config,
     pub applied: Config,
+    /// Why the clips have no input overlay although it is on.
+    pub input_problem: Option<String>,
     /// The program that is recorded, or about to be.
     pub program: Option<Recorded>,
     /// `games` of the config file.
@@ -544,10 +546,12 @@ impl Session {
         }
     }
 
-    /// Gives a running recording the buffer length of the config file.
+    /// Gives a running recording the buffer length and the input overlay of the
+    /// config file.
     fn fit_buffer(&mut self) {
         if let Stage::Running(recorder) = &mut self.stage {
             recorder.set_window(self.settings.config.duration_secs);
+            recorder.set_input_overlay(&self.settings.config);
         }
     }
 
@@ -693,6 +697,7 @@ impl Session {
             buffered: recorder.map(Recorder::buffered),
             config: config.clone(),
             applied: recorder.map_or(config, |_| &self.recorded_with).clone(),
+            input_problem: recorder.and_then(Recorder::input_problem),
             program,
             games: config.games.clone(),
             clips: paths::clips(config),

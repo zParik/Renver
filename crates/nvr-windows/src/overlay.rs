@@ -5,7 +5,7 @@
 // The shared files also serve Linux, so not all of each is used here.
 #[allow(dead_code)]
 #[path = "../../nvr/src/overlay/canvas.rs"]
-mod canvas;
+pub(crate) mod canvas;
 #[allow(dead_code)]
 #[path = "../../nvr/src/overlay/panel.rs"]
 mod panel;
@@ -362,6 +362,8 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         record: Some(state.config.record.clone()),
         buffered: state.buffered,
         capture: Some(true),
+        inputs: Some(true),
+        input_problem: state.input_problem.clone(),
         picked: picked.map(|program| program.name.clone()),
         window: below.filter(|_| picked.is_none()).map(|(window, name, _)| (window, name.clone())),
         remembered,

@@ -43,3 +43,18 @@ float4 chroma(Pixel pixel) : SV_Target {
     float2 difference = float2(rgb.b - y, rgb.r - y) / float2(1.8556, 1.5748);
     return float4((128 + 224 * difference) / 255, 0, 1);
 }
+
+// A picture laid over the frame, with colours that are premultiplied by their
+// alpha. The offsets of the limited range are too, so that blending two values
+// gives the value of the blended colour.
+float4 over_luma(Pixel pixel) : SV_Target {
+    float4 over = source.Sample(bilinear, pixel.place);
+    return float4((16 * over.a + 219 * dot(over.rgb, WEIGHTS)) / 255, 0, 0, over.a);
+}
+
+float4 over_chroma(Pixel pixel) : SV_Target {
+    float4 over = source.Sample(bilinear, pixel.place);
+    float y = dot(over.rgb, WEIGHTS);
+    float2 difference = float2(over.b - y, over.r - y) / float2(1.8556, 1.5748);
+    return float4((128 * over.a + 224 * difference) / 255, 0, over.a);
+}

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::config::{Config, Track};
+use crate::config::{Config, Theme, Track};
 use crate::ring::Ring;
 use crate::video::VideoInfo;
 use crate::{audio, ffi, log, mux, paths, video};
@@ -32,8 +32,13 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// Time zero of every timestamp in the ring.
     pub start: Instant,
-    /// The game's processes, whose windows are recorded.
-    pub target: Mutex<Vec<u32>>,
+    /// The game's processes, whose windows are recorded. What reads the keys
+    /// has it too.
+    pub target: Arc<Mutex<Vec<u32>>>,
+    /// `Config::input_overlay`. `None` while it is off.
+    pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
+    /// Why there is no input overlay although it is on.
+    pub input_problem: Mutex<Option<String>>,
     /// The window that is captured at the moment, 0 for none.
     pub window: AtomicIsize,
     /// A window has delivered a picture. Until then all frames are black.
@@ -52,7 +57,9 @@ impl Shared {
             ring: Mutex::new(Ring::new(window_secs, audio_tracks)),
             stop: AtomicBool::new(false),
             start: Instant::now(),
-            target: Mutex::new(game.to_vec()),
+            target: Arc::new(Mutex::new(game.to_vec())),
+            input_overlay: Mutex::new(None),
+            input_problem: Mutex::new(None),
             window: AtomicIsize::new(0),
             has_picture: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
@@ -115,6 +122,7 @@ impl Recorder {
     pub fn start(config: &Config, game: &[u32], tell: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self, String> {
         let tracks = config.audio_tracks.clone();
         let shared = Arc::new(Shared::new(config.duration_secs, tracks.len(), game));
+        *shared.input_overlay.lock().unwrap() = config.input_overlay();
         let mut threads = Vec::new();
         let streams = (|| {
             let video = {
@@ -151,6 +159,15 @@ impl Recorder {
     /// Changes which processes are the game, when it starts or ends some.
     pub fn set_game(&self, game: &[u32]) {
         *self.shared.target.lock().unwrap() = game.to_vec();
+    }
+
+    /// Turns the input overlay on or off, moves it or changes its theme.
+    pub fn set_input_overlay(&self, config: &Config) {
+        *self.shared.input_overlay.lock().unwrap() = config.input_overlay();
+    }
+
+    pub fn input_problem(&self) -> Option<String> {
+        self.shared.input_problem.lock().unwrap().clone()
     }
 
     /// False once the recording has ended and the session should be discarded.

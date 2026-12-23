@@ -22,6 +22,7 @@ use crate::capture::Capture;
 use crate::config::Config;
 use crate::encode::Encoder;
 use crate::gpu::Gpu;
+use crate::inputs;
 use crate::log;
 use crate::processes;
 use crate::recorder::{CodecParams, Shared};
@@ -348,10 +349,22 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
     result
 }
 
+/// Leaves word for the panel why there is no input overlay, if there is none.
+fn note_problem(shared: &Shared, problem: Option<String>) {
+    let mut told = shared.input_problem.lock().unwrap();
+    if *told != problem {
+        if let Some(problem) = &problem {
+            log!("no input overlay: {problem}");
+        }
+        *told = problem;
+    }
+}
+
 /// Records until `stop` is set or something fails.
 fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, tell: &dyn Fn(&str), pace: &mut Pace) -> Result<(), String> {
     let (shared, fps) = (source.shared, source.fps);
     let mut health = Health::default();
+    let mut inputs = inputs::Overlay::new(scaler.size.0, scaler.size.1);
     let mut told = false;
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
@@ -380,6 +393,16 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         let is_new = new.is_some();
         // Without a new picture the last one is encoded again.
         picture = new.or(picture);
+        // Nothing here fails the frame: a clip without the keys beats none.
+        let overlay = *shared.input_overlay.lock().unwrap();
+        // Without a picture of the game there is nothing to read keys for.
+        let overlay = overlay.filter(|_| picture.is_some());
+        let mut problem = inputs.follow(overlay.is_some(), &shared.target);
+        if let Some((position, theme)) = overlay {
+            inputs.draw(&mut scaler, position, theme, None);
+            problem = problem.or_else(|| scaler.problem.clone());
+        }
+        note_problem(shared, problem);
         encoder.encode(
             tick,
             |frame| match &picture {

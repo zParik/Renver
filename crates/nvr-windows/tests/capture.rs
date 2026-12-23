@@ -10,11 +10,15 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use common::{Folder, PATIENCE, TestWindow, alone};
-use nvr_windows::config::Config;
+use nvr_windows::config::{Config, Theme};
 use nvr_windows::ffi::{self, check};
 use nvr_windows::log;
+use nvr_windows::processes;
 use nvr_windows::recorder::Recorder;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
 
 /// The colours of `examples/test-window.rs`, in its order.
 const COLOURS: [[f64; 3]; 6] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
@@ -39,6 +43,11 @@ struct Clip {
 /// Records the test window for five seconds and reads the clip. Also returns
 /// how many windows were captured one after the other.
 fn record(args: &[&str]) -> (Clip, usize) {
+    record_while(args, Config::default(), |_| std::thread::sleep(LENGTH))
+}
+
+/// As `record`, for as long as `during` takes with the window's process.
+fn record_while(args: &[&str], config: Config, during: impl FnOnce(u32)) -> (Clip, usize) {
     let _alone = alone();
     // For the size of the test window in real pixels.
     // SAFETY: concerns this thread only, which ends with the test.
@@ -46,13 +55,13 @@ fn record(args: &[&str]) -> (Clip, usize) {
     let folder = Folder::new("capture");
     log::init(&folder.0.join("renver.log"));
     let mut window = TestWindow::open(&common::test_window(), args);
-    let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..Config::default() };
+    let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..config };
 
     let recorder = Recorder::start(&config, &[window.0.id()], Arc::new(|_| {})).unwrap();
     // Only now do the seconds of the window's changes count, so that they fall
     // into the clip however long the start took.
     window.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
-    std::thread::sleep(LENGTH);
+    during(window.0.id());
     let windows = std::fs::read_to_string(folder.0.join("renver.log")).unwrap().matches("recording window").count();
     let (sender, saved) = mpsc::channel();
     recorder.save("Test window", move |result| drop(sender.send(result)));
@@ -208,4 +217,39 @@ fn a_new_window_of_the_game_stays_in_the_same_clip() {
     let (clip, windows) = record(&["--reopen-after", "2"]);
     check_clip(&clip);
     assert_eq!(windows, 2, "the new window did not come while the clip was recorded");
+}
+
+/// The space bar, by its place on the keyboard.
+fn send_space(down: bool) {
+    let flags = if down { KEYEVENTF_SCANCODE } else { KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP };
+    let key = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: 57, dwFlags: flags, ..Default::default() } } };
+    // SAFETY: the size is that of the struct.
+    assert_eq!(unsafe { SendInput(&[key], size_of::<INPUT>() as i32) }, 1);
+}
+
+#[test]
+#[ignore = "needs a desktop"]
+fn a_held_key_is_in_the_clip() {
+    // On a monitor of 16 to 9 this puts the middle of the frame on the space
+    // bar, next to its text.
+    let config = Config { input_overlay: true, input_overlay_position: [54, 40], input_overlay_theme: Theme::Custom, ..Config::default() };
+    let (clip, _) = record_while(&[], config, |pid| {
+        let window = processes::windows().iter().find(|window| window.pid == pid).map(|window| HWND(window.id as *mut _)).unwrap();
+        // SAFETY: Windows answers the handle of a closed window with an error.
+        let _ = unsafe { SetForegroundWindow(window) };
+        std::thread::sleep(Duration::from_secs(2));
+        // SAFETY: takes nothing.
+        assert_eq!(unsafe { GetForegroundWindow() }, window, "the test window is not in front");
+        send_space(true);
+        std::thread::sleep(Duration::from_secs(1));
+        send_space(false);
+        std::thread::sleep(Duration::from_secs(2));
+    });
+    // The pink of the custom theme, ff2e88, in the limited range of BT.709.
+    let pink = [99.0, 146.0, 216.0];
+    let held: Vec<bool> = clip.frames.iter().map(|frame| frame.centre.iter().zip(pink).all(|(&value, pink)| (f64::from(value) - pink).abs() < 12.0)).collect();
+    let shown = held.iter().filter(|held| **held).count();
+    assert!((25..=35).contains(&shown), "a key held for a second shows in {shown} frames of 30 a second");
+    let first = held.iter().position(|held| *held).unwrap();
+    assert!(held[first..first + shown].iter().all(|held| *held), "the key flickers");
 }

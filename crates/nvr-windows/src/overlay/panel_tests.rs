@@ -24,6 +24,7 @@ fn info(recording: bool) -> Info {
         buffered: recording.then_some(12),
         capture: Some(true),
         compress: true,
+        inputs: Some(true),
         ..Info::default()
     }
 }
@@ -60,10 +61,8 @@ fn texts(panel: &Panel) -> Vec<String> {
 fn rows_that_windows_does_not_have_are_absent() {
     for panel in panels() {
         let texts = texts(&panel);
-        for row in ["Record", "Input overlay", "Overlay theme"] {
-            assert!(!texts.iter().any(|text| text == row), "{row}: {texts:?}");
-        }
-        for row in ["Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip"] {
+        assert!(!texts.iter().any(|text| text == "Record"), "{texts:?}");
+        for row in ["Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay"] {
             assert!(texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
         assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(*track))), "{texts:?}");
@@ -141,4 +140,18 @@ fn the_panel_is_drawn_over_a_dimmed_game() {
             std::fs::write(std::path::Path::new(&dir).join(format!("panel-{index}.ppm")), file).unwrap();
         }
     }
+}
+
+#[test]
+fn the_input_overlay_is_offered_and_says_what_is_wrong() {
+    let mut panel = panel(Info { input_problem: Some("cannot read the keys".to_string()), ..info(true) });
+    let has = |panel: &Panel, wanted: &str| texts(panel).iter().any(|text| text == wanted);
+    assert!(!panel.config.input_overlay && !has(&panel, "Overlay theme") && !has(&panel, "Cannot read the keys"));
+    panel.config.input_overlay = true;
+    panel.rebuild();
+    assert!(has(&panel, "Overlay theme") && has(&panel, "Cannot read the keys"), "{:?}", texts(&panel));
+    // The middle of the small screen.
+    let screen = panel.scene.stop(Stop::Position).unwrap();
+    assert!(panel.set_position_at(screen.x + screen.w / 2.0, screen.y + screen.h / 2.0));
+    assert_eq!(panel.config.input_overlay_position, [50, 50]);
 }

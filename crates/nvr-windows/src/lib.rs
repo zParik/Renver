@@ -12,6 +12,9 @@ pub mod config;
 #[path = "../../nvr/src/ffi.rs"]
 pub mod ffi;
 #[allow(dead_code)]
+#[path = "../../nvr/src/inputs.rs"]
+pub mod inputs;
+#[allow(dead_code)]
 #[path = "../../nvr/src/keys.rs"]
 pub mod keys;
 #[allow(dead_code)]
