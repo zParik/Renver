@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Folder, PATIENCE, TestWindow, alone};
 use nvr_windows::config::{Config, Theme};
@@ -18,7 +18,7 @@ use nvr_windows::recorder::Recorder;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 /// The colours of `examples/test-window.rs`, in its order.
 const COLOURS: [[f64; 3]; 6] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
@@ -235,8 +235,10 @@ fn a_held_key_is_in_the_clip() {
     let config = Config { input_overlay: true, input_overlay_position: [54, 40], input_overlay_theme: Theme::Custom, ..Config::default() };
     let (clip, _) = record_while(&[], config, |pid| {
         let window = processes::windows().iter().find(|window| window.pid == pid).map(|window| HWND(window.id as *mut _)).unwrap();
-        // SAFETY: Windows answers the handle of a closed window with an error.
-        let _ = unsafe { SetForegroundWindow(window) };
+        let start = Instant::now();
+        while !common::bring_to_front(window) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         std::thread::sleep(Duration::from_secs(2));
         // SAFETY: takes nothing.
         assert_eq!(unsafe { GetForegroundWindow() }, window, "the test window is not in front");

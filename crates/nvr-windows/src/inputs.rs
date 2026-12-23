@@ -132,6 +132,16 @@ impl Keys {
         (std::mem::replace(&mut self.held, held) != held).then_some(Message { state: held, motion: (0, 0) })
     }
 
+    /// Lets go of what `now` says is up: its release may never have come. Adds
+    /// nothing, since only events tell that a key went down in the game.
+    fn check(&mut self, now: impl FnOnce() -> u32) -> Option<Message> {
+        if self.held == 0 {
+            return None;
+        }
+        let held = self.held & now();
+        (std::mem::replace(&mut self.held, held) != held).then_some(Message { state: held, motion: (0, 0) })
+    }
+
     fn take(&mut self, change: Change) -> Option<Message> {
         if !self.front {
             return None;
@@ -207,6 +217,9 @@ fn listen(game: &Mutex<Vec<u32>>, stop: &AtomicBool, tell: impl Fn(Message)) -> 
             // What arrives here was not typed on the lock screen.
             let front = in_front(game) && (change.is_some() || hears());
             keys.look(front, held_now).into_iter().for_each(&tell);
+            if change.is_none() {
+                keys.check(held_now).into_iter().for_each(&tell);
+            }
             change.and_then(|change| keys.take(change)).into_iter().for_each(&tell);
         }
         // SAFETY: as it came from Windows, which frees the input with it.
@@ -342,5 +355,16 @@ mod tests {
         assert_eq!(keys.take(Change { motion: (5, 5), ..Change::default() }), None);
         assert_eq!(keys.look(true, || bits(&[30])).unwrap().state, bits(&[30]));
         assert_eq!(keys.take(Change { up: bits(&[30]), ..Change::default() }), Some(Message::default()));
+    }
+
+    #[test]
+    fn a_lost_release_does_not_leave_a_key_held() {
+        let mut keys = Keys::default();
+        assert_eq!(keys.check(|| panic!("nobody asks while nothing is held")), None);
+        keys.look(true, || bits(&[17, 30]));
+        assert_eq!(keys.check(|| bits(&[17, 30])), None);
+        // Up without an event, while another key went down: only the first counts.
+        assert_eq!(keys.check(|| bits(&[30, 31])), Some(Message { state: bits(&[30]), motion: (0, 0) }));
+        assert_eq!(keys.check(|| 0), Some(Message::default()));
     }
 }

@@ -6,7 +6,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nvr_windows::processes;
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
 use windows::core::Owned;
 
 /// For all that is not the clip: the computer can be slow.
@@ -126,5 +128,24 @@ impl Drop for TestWindow {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// Tries once to bring a window to the front, and says whether it is there.
+/// Windows refuses that to a program that is not in front itself, unless its
+/// thread shares the input of the one that is.
+// Not every test needs it.
+#[allow(dead_code)]
+pub fn bring_to_front(window: HWND) -> bool {
+    // SAFETY: Windows answers the handle of a closed window, and the number of
+    // a thread that is gone, with an error. The threads are parted again.
+    unsafe {
+        let (own, front) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let joined = front != 0 && front != own && AttachThreadInput(own, front, true).as_bool();
+        let _ = SetForegroundWindow(window);
+        if joined {
+            let _ = AttachThreadInput(own, front, false);
+        }
+        GetForegroundWindow() == window
     }
 }

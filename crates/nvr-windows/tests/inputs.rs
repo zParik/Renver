@@ -72,10 +72,7 @@ fn stays(what: &str, reader: &Reader, held: u32) {
 }
 
 fn to_front(window: HWND) {
-    // SAFETY: Windows answers the handle of a closed window with an error.
-    let _ = unsafe { SetForegroundWindow(window) };
-    // SAFETY: takes nothing.
-    wait("a window comes to the front", || unsafe { GetForegroundWindow() } == window);
+    wait("a window comes to the front", || common::bring_to_front(window));
 }
 
 #[test]
