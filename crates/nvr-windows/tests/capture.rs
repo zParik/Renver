@@ -50,8 +50,10 @@ struct TestWindow(Child);
 impl TestWindow {
     /// Starts it and waits until it can be seen.
     fn open(args: &[&str]) -> Self {
-        // Cargo builds the examples next to the folder of the tests.
-        let program = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples/test-window.exe");
+        // Cargo builds the examples somewhere above the folder of the tests. How
+        // far above depends on its version.
+        let own = std::env::current_exe().unwrap();
+        let program = own.ancestors().map(|dir| dir.join("examples/test-window.exe")).find(|path| path.is_file()).expect("no test-window.exe was built");
         let window = Self(Command::new(&program).args(["--size", "640x360"]).args(args).spawn().unwrap());
         let start = Instant::now();
         loop {
