@@ -11,10 +11,11 @@ Renver 0.2.0-alpha records on AMD and Intel graphics, lets you choose the displa
 
 ## What recording costs
 
-Measured with a program that keeps the graphics as busy as a heavy game does, and a drawn test picture in place of the screen, 1080p at 60 FPS:
+Measured with a program that keeps the graphics as busy as a heavy game does, 1080p at 60 FPS. On Linux a drawn test picture took the place of the screen:
 
 - Radeon 610M: 58.1 FPS without Renver, 56.4 with it.
 - Graphics of a Core i7-14700HX: 3 to 6% fewer FPS.
+- Graphics of a 10th generation Intel laptop on Windows, recording a real test window: 7 to 8% fewer at 47 FPS, 10 to 11% fewer at 130 FPS.
 
 ## Limits
 

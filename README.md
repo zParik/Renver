@@ -88,10 +88,11 @@ Not tried yet:
 Renver for Windows 10 (version 2004 or newer) and Windows 11 is new. It is
 tested on Windows 11 with an NVIDIA card, and briefly with Intel graphics. AMD
 graphics and Windows 10 are not tested yet. Graphics that are part of the
-processor record 1080p at most, and no picture twice, so a clip of a game at 45
-FPS has 45 frames a second. Keep `codec = "h264"` on Intel chips up to the
-10th generation: most of them do HEVC with the same units that draw the game. In
-PowerShell, without administrator rights:
+processor record 1080p at most, and no picture twice: a clip of a game at 43 FPS
+had about 38 frames a second. That cost the game 7 to 8% of its frame rate on a
+10th generation Intel laptop, and 10 to 11% at 130 FPS. Keep `codec = "h264"` on
+Intel chips up to that generation: most of them do HEVC with the same units that
+draw the game. In PowerShell, without administrator rights:
 
 ```powershell
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
