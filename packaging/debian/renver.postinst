@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    # Lets the helper read the screen. A package cannot carry this itself.
+    setcap cap_sys_admin+ep /usr/bin/nvr-kms-helper
+fi

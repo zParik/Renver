@@ -308,6 +308,9 @@ check() {
     die "The release is built for x86_64 and this machine is $(uname -m)." "Build from source: $source"
   fi
   if ! command -v pacman >/dev/null; then
+    if command -v apt >/dev/null; then
+      die "This installer is for Arch Linux. For this system there is a .deb package:" "https://github.com/$REPO#debian-ubuntu-and-linux-mint-early-test"
+    fi
     die "The release is built on Arch Linux and this system has no pacman." "Build from source: $source"
   fi
   for tool in curl tar sha256sum install setcap awk; do

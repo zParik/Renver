@@ -1,0 +1,13 @@
+Package: renver-input-helper
+Version: @VERSION@
+Architecture: amd64
+Maintainer: zParik <72788587+zParik@users.noreply.github.com>
+Installed-Size: @SIZE@
+Section: video
+Priority: optional
+Homepage: https://zparik.github.io/Renver/
+Depends: renver (= @VERSION@), libc6 (>= 2.36), libgcc-s1, udev
+Description: reads the keyboard and mouse for the input overlay of Renver
+ Renver can draw the keys and mouse buttons you hold into your clips. This
+ program reads them, with the rights of the group input. It runs only while
+ Renver records with the overlay on.

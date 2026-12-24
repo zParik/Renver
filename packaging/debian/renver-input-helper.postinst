@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    # Lets the helper read /dev/input, and gives it no other right.
+    chgrp input /usr/bin/nvr-input-helper
+    chmod 2755 /usr/bin/nvr-input-helper
+fi

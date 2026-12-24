@@ -77,6 +77,30 @@ settings over the game. Uninstall it under Settings > Apps. Your clips and
 settings stay. The options are at the top of
 [the script](packaging/windows/install.ps1).
 
+## Debian, Ubuntu and Linux Mint (early test)
+
+One package is for Debian 12 and 13, Ubuntu 23.04 and newer, Linux Mint 22 and
+what is based on them. It needs an NVIDIA card with NVIDIA's own driver.
+Download `renver_<version>_amd64.deb` from the
+[releases](https://github.com/zParik/Renver/releases/latest) and install it:
+
+```sh
+sudo apt install ./renver_*_amd64.deb
+```
+
+Renver starts when you log in the next time, or at once with `nvr daemon`. To
+draw your keys and mouse into the clips, also install
+`renver-input-helper_<version>_amd64.deb`, which holds
+[the key reader](#the-key-reader).
+
+GNOME, the default desktop of Ubuntu and Debian, has two limits. The settings
+panel does not open there, so change the settings in
+[the file](#configuration). Hotkeys have to be added by hand: under Settings >
+Keyboard > Custom Shortcuts, add one that runs `nvr save`. Recording has not
+been tried on GNOME yet.
+
+`sudo apt remove renver` uninstalls it. Your clips and settings stay.
+
 ## Install with pacman
 
 On Arch Linux, add Renver's package repository once. The first three commands

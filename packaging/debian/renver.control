@@ -1,0 +1,18 @@
+Package: renver
+Version: @VERSION@
+Architecture: amd64
+Maintainer: zParik <72788587+zParik@users.noreply.github.com>
+Installed-Size: @SIZE@
+Section: video
+Priority: optional
+Homepage: https://zparik.github.io/Renver/
+Depends: libc6 (>= 2.36), libgcc-s1, libpipewire-0.3-0, libxkbcommon0, libegl1, libopengl0, libcap2-bin
+Recommends: ffmpeg, libnotify-bin
+Suggests: renver-input-helper, python3-nautilus
+Conflicts: neovim-remote
+Description: instant replay for games on NVIDIA graphics cards
+ Renver keeps the last minutes of a game in memory and saves them as a clip
+ when you press a key. The game, the microphone and Discord get audio tracks
+ of their own.
+ .
+ It needs an NVIDIA card with NVIDIA's own driver.

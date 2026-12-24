@@ -13,7 +13,7 @@ root=$here/../..
 # cargo reads .cargo/config.toml from the directory it is started in.
 cd "$root/crates/nvr-windows"
 ffmpeg=$PWD/target/ffmpeg
-[ -d "$ffmpeg/lib" ] || "$here/../build-ffmpeg.sh" "$ffmpeg"
+[ -d "$ffmpeg/lib" ] || "$here/../build-ffmpeg.sh" windows "$ffmpeg"
 target=x86_64-pc-windows-gnu
 FFMPEG_DIR=$ffmpeg cargo build --release --locked --target $target
 

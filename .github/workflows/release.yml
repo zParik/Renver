@@ -31,6 +31,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  debian:
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test
+        run: packaging/build-deb.sh dist
+      - name: Check that the tag matches the package version
+        run: test -f "dist/renver_${GITHUB_REF_NAME#v}_amd64.deb"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
   # Its tests run on our own computers before a release: packaging/windows/check.sh.
   windows:
     runs-on: ubuntu-latest
@@ -51,7 +67,7 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [linux, windows]
+    needs: [linux, debian, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

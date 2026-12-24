@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Renver
+Comment=Keeps the last minutes of your games ready to save
+Exec=nvr daemon
+Icon=video-x-generic
+NoDisplay=true
