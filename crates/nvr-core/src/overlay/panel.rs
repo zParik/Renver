@@ -75,6 +75,8 @@ pub enum Control {
     Position,
     /// The colours of the input overlay.
     Theme(Theme),
+    /// One of the colours of the custom theme.
+    Color(Shade, Color),
     /// Small copies of saved clips off or on.
     Compress(bool),
     /// Largest size of a small copy, in megabytes.
@@ -94,7 +96,68 @@ pub enum Control {
     /// Capture that window by itself the next time it opens, or stop that.
     Next,
     Report,
+    /// The page with more options, or back from it.
+    More,
 }
+
+/// What a colour of the custom theme is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shade {
+    Held,
+    HeldLetter,
+    Idle,
+    Letter,
+    Mouse,
+}
+
+impl Shade {
+    pub const ALL: [Self; 5] = [Self::Held, Self::HeldLetter, Self::Idle, Self::Letter, Self::Mouse];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Held => "Held key",
+            Self::HeldLetter => "Its letter",
+            Self::Idle => "Other keys",
+            Self::Letter => "Their letters",
+            Self::Mouse => "Mouse",
+        }
+    }
+
+    fn of(self, config: &Config) -> Color {
+        match self {
+            Self::Held => config.input_overlay_color_held,
+            Self::HeldLetter => config.input_overlay_color_held_letter,
+            Self::Idle => config.input_overlay_color_idle,
+            Self::Letter => config.input_overlay_color_letter,
+            Self::Mouse => config.input_overlay_color_mouse,
+        }
+    }
+
+    fn set(self, config: &mut Config, color: Color) {
+        *match self {
+            Self::Held => &mut config.input_overlay_color_held,
+            Self::HeldLetter => &mut config.input_overlay_color_held_letter,
+            Self::Idle => &mut config.input_overlay_color_idle,
+            Self::Letter => &mut config.input_overlay_color_letter,
+            Self::Mouse => &mut config.input_overlay_color_mouse,
+        } = color;
+    }
+}
+
+/// The colours that the panel offers. The config file takes any other too.
+const PALETTE: [Color; 11] = [
+    WHITE,
+    GREY,
+    BLACK,
+    PINK,
+    Color(0xe5484d),
+    Color(0xf76b15),
+    Color(0xffd60a),
+    Color(0x30a46c),
+    Color(0x00c2d7),
+    Color(0x3e63dd),
+    Color(0x8e4ec6),
+];
 
 /// A place the keyboard focus rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +173,7 @@ pub enum Stop {
     Inputs,
     Position,
     Theme,
+    Color(Shade),
     Compress,
     Size,
     Encoder,
@@ -121,13 +185,14 @@ pub enum Stop {
     Capture,
     Next,
     Report,
+    More,
     Close,
 }
 
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 27] = [
+const STOPS: [Stop; 33] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -146,6 +211,11 @@ const STOPS: [Stop; 27] = [
     Stop::Inputs,
     Stop::Position,
     Stop::Theme,
+    Stop::Color(Shade::Held),
+    Stop::Color(Shade::HeldLetter),
+    Stop::Color(Shade::Idle),
+    Stop::Color(Shade::Letter),
+    Stop::Color(Shade::Mouse),
     Stop::Compress,
     Stop::Size,
     Stop::Encoder,
@@ -153,9 +223,14 @@ const STOPS: [Stop; 27] = [
     Stop::Apply,
     Stop::Discard,
     Stop::Save,
+    Stop::More,
     Stop::Report,
     Stop::Close,
 ];
+
+const THEMES: [(Theme, &str); 2] = [(Theme::Standard, "Standard"), (Theme::Custom, "Custom")];
+/// Width of a colour to choose.
+const SWATCH: f32 = 22.0;
 
 /// The tracks of a daemon that does not list the ones it knows.
 const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
@@ -164,6 +239,9 @@ const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own trac
 
 /// The button that opens the page for bug reports.
 const REPORT: &str = "Report a bug";
+/// The button that opens the page with more options, and the one back.
+const MORE: &str = "More options";
+const BACK: &str = "Back";
 /// The button that drops every small copy.
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
@@ -273,6 +351,8 @@ pub struct Info {
     pub input_problem: Option<String>,
     /// The daemon can make small copies of clips.
     pub compress: bool,
+    /// Whether the daemon knows the colours of the custom theme.
+    pub colors: bool,
     /// How many clips wait for a small copy, with the one being made.
     pub copies: usize,
     /// Whether windows can be picked on this desktop. A daemon from before
@@ -312,6 +392,7 @@ impl Info {
                 Some(("input_overlay", value)) => info.inputs = Some(value != "missing"),
                 Some(("input_problem", value)) => info.input_problem = Some(value.to_string()),
                 Some(("compress", _)) => info.compress = true,
+                Some(("colors", _)) => info.colors = true,
                 Some(("capture", value)) => info.capture = Some(value != "missing"),
                 Some(("remembered", value)) => info.remembered = Some(value == "true"),
                 Some(("picked", value)) => info.picked = Some(value.to_string()),
@@ -619,6 +700,8 @@ pub struct Panel {
     focus: Option<Stop>,
     /// The control that the pointer holds: the slider or the small screen.
     drag: Option<Control>,
+    /// The page with more options is shown.
+    more: bool,
     /// The hotkey that waits for the user to press its new keys.
     capture: Option<Action>,
     daemon: Daemon,
@@ -642,6 +725,7 @@ impl Panel {
             hover: None,
             focus: None,
             drag: None,
+            more: false,
             capture: None,
             daemon: Daemon::Unknown,
             note: None,
@@ -760,6 +844,15 @@ impl Panel {
     /// The running daemon is from before the Discord track.
     fn lacks_discord(&self) -> bool {
         matches!(self.daemon, Daemon::Running(_)) && !self.offers(Track::Discord)
+    }
+
+    /// Why the colours of the input overlay cannot be chosen, if they cannot.
+    /// A daemon from before them does not read a config file that names them.
+    fn colors_hint(&self) -> Option<&'static str> {
+        match &self.daemon {
+            Daemon::Running(info) if !info.colors => Some(DAEMON_OLD),
+            _ => self.inputs_hint(),
+        }
     }
 
     /// Why the input overlay cannot be turned on, if it cannot. A daemon
@@ -1065,6 +1158,9 @@ impl Panel {
         sketch.button(Stop::Close, Control::Close, close, "Close");
         let report = fonts.width(Face::SemiBold, 14.0, REPORT) + 28.0;
         sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), REPORT);
+        let more = if self.more { BACK } else { MORE };
+        let width = fonts.width(Face::SemiBold, 14.0, more) + 28.0;
+        sketch.button(Stop::More, Control::More, Rect::new(close.x - 20.0 - report - width, close.y, width, CONTROL), more);
         y += 36.0 + 18.0;
 
         let (headline, game, detail) = self.status();
@@ -1105,8 +1201,76 @@ impl Panel {
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
         y += 1.0 + 24.0;
 
+        y = if self.more {
+            // As tall as the settings, so that the button stays below the
+            // pointer.
+            let mut unseen = Sketch { fonts, scene: Scene::default(), hover: None, side: PAD };
+            self.compose_more(&mut sketch, y).max(self.compose_settings(&mut unseen, y))
+        } else {
+            self.compose_settings(&mut sketch, y)
+        };
+
+        y += 10.0;
+        sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
+        y += 1.0 + 22.0;
+
+        // Staged settings: what applying them costs, and the two ways out.
+        if self.staged {
+            let clears = self.ends() || self.restarts();
+            for line in fonts.wrap(Face::Regular, 14.0, &self.warning(), wide, 3) {
+                sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { PALE_PINK } else { WHITE }, &line);
+                y += 20.0;
+            }
+            y += 10.0;
+            let label = if clears { "Apply and clear buffer" } else { "Apply" };
+            let apply = Rect::new(PAD, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
+            sketch.pill(apply, DEEP_PINK);
+            if sketch.hovers(Control::Apply) {
+                sketch.ring(apply, 2.0, PALE_PINK);
+            }
+            sketch.centered(Face::SemiBold, 14.0, apply, WHITE, label);
+            sketch.control(Control::Apply, apply);
+            sketch.scene.stops.push((Stop::Apply, apply));
+            let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, "Discard changes") + 36.0, CONTROL + 4.0);
+            sketch.button(Stop::Discard, Control::Discard, discard, "Discard changes");
+            y += apply.h + 22.0;
+        }
+
+        let save = Rect::new(PAD, y, 128.0, 44.0);
+        let (fill, ink) = match (self.recording(), sketch.hovers(Control::Save)) {
+            (false, _) => (LINE, GREY),
+            (true, true) => (PALE_PINK, BLACK),
+            (true, false) => (PINK, BLACK),
+        };
+        sketch.pill(save, fill);
+        sketch.centered(Face::SemiBold, 15.0, save, ink, "Save clip");
+        sketch.control(Control::Save, save);
+        sketch.scene.stops.push((Stop::Save, save));
+        let (note, ink) = match &self.note {
+            Some((note, true)) => (note.as_str(), PALE_PINK),
+            Some((note, false)) => (note.as_str(), WHITE),
+            None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
+            None => ("Esc closes this panel.", GREY),
+        };
+        let lines = fonts.wrap(Face::Regular, 13.0, note, right - save.right() - 18.0, 2);
+        for (line, text) in lines.iter().enumerate() {
+            let middle = save.middle() + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
+            sketch.text(Face::Regular, 13.0, save.right() + 18.0, middle, ink, text);
+        }
+        y += save.h + 30.0;
+
+        if let Some(rect) = self.focus.and_then(|stop| sketch.scene.stop(stop)) {
+            sketch.ring(rect.grown(4.0), 2.0, PALE_PINK);
+        }
+        sketch.scene.height = y;
+        sketch.scene
+    }
+
+    /// The settings in two columns below `top`. Returns where they end.
+    fn compose_settings(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let fonts = &self.fonts;
         // The left side.
-        let top = y;
+        let mut y = top;
         let right = PAD + SIDE;
         let running = &self.applied;
         {
@@ -1329,8 +1493,7 @@ impl Panel {
             sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
             y += height + ROW - CONTROL;
             sketch.label(y, "Overlay theme");
-            let themes = Theme::ALL.map(|theme| (theme, if theme == Theme::Standard { "Standard" } else { "Custom" }));
-            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, themes);
+            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
         }
         y += ROW;
 
@@ -1365,63 +1528,71 @@ impl Panel {
         }
         y += ROW;
 
-        y = y.max(left_end);
-        let right = WIDTH - PAD;
+        y.max(left_end)
+    }
 
-        y += 10.0;
-        sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
-        y += 1.0 + 22.0;
+    /// The page with more options below `top`: the colours of the input
+    /// overlay. Returns where it ends.
+    fn compose_more(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let mut y = top;
+        sketch.label(y, "Input overlay");
+        if let Some(why) = self.colors_hint() {
+            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
+            return y + ROW;
+        }
+        sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+        y += ROW;
+        sketch.label(y, "Overlay theme");
+        sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
+        y += ROW;
 
-        // Staged settings: what applying them costs, and the two ways out.
-        if self.staged {
-            let clears = self.ends() || self.restarts();
-            for line in fonts.wrap(Face::Regular, 14.0, &self.warning(), wide, 3) {
-                sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { PALE_PINK } else { WHITE }, &line);
-                y += 20.0;
+        let first = y;
+        for shade in Shade::ALL {
+            sketch.label(y, shade.label());
+            let current = shade.of(&self.config);
+            let mut x = COLUMN;
+            for color in Self::offered(current) {
+                let rect = Rect::new(x, y + (CONTROL - SWATCH) / 2.0, SWATCH, SWATCH);
+                sketch.pill(rect, color);
+                let control = Control::Color(shade, color);
+                if color == current {
+                    sketch.ring(rect.grown(4.0), 2.0, WHITE);
+                } else {
+                    // Black on black would not be seen.
+                    sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE });
+                }
+                sketch.control(control, rect);
+                x = rect.right() + 12.0;
             }
-            y += 10.0;
-            let label = if clears { "Apply and clear buffer" } else { "Apply" };
-            let apply = Rect::new(PAD, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
-            sketch.pill(apply, DEEP_PINK);
-            if sketch.hovers(Control::Apply) {
-                sketch.ring(apply, 2.0, PALE_PINK);
+            sketch.scene.stops.push((Stop::Color(shade), Rect::new(COLUMN - 4.0, y, x - 4.0 - COLUMN, CONTROL)));
+            sketch.text(Face::Regular, 13.0, x + 6.0, y + CONTROL / 2.0, GREY, &current.to_string());
+            y += ROW;
+        }
+        self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0);
+        let note = "Picking a color turns on the custom theme. The config file takes any other color too.";
+        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, note) + 8.0
+    }
+
+    /// Two keys and a mouse button in the colours of the overlay.
+    fn compose_sample(&self, sketch: &mut Sketch, x: f32, y: f32) {
+        let colors = self.config.colors();
+        let key = |column: f32, row: f32, width: f32| Rect::new(x + column * 60.0, y + row * 60.0, width * 60.0 - 8.0, 52.0);
+        for (rect, letter, held) in [(key(0.0, 0.0, 1.0), "Q", false), (key(1.0, 0.0, 1.0), "W", true), (key(2.0, 0.0, 1.0), "E", false)] {
+            match held {
+                true => sketch.pill(rect, colors.held),
+                false => sketch.ring(rect, 1.5, colors.idle),
             }
-            sketch.centered(Face::SemiBold, 14.0, apply, WHITE, label);
-            sketch.control(Control::Apply, apply);
-            sketch.scene.stops.push((Stop::Apply, apply));
-            let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, "Discard changes") + 36.0, CONTROL + 4.0);
-            sketch.button(Stop::Discard, Control::Discard, discard, "Discard changes");
-            y += apply.h + 22.0;
+            sketch.centered(Face::SemiBold, 18.0, rect, if held { colors.held_letter } else { colors.letter }, letter);
         }
+        let mouse = key(0.0, 1.0, 3.0);
+        sketch.pill(mouse, colors.mouse);
+        sketch.centered(Face::SemiBold, 14.0, mouse, colors.held_letter, "Mouse");
+    }
 
-        let save = Rect::new(PAD, y, 128.0, 44.0);
-        let (fill, ink) = match (self.recording(), sketch.hovers(Control::Save)) {
-            (false, _) => (LINE, GREY),
-            (true, true) => (PALE_PINK, BLACK),
-            (true, false) => (PINK, BLACK),
-        };
-        sketch.pill(save, fill);
-        sketch.centered(Face::SemiBold, 15.0, save, ink, "Save clip");
-        sketch.control(Control::Save, save);
-        sketch.scene.stops.push((Stop::Save, save));
-        let (note, ink) = match &self.note {
-            Some((note, true)) => (note.as_str(), PALE_PINK),
-            Some((note, false)) => (note.as_str(), WHITE),
-            None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
-            None => ("Esc closes this panel.", GREY),
-        };
-        let lines = fonts.wrap(Face::Regular, 13.0, note, right - save.right() - 18.0, 2);
-        for (line, text) in lines.iter().enumerate() {
-            let middle = save.middle() + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
-            sketch.text(Face::Regular, 13.0, save.right() + 18.0, middle, ink, text);
-        }
-        y += save.h + 30.0;
-
-        if let Some(rect) = self.focus.and_then(|stop| sketch.scene.stop(stop)) {
-            sketch.ring(rect.grown(4.0), 2.0, PALE_PINK);
-        }
-        sketch.scene.height = y;
-        sketch.scene
+    /// The colours to choose from: the palette, and one of the config file
+    /// that is not in it.
+    fn offered(current: Color) -> Vec<Color> {
+        PALETTE.into_iter().chain((!PALETTE.contains(&current)).then_some(current)).collect()
     }
 
     /// How much the panel is shrunk to fit the surface, and where its top
@@ -1553,6 +1724,18 @@ impl Panel {
             }
             Control::Inputs(on) => apply_if(change(&mut self.config.input_overlay, on), effects),
             Control::Theme(theme) => apply_if(change(&mut self.config.input_overlay_theme, theme), effects),
+            Control::Color(shade, color) => {
+                let before = self.config.clone();
+                shade.set(&mut self.config, color);
+                self.config.input_overlay_theme = Theme::Custom;
+                apply_if(self.config != before, effects);
+            }
+            Control::More => {
+                self.more = !self.more;
+                self.hover = None;
+                // The button stays in its place, and the focus with it.
+                self.focus = self.focus.filter(|stop| *stop == Stop::More);
+            }
             Control::Compress(on) => apply_if(change(&mut self.config.compress, on), effects),
             Control::Size(size) => apply_if(change(&mut self.config.compress_size_mb, size), effects),
             Control::Encoder(encoder) => apply_if(change(&mut self.config.compress_encoder, encoder), effects),
@@ -1624,6 +1807,10 @@ impl Panel {
                 return;
             }
             Some(Stop::Inputs) => Some(Control::Inputs(by > 0)),
+            Some(Stop::Color(shade)) => {
+                let current = shade.of(&self.config);
+                Self::step_choice(&Self::offered(current), &current, by).map(|color| Control::Color(shade, color))
+            }
             Some(Stop::Theme) => Self::step_choice(&Theme::ALL, &self.config.input_overlay_theme, by).map(Control::Theme),
             Some(Stop::Compress) => Some(Control::Compress(by > 0)),
             Some(Stop::Size) => Self::step_choice(&COMPRESS_SIZES, &self.config.compress_size_mb, by).map(Control::Size),
@@ -1639,7 +1826,11 @@ impl Panel {
 
     /// Whether `stop` is on the panel at the moment.
     fn shown(&self, stop: Stop) -> bool {
+        let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::More | Stop::Report | Stop::Close);
         match stop {
+            Stop::Color(_) => self.more && self.colors_hint().is_none(),
+            Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
+            _ if self.more && !on_both => false,
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
             Stop::Record => self.lock().is_none(),
@@ -1719,6 +1910,7 @@ impl Panel {
                     Some(Stop::Capture) => Control::Capture,
                     Some(Stop::Next) => Control::Next,
                     Some(Stop::Report) => Control::Report,
+                    Some(Stop::More) => Control::More,
                     _ => return,
                 };
                 self.press(control, 0.0, 0.0, effects);
@@ -1801,7 +1993,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -1881,6 +2073,51 @@ mod tests {
     }
 
     #[test]
+    fn more_options_hold_the_colours_and_a_colour_turns_on_its_theme() {
+        let mut panel = panel();
+        assert!(!panel.shown(Stop::Color(Shade::Held)));
+        let button = panel.scene.stop(Stop::More).unwrap();
+        let height = panel.scene.height;
+        assert!(click(&mut panel, Control::More).is_empty());
+        assert_eq!((panel.scene.stop(Stop::More).unwrap().y, panel.scene.height), (button.y, height));
+        for stop in STOPS {
+            assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
+        }
+        assert!(panel.shown(Stop::Color(Shade::Held)) && !panel.shown(Stop::Fps) && panel.shown(Stop::Save));
+        let blue = Color(0x3e63dd);
+        assert_eq!(click(&mut panel, Control::Color(Shade::Held, blue)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!((panel.config.input_overlay_theme, panel.config.colors().held), (Theme::Custom, blue));
+        assert!(click(&mut panel, Control::Color(Shade::Held, blue)).is_empty(), "nothing changed");
+        panel.focus = Some(Stop::Color(Shade::Held));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.colors().held, PALETTE[10]);
+        click(&mut panel, Control::More);
+        assert!(panel.shown(Stop::Fps) && panel.scene.stop(Stop::Color(Shade::Held)).is_none());
+    }
+
+    #[test]
+    fn a_colour_of_the_config_file_is_offered_beside_the_others() {
+        let own = Color(0x123456);
+        let mut panel = panel();
+        panel.config.input_overlay_color_idle = own;
+        click(&mut panel, Control::More);
+        assert!(texts(&panel).contains(&"#123456".to_string()));
+        for (control, rect) in &panel.scene.hits {
+            assert!(rect.right() <= WIDTH - PAD, "{control:?}: {rect:?}");
+        }
+        assert!(panel.scene.hits.iter().any(|(control, _)| *control == Control::Color(Shade::Idle, own)));
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_colours_is_not_given_any() {
+        let mut panel = panel();
+        let Daemon::Running(info) = running(true) else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { colors: false, ..info }));
+        click(&mut panel, Control::More);
+        assert!(!panel.shown(Stop::Color(Shade::Held)) && texts(&panel).contains(&DAEMON_OLD.to_string()));
+    }
+
+    #[test]
     fn many_displays_take_several_lines_and_stay_on_their_side() {
         let panel = panel_with_displays("", &["DP-1 A display with quite a long name", "DP-2 Another one with a long name", "DP-3 C", "DP-4 D"]);
         for index in 0..4 {
@@ -1898,7 +2135,7 @@ mod tests {
     #[test]
     fn every_control_is_there_and_answers_at_its_middle() {
         let panel = panel();
-        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Next, Control::Report];
+        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Next, Control::Report, Control::More];
         expected.extend([0, 1].map(Control::Record));
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
@@ -1915,7 +2152,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display);
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_));
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }
@@ -1983,7 +2220,7 @@ mod tests {
         let right = [Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original];
         for (stop, rect) in &panel.scene.stops {
             match stop {
-                Stop::Save | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
+                Stop::Save | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
                 stop if right.contains(stop) => assert!(rect.x == RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
@@ -2320,6 +2557,9 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Save));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::SaveClip]);
+        panel.input(key(Key::Tab));
+        assert!(panel.input(key(Key::Enter)).is_empty() && panel.more);
+        assert!(panel.input(key(Key::Enter)).is_empty() && !panel.more);
         panel.input(key(Key::Tab));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::Report]);
         panel.input(key(Key::Tab));

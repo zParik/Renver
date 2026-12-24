@@ -16,7 +16,7 @@ impl TryFrom<String> for Color {
     fn try_from(text: String) -> Result<Self, String> {
         let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let value = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
-        value.map(Self).ok_or_else(|| format!("a colour is written like \"#ff2e88\", not \"{text}\""))
+        value.map(Self).ok_or_else(|| format!("a color is written like \"#ff2e88\", not \"{text}\""))
     }
 }
 

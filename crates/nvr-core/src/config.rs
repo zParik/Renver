@@ -620,7 +620,7 @@ mod tests {
         assert_eq!(Config { input_overlay_theme: Theme::Standard, ..config.clone() }.colors(), Colors::STANDARD);
         for wrong in ["green", "#0f0", "#00ff7g", "00ff7f", "#+0ff7f"] {
             let error = Config::parse(&format!("input_overlay_color_idle = \"{wrong}\"")).unwrap_err();
-            assert!(error.contains("a colour is written like"), "{error}");
+            assert!(error.contains("a color is written like"), "{error}");
         }
         let blue = Config { input_overlay_color_held: Color(0x0000ff), ..config };
         let written = blue.merged_into("input_overlay_theme = \"custom\"\ninput_overlay_color_held = \"#00FF7f\" # mine\n", Scope::InPlace).unwrap();

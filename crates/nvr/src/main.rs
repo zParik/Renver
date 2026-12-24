@@ -456,7 +456,7 @@ impl Daemon {
                     info += &format!("\ndisplay={} {}", display.name, display.label);
                 }
                 // Says that this daemon knows the settings for small copies.
-                info += &format!("\ncompress=known\ncopies={}", self.compressor.count());
+                info += &format!("\ncolors=known\ncompress=known\ncopies={}", self.compressor.count());
                 if let Some(recorder) = &self.recorder {
                     info += &format!("\nbuffered={}", recorder.buffered_secs());
                     if let Some(problem) = recorder.input_problem() {

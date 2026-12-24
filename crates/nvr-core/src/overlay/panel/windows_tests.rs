@@ -15,6 +15,7 @@ fn info(recording: bool) -> Info {
         capture: Some(true),
         compress: true,
         inputs: Some(true),
+        colors: true,
         ..Info::default()
     }
 }

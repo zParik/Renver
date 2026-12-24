@@ -434,6 +434,9 @@ closes it, and so does Esc.
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
 
+"More options" holds the colors of the input overlay: held keys, the other keys,
+their letters and the mouse. Picking one turns on the custom theme.
+
 The panel also shows whether the daemon is recording and for which game, and
 has a "Save clip" button that does what `nvr save` does. "Report a bug" opens
 the issue page on GitHub in your browser.
@@ -674,7 +677,7 @@ It is part of the picture, so it cannot be taken out of a saved clip.
 
 It is off by default. Turn it on in the settings panel, and drag it to its
 place on the small screen there. The theme is Standard, which is black and
-white, or Custom, which is pink on black. None of this clears the buffer. With the
+white, or Custom, whose colors you choose. None of this clears the buffer. With the
 keyboard, Enter on the small screen moves it from corner to corner.
 
 ### The key reader

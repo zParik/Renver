@@ -359,6 +359,7 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         buffered: state.buffered,
         capture: Some(true),
         inputs: Some(true),
+        colors: true,
         input_problem: state.input_problem.clone(),
         picked: picked.map(|program| program.name.clone()),
         window: below.filter(|_| picked.is_none()).map(|(window, name, _)| (window, name.clone())),
