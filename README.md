@@ -680,6 +680,13 @@ place on the small screen there. The theme is Standard, which is black and
 white, or Custom, whose colors you choose. None of this clears the buffer. With the
 keyboard, Enter on the small screen moves it from corner to corner.
 
+"Goes into" under "More options" can put the overlay on a video track of its
+own, for editing. The picture of the game then stays clean, and the clip has a
+second video track called `Inputs` with the keys on green (`#00ff00`), which an
+editor can key out. Players show the game. While you play, Renver only notes
+which keys change. It draws the track when you save, which takes a few seconds
+for a clip of 5 minutes. Small copies leave the track out.
+
 ### The key reader
 
 Wayland shows key presses only to the window that has the focus. The overlay
@@ -734,6 +741,7 @@ save_key = "ALT+F10"      # hotkey for nvr save, "" for none; CTRL+F10 on GNOME
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
+input_overlay_own_track = false    # true: a separate video track in the clip
 input_overlay_theme = "standard"   # standard: black and white, custom: the colors below
 input_overlay_color_held = "#ff2e88"         # a key you hold
 input_overlay_color_held_letter = "#050505"  # its letter

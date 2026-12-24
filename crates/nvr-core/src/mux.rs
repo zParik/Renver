@@ -1,6 +1,6 @@
 //! Writes a snapshot of the replay buffer to an MP4 file.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
 
@@ -66,12 +66,16 @@ impl Drop for Output {
     }
 }
 
-/// Writes `snapshot` to `path`. The file appears under its final name only
+/// Name of the video track that holds the input overlay.
+const INPUTS_TITLE: &CStr = c"Inputs";
+
+/// Writes `snapshot` to `path`, with `inputs` as a second video track that has
+/// the same timestamps. The file appears under its final name only
 /// once it is complete.
-pub fn write(snapshot: &Snapshot, video: &CodecParams, fps: u32, audio: &[AudioTrack], path: &Path) -> Result<(), String> {
+pub fn write(snapshot: &Snapshot, video: &CodecParams, fps: u32, audio: &[AudioTrack], inputs: Option<&(CodecParams, Vec<Packet>)>, path: &Path) -> Result<(), String> {
     let first = snapshot.video.first().ok_or("nothing recorded yet")?;
     let partial = path.with_extension("mp4.part");
-    let result = write_file(snapshot, first, video, fps, audio, &partial);
+    let result = write_file(snapshot, first, video, fps, audio, inputs, &partial);
     match result {
         Ok(()) => std::fs::rename(&partial, path).map_err(|e| format!("cannot write {}: {e}", path.display())),
         Err(e) => {
@@ -81,7 +85,7 @@ pub fn write(snapshot: &Snapshot, video: &CodecParams, fps: u32, audio: &[AudioT
     }
 }
 
-fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32, audio: &[AudioTrack], path: &Path) -> Result<(), String> {
+fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32, audio: &[AudioTrack], inputs: Option<&(CodecParams, Vec<Packet>)>, path: &Path) -> Result<(), String> {
     let name = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "invalid output path".to_string())?;
     let video_base = ffi::AVRational { num: 1, den: fps as i32 };
     let audio_base = ffi::AVRational { num: 1, den: AUDIO_SAMPLE_RATE as i32 };
@@ -115,6 +119,18 @@ fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32
             }
             audio_streams.push(stream);
         }
+        // Last, and not the default one: players show the game.
+        let inputs = match inputs {
+            Some((params, packets)) => {
+                let stream = add_stream(params, video_base)?;
+                (*video_stream).disposition |= ffi::AV_DISPOSITION_DEFAULT as i32;
+                for key in [c"title", c"handler_name"] {
+                    ffi::av_dict_set(&mut (*stream).metadata, key.as_ptr(), INPUTS_TITLE.as_ptr(), 0);
+                }
+                Some((stream, packets))
+            }
+            None => None,
+        };
 
         check(ffi::avio_open(&mut (*context).pb, name.as_ptr(), ffi::AVIO_FLAG_WRITE as i32), "cannot create clip file")?;
         check(ffi::avformat_write_header(context, ptr::null_mut()), "cannot write clip header")?;
@@ -136,7 +152,7 @@ fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32
         // Interleave by time, so players never have to seek between tracks.
         let mut next_audio = vec![0usize; audio_streams.len()];
         let mut result = Ok(());
-        'video: for packet in &snapshot.video {
+        'video: for (index, packet) in snapshot.video.iter().enumerate() {
             for (track, stream) in audio_streams.iter().enumerate() {
                 let packets = &snapshot.audio[track];
                 while let Some(sound) = packets.get(next_audio[track]).filter(|sound| sound.time_us <= packet.time_us) {
@@ -151,6 +167,9 @@ fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32
                 }
             }
             result = emit(packet, packet.pts - first.pts, video_base, video_stream);
+            if let Some((stream, frame)) = inputs.and_then(|(stream, packets)| Some((stream, packets.get(index)?))) {
+                result = result.and_then(|()| emit(frame, frame.pts - first.pts, video_base, stream));
+            }
             if result.is_err() {
                 break;
             }

@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::inputs::Shown;
+
 /// One encoded packet.
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -21,15 +23,20 @@ pub struct Packet {
 }
 
 /// Everything needed to write a clip: video plus one packet list per audio track.
+#[derive(Clone)]
 pub struct Snapshot {
     pub video: Vec<Packet>,
     pub audio: Vec<Vec<Packet>>,
+    /// What the input overlay showed from a time on, `None` for nothing, if it
+    /// goes to a track of its own. The first can be from before the video.
+    pub inputs: Vec<(i64, Option<Shown>)>,
 }
 
 pub struct Ring {
     window_us: i64,
     groups: VecDeque<Vec<Packet>>,
     audio: Vec<VecDeque<Packet>>,
+    inputs: VecDeque<(i64, Option<Shown>)>,
     /// Bytes of encoded data currently held, kept up to date with every
     /// packet that comes and goes.
     bytes: usize,
@@ -41,6 +48,7 @@ impl Ring {
             window_us: window_secs as i64 * 1_000_000,
             groups: VecDeque::new(),
             audio: (0..audio_tracks).map(|_| VecDeque::new()).collect(),
+            inputs: VecDeque::new(),
             bytes: 0,
         }
     }
@@ -73,6 +81,17 @@ impl Ring {
                 self.bytes -= dropped.data.len();
             }
         }
+        // The one that still holds at the start is kept.
+        while self.inputs.get(1).is_some_and(|(time, _)| *time <= start) {
+            self.inputs.pop_front();
+        }
+    }
+
+    /// Notes what the input overlay shows from `time_us` on, if that is news.
+    pub fn push_inputs(&mut self, time_us: i64, shown: Option<Shown>) {
+        if self.inputs.back().map_or(shown.is_some(), |(_, last)| *last != shown) {
+            self.inputs.push_back((time_us, shown));
+        }
     }
 
     pub fn push_audio(&mut self, track: usize, packet: Packet) {
@@ -88,6 +107,7 @@ impl Ring {
         Snapshot {
             video: self.groups.iter().flatten().cloned().collect(),
             audio: self.audio.iter().map(|track| track.iter().cloned().collect()).collect(),
+            inputs: self.inputs.iter().copied().collect(),
         }
     }
 
@@ -198,5 +218,22 @@ mod tests {
             let held = snapshot.video.iter().chain(snapshot.audio.iter().flatten()).map(|packet| packet.data.len()).sum::<usize>();
             assert_eq!(ring.bytes(), held);
         }
+    }
+
+    #[test]
+    fn what_the_overlay_shows_is_noted_when_it_changes_and_goes_with_the_video() {
+        let mut ring = Ring::new(1, 0);
+        let shown = |inputs| Some(Shown { inputs, motion: [0, 0] });
+        ring.push_inputs(0, None);
+        for second in 0..5 {
+            let time_us = second * 1_000_000;
+            for part in 0..3 {
+                ring.push_inputs(time_us + part, shown(second as u32));
+            }
+            ring.push_video(Packet { time_us, pts: second, duration: 1, key: true, data: Arc::from([0u8; 1]) });
+        }
+        let snapshot = ring.snapshot();
+        assert_eq!(snapshot.video[0].time_us, 3_000_000);
+        assert_eq!(snapshot.inputs, [(3_000_000, shown(3)), (4_000_000, shown(4))]);
     }
 }

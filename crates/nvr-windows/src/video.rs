@@ -422,13 +422,18 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         // Without a picture of the game there is nothing to read keys for.
         let overlay = overlay.filter(|_| picture.is_some());
         let mut problem = inputs.follow(overlay.is_some(), || inputs::Reader::start(shared.target.clone()));
-        if let Some((position, colors)) = overlay {
-            inputs.draw(&mut scaler, position, colors, None);
+        let mut shown = None;
+        if overlay.is_some_and(|overlay| overlay.own_track) {
+            shown = inputs.shown(None);
+            scaler.forget_failure();
+        } else if let Some(overlay) = overlay {
+            inputs.draw(&mut scaler, overlay.position, overlay.colors, None);
             problem = problem.or_else(|| scaler.problem.clone());
         } else {
             scaler.forget_failure();
         }
         note_problem(shared, problem);
+        shared.ring.lock().unwrap().push_inputs(tick * 1_000_000 / i64::from(fps), shown);
         encoder.encode(
             tick,
             |frame| match &picture {

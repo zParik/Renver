@@ -18,7 +18,7 @@ const PITCH: f32 = 45.0;
 const GAP: f32 = 5.0;
 const CORNER: f32 = 8.0;
 /// How much of the game an input that is not held covers, of 255.
-const COVER: u32 = 158;
+pub const COVER: u32 = 158;
 
 /// The kernel's code, the text, and the left edge and width in key widths,
 /// by row. The keys sit where they do on a keyboard.

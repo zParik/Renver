@@ -109,7 +109,7 @@ fn a_clip_in_a_folder_with_any_letters_is_written() {
     let path = dir.join("a.mp4");
 
     let (video, params) = black_video();
-    mux::write(&Snapshot { video, audio: Vec::new() }, &params, FPS, &[], &path).unwrap();
+    mux::write(&Snapshot { video, audio: Vec::new(), inputs: Vec::new() }, &params, FPS, &[], None, &path).unwrap();
 
     assert!(std::fs::metadata(&path).unwrap().len() > 1024);
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();

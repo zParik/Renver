@@ -32,6 +32,7 @@ pub struct VideoInfo {
     pub description: String,
     /// The connector of the monitor whose size the frame has.
     pub output: String,
+    pub height: u32,
 }
 
 /// Where the picture of the whole screen comes from.
@@ -237,6 +238,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
         params: encoder.params()?,
         fps,
         output: name.clone(),
+        height,
         description: format!("{name} {width}x{height} at {fps} fps, {}", config.codec),
     };
     if let Some(ready) = ready.take() {
@@ -306,11 +308,20 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             }
             let overlay = *shared.input_overlay.lock().unwrap();
             let problem = inputs.follow(overlay.is_some(), inputs::Reader::start);
-            if let (Some((position, colors)), true) = (overlay, drawn) {
+            let mut shown = None;
+            if let (Some(overlay), true) = (overlay, drawn) {
                 // The picture of a window is from a moment ago, and the overlay
                 // shows what was held then.
                 let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
-                inputs.draw(&mut compositor, position, colors, taken);
+                if overlay.own_track {
+                    shown = inputs.shown(taken);
+                } else {
+                    inputs.draw(&mut compositor, overlay.position, overlay.colors, taken);
+                }
+            }
+            // A frame without a new picture shows what the last one did.
+            if drawn || overlay.is_none() {
+                shared.ring.lock().unwrap().push_inputs(tick * 1_000_000 / fps as i64, shown);
             }
             let mut told = shared.input_problem.lock().unwrap();
             if *told != problem {

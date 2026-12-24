@@ -9,10 +9,11 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::audio;
-use crate::config::{Colors, Config, Track};
+use crate::config::{Colors, Config, InputOverlay, Track};
 use crate::mux::{self, CodecParams};
 use crate::ring::Ring;
 use nvr_core::files::free_path;
+use nvr_core::inputs::track;
 use crate::video;
 use crate::window::{Aim, Source};
 
@@ -27,7 +28,7 @@ pub struct Shared {
     pub aim: Mutex<Aim>,
     /// Where the input overlay goes and its colours, as in
     /// `Config::input_overlay`. `None` while it is off.
-    pub input_overlay: Mutex<Option<([u8; 2], Colors)>>,
+    pub input_overlay: Mutex<Option<InputOverlay>>,
     /// Why the input overlay is missing although it is on.
     pub input_problem: Mutex<Option<String>>,
     /// What the video thread records at the moment.
@@ -143,13 +144,18 @@ impl Recorder {
         let snapshot = self.shared.ring.lock().unwrap().snapshot();
         let streams = self.streams.clone();
         let dir = self.output_dir.join(folder_name(game));
+        let colors = self.shared.input_overlay.lock().unwrap().map_or(Colors::STANDARD, |overlay| overlay.colors);
         std::thread::spawn(move || {
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
                 .and_then(|()| {
                     let path = clip_path(&dir);
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                    mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path).map(|()| path)
+                    let inputs = track::encode(&snapshot, streams.video.fps, streams.video.height, colors).and_then(|track| {
+                        // The clip is worth more than this track.
+                        track.inspect_err(|error| eprintln!("nvr: the clip has no input track: {error}")).ok()
+                    });
+                    mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, inputs.as_ref(), &path).map(|()| path)
                 });
             done(result);
         });

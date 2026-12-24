@@ -5,6 +5,7 @@
 //! Both are read only while a recording runs with the overlay on.
 
 pub mod picture;
+pub mod track;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -158,11 +159,17 @@ impl<R: Reader> Overlay<R> {
         reader.as_ref().err().cloned()
     }
 
+    /// What the overlay shows in the next frame, if there is one. `taken` says
+    /// when the picture in the frame was taken, if that was not now.
+    pub fn shown(&self, taken: Option<Instant>) -> Option<Shown> {
+        let reader = self.reader.as_ref()?.as_ref().ok()?;
+        Some(reader.state().lock().unwrap().frame(moment(taken, Instant::now())))
+    }
+
     /// Draws the overlay at `position` over the frame that `compositor` holds.
-    /// `taken` says when the picture in it was taken, if that was not now.
+    /// `taken` is as for `shown`.
     pub fn draw(&mut self, compositor: &mut impl Compositor, position: [u8; 2], colors: Colors, taken: Option<Instant>) {
-        let Some(Ok(reader)) = &self.reader else { return };
-        let shown = reader.state().lock().unwrap().frame(moment(taken, Instant::now()));
+        let Some(shown) = self.shown(taken) else { return };
         let (width, height) = picture::size(self.frame.1);
         let fresh = self.painted != Some((shown, colors));
         if fresh {

@@ -75,6 +75,8 @@ pub enum Control {
     Position,
     /// The colours of the input overlay.
     Theme(Theme),
+    /// The input overlay on a video track of its own, or in the picture.
+    OwnTrack(bool),
     /// One of the colours of the custom theme.
     Color(Shade, Color),
     /// Small copies of saved clips off or on.
@@ -173,6 +175,7 @@ pub enum Stop {
     Inputs,
     Position,
     Theme,
+    OwnTrack,
     Color(Shade),
     Compress,
     Size,
@@ -192,7 +195,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 33] = [
+const STOPS: [Stop; 34] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -210,6 +213,7 @@ const STOPS: [Stop; 33] = [
     Stop::Key(Action::Overlay),
     Stop::Inputs,
     Stop::Position,
+    Stop::OwnTrack,
     Stop::Theme,
     Stop::Color(Shade::Held),
     Stop::Color(Shade::HeldLetter),
@@ -1542,6 +1546,9 @@ impl Panel {
         }
         sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
         y += ROW;
+        sketch.label(y, "Goes into");
+        sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, "The picture"), (true, "A video track of its own")]);
+        y += ROW;
         sketch.label(y, "Overlay theme");
         sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
         y += ROW;
@@ -1724,6 +1731,7 @@ impl Panel {
             }
             Control::Inputs(on) => apply_if(change(&mut self.config.input_overlay, on), effects),
             Control::Theme(theme) => apply_if(change(&mut self.config.input_overlay_theme, theme), effects),
+            Control::OwnTrack(own) => apply_if(change(&mut self.config.input_overlay_own_track, own), effects),
             Control::Color(shade, color) => {
                 let before = self.config.clone();
                 shade.set(&mut self.config, color);
@@ -1807,6 +1815,7 @@ impl Panel {
                 return;
             }
             Some(Stop::Inputs) => Some(Control::Inputs(by > 0)),
+            Some(Stop::OwnTrack) => Self::step_choice(&[false, true], &self.config.input_overlay_own_track, by).map(Control::OwnTrack),
             Some(Stop::Color(shade)) => {
                 let current = shade.of(&self.config);
                 Self::step_choice(&Self::offered(current), &current, by).map(|color| Control::Color(shade, color))
@@ -1828,7 +1837,7 @@ impl Panel {
     fn shown(&self, stop: Stop) -> bool {
         let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::More | Stop::Report | Stop::Close);
         match stop {
-            Stop::Color(_) => self.more && self.colors_hint().is_none(),
+            Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
             _ if self.more && !on_both => false,
             Stop::Apply | Stop::Discard => self.staged,
@@ -2084,6 +2093,8 @@ mod tests {
             assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
         }
         assert!(panel.shown(Stop::Color(Shade::Held)) && !panel.shown(Stop::Fps) && panel.shown(Stop::Save));
+        assert_eq!(click(&mut panel, Control::OwnTrack(true)), [Effect::Apply(Scope::InPlace)]);
+        assert!(panel.config.input_overlay_own_track);
         let blue = Color(0x3e63dd);
         assert_eq!(click(&mut panel, Control::Color(Shade::Held, blue)), [Effect::Apply(Scope::InPlace)]);
         assert_eq!((panel.config.input_overlay_theme, panel.config.colors().held), (Theme::Custom, blue));
@@ -2152,7 +2163,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_));
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }

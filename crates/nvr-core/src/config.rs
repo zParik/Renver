@@ -94,6 +94,16 @@ impl Colors {
     pub const STANDARD: Self = Self { held: WHITE, held_letter: BLACK, idle: WHITE, letter: WHITE, mouse: WHITE, wheel: BLACK };
 }
 
+/// The input overlay as a recording needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputOverlay {
+    /// Across and down, as in the config file.
+    pub position: [u8; 2],
+    pub colors: Colors,
+    /// It goes to a video track of its own and not into the picture.
+    pub own_track: bool,
+}
+
 /// What makes the small copy of a clip.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -149,6 +159,9 @@ pub struct Config {
     /// Where that drawing goes, across and down, from 0 for the left and top
     /// edge to 100 for the right and bottom edge.
     pub input_overlay_position: [u8; 2],
+    /// Put it on a video track of its own in the clip, on green, and leave the
+    /// picture of the game as it is.
+    pub input_overlay_own_track: bool,
     /// Its colours: `standard` or `custom`.
     pub input_overlay_theme: Theme,
     /// The colours of `custom`, as [`Colors`] explains them.
@@ -248,6 +261,7 @@ impl Default for Config {
             overlay_key: OVERLAY_KEY.to_string(),
             input_overlay: false,
             input_overlay_position: [2, 97],
+            input_overlay_own_track: false,
             input_overlay_theme: Theme::Standard,
             input_overlay_color_held: PINK,
             input_overlay_color_held_letter: BLACK,
@@ -364,9 +378,9 @@ impl Config {
         Combo::parse(&self.overlay_key).ok().flatten()
     }
 
-    /// Where the input overlay goes and its colours, if it is on.
-    pub fn input_overlay(&self) -> Option<([u8; 2], Colors)> {
-        self.input_overlay.then_some((self.input_overlay_position, self.colors()))
+    /// The input overlay, if it is on.
+    pub fn input_overlay(&self) -> Option<InputOverlay> {
+        self.input_overlay.then(|| InputOverlay { position: self.input_overlay_position, colors: self.colors(), own_track: self.input_overlay_own_track })
     }
 
     /// The colours of the chosen theme.
@@ -407,7 +421,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 21] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 22] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -420,6 +434,7 @@ impl Config {
             ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
             ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
             ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
+            ("input_overlay_own_track", Value::from(self.input_overlay_own_track), Scope::InPlace),
             ("input_overlay_theme", Value::from(self.input_overlay_theme.key()), Scope::InPlace),
             ("input_overlay_color_held", Value::from(self.input_overlay_color_held.to_string()), Scope::InPlace),
             ("input_overlay_color_held_letter", Value::from(self.input_overlay_color_held_letter.to_string()), Scope::InPlace),
@@ -463,6 +478,7 @@ impl Config {
             (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
             (expected.input_overlay_color_held, expected.input_overlay_color_held_letter) = (self.input_overlay_color_held, self.input_overlay_color_held_letter);
             (expected.input_overlay_color_idle, expected.input_overlay_color_letter) = (self.input_overlay_color_idle, self.input_overlay_color_letter);
+            expected.input_overlay_own_track = self.input_overlay_own_track;
             expected.input_overlay_color_mouse = self.input_overlay_color_mouse;
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
             (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
@@ -602,7 +618,7 @@ mod tests {
     fn the_input_overlay_is_off_until_asked_for_and_changes_in_place() {
         let config = Config::default();
         assert_eq!(config.input_overlay(), None);
-        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(([2, 97], Colors::STANDARD)));
+        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(InputOverlay { position: [2, 97], colors: Colors::STANDARD, own_track: false }));
         assert!(Config::parse("input_overlay_theme = \"neon\"").is_err());
         assert!(Config::parse("input_overlay_position = [0, 101]").unwrap_err().starts_with("input_overlay_position"));
         let on = Config { input_overlay: true, input_overlay_position: [50, 0], input_overlay_theme: Theme::Custom, ..config.clone() };

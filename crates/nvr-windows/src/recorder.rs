@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::config::{Colors, Config, Track};
+use crate::config::{Colors, Config, InputOverlay, Track};
 use crate::ring::Ring;
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
 use nvr_core::files::free_path;
+use nvr_core::inputs::track;
 use crate::{audio, log, mux, paths, video};
 
 
@@ -39,7 +40,7 @@ pub struct Shared {
     /// Record a whole display, whatever it shows, and not a window.
     pub whole: AtomicBool,
     /// `Config::input_overlay`. `None` while it is off.
-    pub input_overlay: Mutex<Option<([u8; 2], Colors)>>,
+    pub input_overlay: Mutex<Option<InputOverlay>>,
     /// Why there is no input overlay although it is on.
     pub input_problem: Mutex<Option<String>>,
     /// The window that is captured at the moment, 0 for none.
@@ -187,13 +188,18 @@ impl Recorder {
         };
         let (video, audio) = (self.video.clone(), self.audio.clone());
         let dir = self.output_dir.join(folder_name(game));
+        let colors = self.shared.input_overlay.lock().unwrap().map_or(Colors::STANDARD, |overlay| overlay.colors);
         std::thread::spawn(move || {
             let result = snapshot.and_then(|snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 let path = clip_path(&dir);
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                mux::write(&snapshot, &video.params, video.fps, &audio, &path).map(|()| path)
+                let inputs = track::encode(&snapshot, video.fps, video.size.1, colors).and_then(|track| {
+                    // The clip is worth more than this track.
+                    track.inspect_err(|error| log!("the clip has no input track: {error}")).ok()
+                });
+                mux::write(&snapshot, &video.params, video.fps, &audio, inputs.as_ref(), &path).map(|()| path)
             });
             done(result);
         });
