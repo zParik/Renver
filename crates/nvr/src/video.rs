@@ -17,7 +17,8 @@ use crate::gbm::Buffer;
 use crate::gl::{Compositor, GL_TEXTURE_2D};
 use crate::inputs;
 use crate::kms::Capture;
-use crate::recorder::{CodecParams, Shared};
+use crate::mux::CodecParams;
+use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::window::{self, Tracker, Watcher};
 
@@ -134,7 +135,8 @@ impl Encoder {
     }
 
     fn params(&self) -> Result<CodecParams, String> {
-        CodecParams::from_context(self.context)
+        // SAFETY: `context` was opened in `new` and lives as long as `self`.
+        unsafe { CodecParams::from_context(self.context) }
     }
 
     /// Encodes the registered texture as frame number `pts` and hands every
@@ -242,7 +244,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     // What the frame before this one held. `Shared::source` starts the same.
     let mut recorded = window::Source::Screen;
     let mut last_tick = -1i64;
-    let mut inputs = inputs::Overlay::new(width, height);
+    let mut inputs = nvr_core::inputs::Overlay::new(width, height);
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -299,7 +301,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
             }
             let overlay = *shared.input_overlay.lock().unwrap();
-            let problem = inputs.follow(overlay.is_some());
+            let problem = inputs.follow(overlay.is_some(), inputs::Reader::start);
             if let (Some((position, theme)), true) = (overlay, drawn) {
                 // The picture of a window is from a moment ago, and the overlay
                 // shows what was held then.

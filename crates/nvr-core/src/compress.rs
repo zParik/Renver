@@ -14,15 +14,16 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::config::{self, Config, Encoder, Track};
-use crate::recorder::free_path;
-#[cfg(windows)]
-use crate::child as system;
+use crate::files::free_path;
 #[cfg(not(windows))]
 pub use system::list_path;
 
 #[cfg(not(windows))]
 #[path = "compress/linux.rs"]
 mod system;
+#[cfg(windows)]
+#[path = "compress/windows.rs"]
+pub mod system;
 
 /// Part of the size that the streams may fill. The rest is for the container
 /// and for an encoder that lands above its target.
@@ -245,15 +246,16 @@ impl Shared {
 
 /// Makes a small copy of each of `files` now, for `nvr compress`. Always keeps
 /// the originals. Passes each step to `report`, in words for the user, and
-/// fails when any file got no copy it needed.
-pub fn compress_files(files: &[PathBuf], size_mb: u32, encoder: Encoder, stop: &AtomicBool, report: impl Fn(&str)) -> Result<(), String> {
+/// fails when any file got no copy it needed. `game_runs` says whether to leave
+/// room for a game, and is asked before each file.
+pub fn compress_files(files: &[PathBuf], size_mb: u32, encoder: Encoder, game_runs: impl Fn() -> bool, stop: &AtomicBool, report: impl Fn(&str)) -> Result<(), String> {
     let settings = Settings { size_mb, encoder, keep_original: true };
     let mut failed = 0;
     for file in files {
         let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
         report(&format!("Compressing {name} to fit into {size_mb} MB"));
         // Nothing waits here, so a game may run.
-        let outcome = compress(file, settings, system::game_runs(), stop);
+        let outcome = compress(file, settings, game_runs(), stop);
         if stop.load(Ordering::Relaxed) && outcome.is_err() {
             return Err("stopped".to_string());
         }
@@ -776,10 +778,10 @@ mod tests {
         assert!(output.status.success());
         let said = std::cell::RefCell::new(Vec::new());
         let files = [clip.clone(), dir.join("missing.mp4"), other];
-        let result = compress_files(&files, 1, Encoder::Gpu, &NEVER, |text| said.borrow_mut().push(text.to_string()));
+        let result = compress_files(&files, 1, Encoder::Gpu, || false, &NEVER, |text| said.borrow_mut().push(text.to_string()));
         assert_eq!(result, Err("1 of 3 files got no copy".to_string()), "{said:?}");
         assert_eq!(names(&dir), ["-old [1] 100%.mkv", "-old [1] 100%_1MB.mp4", "Replay 1.mp4", "Replay 1_1MB.mp4"]);
-        assert_eq!(compress_files(&[dir.join("Replay 1_1MB.mp4")], 1, Encoder::Cpu, &NEVER, |text| said.borrow_mut().push(text.to_string())), Ok(()));
+        assert_eq!(compress_files(&[dir.join("Replay 1_1MB.mp4")], 1, Encoder::Cpu, || false, &NEVER, |text| said.borrow_mut().push(text.to_string())), Ok(()));
         assert_eq!(said.borrow().last().unwrap(), "Replay 1_1MB.mp4 already fits into 1 MB");
         std::fs::remove_dir_all(dir).unwrap();
     }

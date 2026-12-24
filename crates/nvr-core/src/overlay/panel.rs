@@ -162,6 +162,20 @@ const REPORT: &str = "Report a bug";
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// The line the settings panel shows under its Record row for the `source`
+/// value of an `info` reply, and whether that source is a fallback. Each fits
+/// on one line of the panel.
+pub fn hint(key: &str) -> Option<(&'static str, bool)> {
+    match key {
+        "window" => Some(("Records the game's window only", false)),
+        "waiting" => Some(("Records black until the game opens a window", false)),
+        "screen" => Some(("Records the whole screen", false)),
+        "no_window" => Some(("Whole screen: the game has shown no window", true)),
+        "unsupported" => Some(("Whole screen: this desktop cannot record one window", true)),
+        _ => None,
+    }
+}
+
 /// Shown in place of the switch for small copies while they cannot be made.
 #[cfg(windows)]
 const COMPRESS_MISSING: &str = "ffmpeg.exe or ffprobe.exe is missing";
@@ -219,7 +233,7 @@ pub struct Info {
     pub always: bool,
     /// Seconds in the replay buffer, while there is one.
     pub buffered: Option<u32>,
-    /// What a running recording holds: a name that `window::hint` knows.
+    /// What a running recording holds: a name that `hint` knows.
     pub source: Option<String>,
     /// Whether the helper of the input overlay is installed. A daemon from
     /// before the overlay does not say.
@@ -319,6 +333,7 @@ fn fps_choices(current: u32) -> Vec<u32> {
     choices
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn mode_label(mode: &str) -> &'static str {
     match mode {
         "always" => "All the time",
@@ -973,6 +988,7 @@ impl Panel {
 
     /// What a running recording holds, and whether that is less than the
     /// mode asks for: the whole screen in place of the game's window.
+    #[cfg_attr(windows, allow(dead_code))]
     fn source_note(&self) -> Option<(&'static str, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         let source = info.source.as_deref().filter(|_| info.recording)?;
@@ -980,7 +996,7 @@ impl Panel {
             (Some(_), "window") => Some(("Records only the window you picked", false)),
             (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
             #[cfg(not(windows))]
-            _ => crate::window::hint(source),
+            _ => hint(source),
             #[cfg(windows)]
             _ => None,
         }
@@ -1673,9 +1689,22 @@ impl Panel {
     }
 }
 
+/// What the tests of the Windows version need, which are in another crate.
+#[cfg(windows)]
+#[doc(hidden)]
+impl Panel {
+    pub fn config_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
+    pub fn wait_for_save_key(&mut self) {
+        self.capture = Some(Action::Save);
+    }
+}
+
 // The rows and texts differ, and with them the tests.
 #[cfg(all(test, windows))]
-#[path = "../../../nvr-windows/src/overlay/panel_tests.rs"]
+#[path = "panel/windows_tests.rs"]
 mod tests;
 
 #[cfg(all(test, not(windows)))]

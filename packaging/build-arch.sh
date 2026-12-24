@@ -13,7 +13,7 @@ version=$(./target/release/nvr --version | cut -d' ' -f2)
 name="renver-$version-x86_64-archlinux"
 rm -rf dist
 mkdir -p "dist/$name"
-cp target/release/nvr target/release/nvr-kms-helper target/release/nvr-input-helper README.md LICENSE crates/nvr/assets/Archivo-OFL.txt "dist/$name/"
+cp target/release/nvr target/release/nvr-kms-helper target/release/nvr-input-helper README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt "dist/$name/"
 cp -r packaging/share "dist/$name/share"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

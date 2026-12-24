@@ -105,7 +105,7 @@ pub fn compress(args: &[OsString]) -> Result<(), String> {
     for file in &files {
         let said = RefCell::new(String::new());
         let result = one_at_a_time(w!(r"Local\RenverCompress"), || {
-            compress_files(std::slice::from_ref(file), size, encoder, &AtomicBool::new(false), |text| *said.borrow_mut() = text.to_string())
+            compress_files(std::slice::from_ref(file), size, encoder, || true, &AtomicBool::new(false), |text| *said.borrow_mut() = text.to_string())
         });
         failed += usize::from(result.is_err());
         // Outside of its turn, so that the next video does not wait for it.

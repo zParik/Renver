@@ -708,4 +708,4 @@ GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
 
 The settings panel is set in Archivo, which is built into the `nvr` program
 under the SIL Open Font License 1.1. That licence is in
-[crates/nvr/assets/Archivo-OFL.txt](crates/nvr/assets/Archivo-OFL.txt).
+[crates/nvr-core/assets/Archivo-OFL.txt](crates/nvr-core/assets/Archivo-OFL.txt).

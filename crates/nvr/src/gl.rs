@@ -463,10 +463,31 @@ impl Compositor {
         Ok(())
     }
 
+    /// Draws a moving test pattern instead of the screen. Used to check the
+    /// encode path on machines where screen capture is not set up yet.
+    pub fn draw_test_pattern(&mut self, frame: u64) {
+        let bar_width = (self.width / 8).max(1);
+        let x = (frame * 8 % (self.width - bar_width).max(1) as u64) as i32;
+        // SAFETY: the context made current in `new` is still current.
+        unsafe {
+            glClearColor(0.1, 0.2, 0.4, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            // Scissor row 0 is the first memory row, which is the top of the video.
+            glScissor(x, 0, bar_width as i32, (self.height / 4) as i32);
+            glClearColor(1.0, 0.8, 0.0, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+            glFlush();
+        }
+    }
+}
+
+impl nvr_core::inputs::Compositor for Compositor {
     /// Lays a picture of `size` pixels over the frame, with its top left
     /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
     /// byte. Without them the picture of the last call is used again.
-    pub fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
+    fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
         // SAFETY: the context made current in `new` is still current on this
         // thread, and the assertion keeps the upload inside `pixels`.
         unsafe {
@@ -485,25 +506,6 @@ impl Compositor {
             glUniform1f(self.opaque, 0.0);
             glEnable(GL_BLEND);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            glFlush();
-        }
-    }
-
-    /// Draws a moving test pattern instead of the screen. Used to check the
-    /// encode path on machines where screen capture is not set up yet.
-    pub fn draw_test_pattern(&mut self, frame: u64) {
-        let bar_width = (self.width / 8).max(1);
-        let x = (frame * 8 % (self.width - bar_width).max(1) as u64) as i32;
-        // SAFETY: the context made current in `new` is still current.
-        unsafe {
-            glClearColor(0.1, 0.2, 0.4, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glEnable(GL_SCISSOR_TEST);
-            // Scissor row 0 is the first memory row, which is the top of the video.
-            glScissor(x, 0, bar_width as i32, (self.height / 4) as i32);
-            glClearColor(1.0, 0.8, 0.0, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glDisable(GL_SCISSOR_TEST);
             glFlush();
         }
     }

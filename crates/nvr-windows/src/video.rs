@@ -25,7 +25,8 @@ use crate::gpu::Gpu;
 use crate::inputs;
 use crate::log;
 use crate::processes;
-use crate::recorder::{CodecParams, Shared};
+use crate::mux::CodecParams;
+use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::scale::{Scaler, clip_size};
 use crate::window::choose;
@@ -364,7 +365,7 @@ fn note_problem(shared: &Shared, problem: Option<String>) {
 fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, tell: &dyn Fn(&str), pace: &mut Pace) -> Result<(), String> {
     let (shared, fps) = (source.shared, source.fps);
     let mut health = Health::default();
-    let mut inputs = inputs::Overlay::new(scaler.size.0, scaler.size.1);
+    let mut inputs = nvr_core::inputs::Overlay::new(scaler.size.0, scaler.size.1);
     let mut told = false;
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
@@ -397,7 +398,7 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         let overlay = *shared.input_overlay.lock().unwrap();
         // Without a picture of the game there is nothing to read keys for.
         let overlay = overlay.filter(|_| picture.is_some());
-        let mut problem = inputs.follow(overlay.is_some(), &shared.target);
+        let mut problem = inputs.follow(overlay.is_some(), || inputs::Reader::start(shared.target.clone()));
         if let Some((position, theme)) = overlay {
             inputs.draw(&mut scaler, position, theme, None);
             problem = problem.or_else(|| scaler.problem.clone());

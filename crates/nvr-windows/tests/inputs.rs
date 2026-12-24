@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::TestWindow;
 use nvr_input_helper::bit;
-use nvr_windows::inputs::raw::Reader;
+use nvr_windows::inputs::Reader;
 use nvr_windows::processes;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;

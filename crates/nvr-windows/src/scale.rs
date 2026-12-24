@@ -276,21 +276,6 @@ impl Scaler {
         })
     }
 
-    /// Lays a picture of `size` pixels over the next frame, with its top left
-    /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
-    /// byte. Without them the picture of the last call is used again. What goes
-    /// wrong is left in `problem`, and the frame comes without the picture.
-    pub fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
-        if let Some(pixels) = pixels {
-            self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32)).err();
-            if self.problem.is_some() {
-                self.layer = None;
-            }
-        }
-        // An even corner, so that a chroma pixel covers four of the layer.
-        self.over = self.layer.as_ref().map(|_| (at.0.max(0) as u32 & !1, at.1.max(0) as u32 & !1));
-    }
-
     /// Has the next picture try again what failed.
     pub fn forget_failure(&mut self) {
         self.problem = None;
@@ -430,6 +415,23 @@ impl Scaler {
     }
 }
 
+impl nvr_core::inputs::Compositor for Scaler {
+    /// Lays a picture of `size` pixels over the next frame, with its top left
+    /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
+    /// byte. Without them the picture of the last call is used again. What goes
+    /// wrong is left in `problem`, and the frame comes without the picture.
+    fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
+        if let Some(pixels) = pixels {
+            self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32)).err();
+            if self.problem.is_some() {
+                self.layer = None;
+            }
+        }
+        // An even corner, so that a chroma pixel covers four of the layer.
+        self.over = self.layer.as_ref().map(|_| (at.0.max(0) as u32 & !1, at.1.max(0) as u32 & !1));
+    }
+}
+
 /// Compiles one function of `source`, or says what the compiler has against it.
 fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
     let (mut code, mut messages) = (None, None);
@@ -465,6 +467,8 @@ fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String>
 
 #[cfg(test)]
 mod tests {
+    use nvr_core::inputs::Compositor;
+
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
     use super::*;

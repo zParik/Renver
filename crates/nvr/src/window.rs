@@ -220,20 +220,6 @@ impl Source {
     }
 }
 
-/// The line the settings panel shows under its Record row for the `source`
-/// value of an `info` reply, and whether that source is a fallback. Each fits
-/// on one line of the panel.
-pub fn hint(key: &str) -> Option<(&'static str, bool)> {
-    match key {
-        "window" => Some(("Records the game's window only", false)),
-        "waiting" => Some(("Records black until the game opens a window", false)),
-        "screen" => Some(("Records the whole screen", false)),
-        "no_window" => Some(("Whole screen: the game has shown no window", true)),
-        "unsupported" => Some(("Whole screen: this desktop cannot record one window", true)),
-        _ => None,
-    }
-}
-
 /// Decides the source from one frame to the next. It never asks for anything
 /// that restarts the encoder, so the replay buffer survives every change.
 #[derive(Default)]
@@ -406,6 +392,7 @@ mod tests {
 
     #[test]
     fn the_panel_has_a_line_for_every_source() {
+        use nvr_core::overlay::panel::hint;
         let sources = [Source::Window, Source::Waiting, Source::Screen, Source::NoWindow, Source::Unsupported(Arc::from("x"))];
         for source in &sources {
             assert_eq!(hint(source.key()).map(|(_, fallback)| fallback), Some(source.is_fallback()), "{source:?}");

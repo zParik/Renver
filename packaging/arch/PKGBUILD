@@ -52,7 +52,7 @@ package_renver() {
   mkdir -p "$pkgdir/usr"
   cp -r packaging/share "$pkgdir/usr/share"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/renver"
-  install -Dm644 crates/nvr/assets/Archivo-OFL.txt -t "$pkgdir/usr/share/licenses/renver"
+  install -Dm644 crates/nvr-core/assets/Archivo-OFL.txt -t "$pkgdir/usr/share/licenses/renver"
 }
 
 package_renver-input-helper() {

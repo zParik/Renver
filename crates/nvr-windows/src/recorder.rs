@@ -10,10 +10,11 @@ use std::time::Instant;
 
 use crate::config::{Config, Theme, Track};
 use crate::ring::Ring;
+use crate::mux::CodecParams;
 use crate::video::VideoInfo;
-use crate::{audio, ffi, log, mux, paths, video};
+use nvr_core::files::free_path;
+use crate::{audio, log, mux, paths, video};
 
-pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
 /// Longest folder name made from a game name, in characters.
 const MAX_FOLDER_NAME: usize = 80;
@@ -66,41 +67,6 @@ impl Shared {
             frozen: AtomicBool::new(false),
             restart_now: AtomicBool::new(false),
         }
-    }
-}
-
-/// Owned codec parameters of one encoded stream.
-pub struct CodecParams(*mut ffi::AVCodecParameters);
-
-// SAFETY: the parameters are immutable after creation and only ever read.
-unsafe impl Send for CodecParams {}
-unsafe impl Sync for CodecParams {}
-
-impl CodecParams {
-    /// # Safety
-    /// `context` must point to a codec context that is not freed meanwhile.
-    pub unsafe fn from_context(context: *const ffi::AVCodecContext) -> Result<Self, String> {
-        // SAFETY: the caller vouches for `context`, and the parameters are
-        // checked before they are filled in.
-        unsafe {
-            let params = Self(ffi::avcodec_parameters_alloc());
-            if params.0.is_null() {
-                return Err("out of memory".to_string());
-            }
-            ffi::check(ffi::avcodec_parameters_from_context(params.0, context), "cannot read stream parameters")?;
-            Ok(params)
-        }
-    }
-
-    pub fn as_ptr(&self) -> *const ffi::AVCodecParameters {
-        self.0
-    }
-}
-
-impl Drop for CodecParams {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `avcodec_parameters_alloc` and freed once.
-        unsafe { ffi::avcodec_parameters_free(&mut self.0) }
     }
 }
 
@@ -276,17 +242,6 @@ pub fn clip_path(dir: &Path) -> PathBuf {
     free_path(dir, &stem)
 }
 
-/// `stem.mp4` in `dir`, numbered if a clip of that name is already there.
-pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
-    let mut path = dir.join(format!("{stem}.mp4"));
-    let mut copy = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem}_{copy}.mp4"));
-        copy += 1;
-    }
-    path
-}
-
 #[cfg(test)]
 mod tests {
     use std::ffi::{CStr, CString};
@@ -295,7 +250,8 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use super::{AUDIO_SAMPLE_RATE, CodecParams, Recorder, Shared, clip_path, folder_name, free_path};
+    use crate::mux::AUDIO_SAMPLE_RATE;
+    use super::{CodecParams, Recorder, Shared, clip_path, folder_name, free_path};
     use crate::config::Track;
     use crate::ring::Packet;
     use crate::video::VideoInfo;

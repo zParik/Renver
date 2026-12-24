@@ -6,7 +6,7 @@ use std::ptr;
 
 use nvr_windows::ffi::{self, check};
 use nvr_windows::mux;
-use nvr_windows::recorder::CodecParams;
+use nvr_windows::mux::CodecParams;
 use nvr_windows::ring::{Packet, Snapshot};
 
 const FPS: u32 = 30;

@@ -10,13 +10,12 @@ use std::time::Instant;
 
 use crate::audio;
 use crate::config::{Config, Theme, Track};
-use crate::ffi;
-use crate::mux;
+use crate::mux::{self, CodecParams};
 use crate::ring::Ring;
+use nvr_core::files::free_path;
 use crate::video;
 use crate::window::{Aim, Source};
 
-pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
 /// State shared by the capture threads.
 pub struct Shared {
@@ -33,38 +32,6 @@ pub struct Shared {
     pub input_problem: Mutex<Option<String>>,
     /// What the video thread records at the moment.
     pub source: Mutex<Source>,
-}
-
-/// Owned codec parameters of one encoded stream.
-pub struct CodecParams(*mut ffi::AVCodecParameters);
-
-// SAFETY: the parameters are immutable after creation and only ever read.
-unsafe impl Send for CodecParams {}
-unsafe impl Sync for CodecParams {}
-
-impl CodecParams {
-    pub fn from_context(context: *const ffi::AVCodecContext) -> Result<Self, String> {
-        // SAFETY: `context` is an opened codec context.
-        unsafe {
-            let params = Self(ffi::avcodec_parameters_alloc());
-            if params.0.is_null() {
-                return Err("out of memory".to_string());
-            }
-            ffi::check(ffi::avcodec_parameters_from_context(params.0, context), "cannot read stream parameters")?;
-            Ok(params)
-        }
-    }
-
-    pub fn as_ptr(&self) -> *const ffi::AVCodecParameters {
-        self.0
-    }
-}
-
-impl Drop for CodecParams {
-    fn drop(&mut self) {
-        // SAFETY: allocated by `avcodec_parameters_alloc` and freed once.
-        unsafe { ffi::avcodec_parameters_free(&mut self.0) }
-    }
 }
 
 /// The streams of a session, shared with clip writer threads.
@@ -244,17 +211,6 @@ fn clip_path(dir: &Path) -> PathBuf {
     };
     let stem = String::from_utf8_lossy(&text[..len]).into_owned();
     free_path(dir, &stem)
-}
-
-/// `stem.mp4` in `dir`, or with a number after `stem` when that is taken.
-pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
-    let mut path = dir.join(format!("{stem}.mp4"));
-    let mut copy = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem}_{copy}.mp4"));
-        copy += 1;
-    }
-    path
 }
 
 #[cfg(test)]

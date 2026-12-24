@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{Error, HRESULT, HSTRING, IUnknown, Interface, Owned, Ref, implement};
 
-use crate::recorder::AUDIO_SAMPLE_RATE;
+use crate::mux::AUDIO_SAMPLE_RATE;
 use crate::video::Apartment;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;

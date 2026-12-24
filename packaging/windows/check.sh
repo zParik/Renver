@@ -13,4 +13,4 @@ export FFMPEG_DIR="$ffmpeg" WINEPATH="$ffmpeg/bin" WINEPREFIX="$PWD/target/wine"
 # must not open a debugger window on the desktop when a test crashes.
 export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
 mkdir -p "$WINEPREFIX"
-cargo test --target x86_64-pc-windows-gnu "$@"
+cargo test --target x86_64-pc-windows-gnu -p nvr-windows -p nvr-core "$@"

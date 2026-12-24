@@ -16,7 +16,8 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 use xkbcommon::xkb;
 
-use super::surface::{App, Backend, Flow, Frame, Input, Key, KeyPress, Options};
+use super::backend::{Backend, Options};
+use super::surface::{App, Flow, Frame, Input, Key, KeyPress};
 use crate::keys::Mods;
 
 /// The main pointer button, `BTN_LEFT` of the Linux input codes.

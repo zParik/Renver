@@ -5,7 +5,8 @@ use std::ptr;
 use std::sync::Arc;
 
 use crate::ffi::{self, check};
-use crate::recorder::{AUDIO_SAMPLE_RATE, CodecParams, Shared};
+use crate::mux::{AUDIO_SAMPLE_RATE, CodecParams};
+use crate::recorder::Shared;
 use crate::ring::Packet;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;

@@ -1,0 +1,15 @@
+//! What the Linux and Windows versions of Renver share. Each version has the
+//! parts that talk to its system in a crate of its own.
+
+pub mod compress;
+pub mod config;
+pub mod ffi;
+pub mod files;
+pub mod hotkeys;
+pub mod inputs;
+pub mod keys;
+#[cfg(windows)]
+pub mod log;
+pub mod mux;
+pub mod overlay;
+pub mod ring;

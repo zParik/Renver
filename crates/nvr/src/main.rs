@@ -8,25 +8,21 @@
 //! file to the running daemon. `nvr compress` makes small copies of videos.
 
 mod audio;
-mod compress;
-mod config;
 mod cuda;
 mod detect;
-mod ffi;
 mod gbm;
 mod gl;
 mod hotkeys;
 mod inputs;
 mod ipc;
-mod keys;
 mod kms;
-mod mux;
 mod overlay;
 mod recorder;
-mod ring;
 mod toplevel;
 mod video;
 mod window;
+
+use nvr_core::{compress, config, ffi, keys, mux, ring};
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -591,7 +587,7 @@ fn client(command: &str) -> Result<(), String> {
 /// where nobody reads its output, so it also shows notifications.
 fn compress_command(args: &[OsString]) -> Result<(), String> {
     let (files, size, encoder, stop) = compress_request(args).inspect_err(|error| notify_and_wait(&format!("No video was compressed: {error}")))?;
-    compress::compress_files(&files, size, encoder, &stop, |text| {
+    compress::compress_files(&files, size, encoder, || detect::running_game().is_some(), &stop, |text| {
         println!("{text}");
         notify_and_wait(text);
     })

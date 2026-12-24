@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::recorder::AUDIO_SAMPLE_RATE;
+use crate::mux::AUDIO_SAMPLE_RATE;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;
 const CHANNELS: usize = 2;

@@ -4,10 +4,10 @@
 //! (`canvas`) into a surface that a windowing backend provides (`surface`).
 //! This module connects the panel to the config file and to the daemon.
 
-pub mod canvas;
+mod backend;
 mod layer_shell;
-mod panel;
-mod surface;
+
+use nvr_core::overlay::{panel, surface};
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -20,7 +20,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use panel::{Daemon, Effect, Info, Panel};
-use surface::{App, Damage, Flow, Frame, Input, Key, KeyPress, Options};
+use backend::Options;
+use surface::{App, Damage, Flow, Frame, Input, Key, KeyPress};
 
 use crate::config::{Config, Scope};
 use crate::ipc;
@@ -317,7 +318,7 @@ pub fn run() -> Result<(), String> {
     let shown = (|| {
         let (options, lifetime, script) = std::env::var("NVR_OVERLAY_TEST").ok().and_then(|value| test_setting(&value)).unwrap_or_default();
         let mut overlay = Overlay::new(Config::load()?, switch, lifetime, script)?;
-        let outcome = surface::open(&options).and_then(|backend| backend.run(&mut overlay));
+        let outcome = backend::open(&options).and_then(|backend| backend.run(&mut overlay));
         Ok::<_, String>((overlay, outcome))
     })();
     // The switch is free again before anything that can take a while.

@@ -173,6 +173,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -189,6 +198,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-core"
+version = "0.1.7-alpha"
+dependencies = [
+ "bindgen",
+ "fontdue",
+ "libc",
+ "nvr-input-helper",
+ "pkg-config",
+ "serde",
+ "toml",
+ "toml_edit",
+ "windows",
+ "windows-core",
+ "xkbcommon",
+]
+
+[[package]]
 name = "nvr-input-helper"
 version = "0.1.7-alpha"
 dependencies = [
@@ -199,9 +225,9 @@ dependencies = [
 name = "nvr-windows"
 version = "0.1.7-alpha"
 dependencies = [
- "bindgen",
  "fontdue",
  "libc",
+ "nvr-core",
  "nvr-input-helper",
  "serde",
  "serde_json",
@@ -210,6 +236,12 @@ dependencies = [
  "windows",
  "windows-core",
 ]
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "prettyplease"
@@ -565,6 +597,23 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "xkbcommon"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7a974f48060a14e95705c01f24ad9c3345022f4d97441b8a36beb7ed5c4a02d"
+dependencies = [
+ "libc",
+ "memmap2",
+ "xkeysym",
+]
+
+[[package]]
+name = "xkeysym"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "zmij"

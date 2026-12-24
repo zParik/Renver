@@ -144,12 +144,6 @@ pub fn memory() -> Option<u64> {
     Some(status.ullAvailPhys / 1024)
 }
 
-/// Whether a game may run, for copies that nobody has wait. Finding out takes
-/// a look at every store, so these always leave most of the processor alone.
-pub fn game_runs() -> bool {
-    true
-}
-
 /// A number that belongs to this file, whatever it is called.
 pub fn file_id(path: &Path) -> io::Result<u64> {
     let file = File::open(path)?;

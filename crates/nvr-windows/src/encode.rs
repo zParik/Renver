@@ -12,7 +12,7 @@ use windows::core::Interface;
 use crate::config::Config;
 use crate::ffi::{self, check};
 use crate::gpu::{Gpu, Kind};
-use crate::recorder::CodecParams;
+use crate::mux::CodecParams;
 use crate::scale::Nv12;
 
 /// As on Linux: a clip starts at a key frame, so this is how much longer than

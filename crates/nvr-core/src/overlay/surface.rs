@@ -1,19 +1,14 @@
-//! Where the panel is shown.
+//! What the panel and the window it is shown in say to each other.
 //!
-//! `Backend` is the seam between the panel and a windowing system. A backend
-//! puts a surface on top of the game, hands the panel a pixel buffer to draw
+//! The window sits on top of the game, hands the panel a pixel buffer to draw
 //! into and passes it pointer and keyboard input. The panel itself (`App`)
-//! knows nothing about the windowing system. The one backend so far is
-//! `layer_shell`, for Wayland compositors with the wlr-layer-shell protocol.
-//! The Windows version shares what is not under a `cfg` and has a window of its
-//! own.
+//! knows nothing about the windowing system. Each version of Renver has a
+//! window of its own.
 
 #[cfg(not(windows))]
 use std::os::fd::RawFd;
 use std::time::Instant;
 
-#[cfg(not(windows))]
-use super::layer_shell;
 use crate::keys::Mods;
 
 /// The keys the panel acts on by themselves.
@@ -109,27 +104,4 @@ pub trait App {
     /// True while the app wants every key combination for itself, also the
     /// ones the compositor would act on. Asked after each `input`.
     fn wants_all_keys(&self) -> bool;
-}
-
-/// How to show the panel.
-#[cfg(not(windows))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Options {
-    /// Name of the output to show the panel on. The compositor picks one
-    /// when unset, which is the one in use.
-    pub output: Option<String>,
-    /// Show the panel without taking the keyboard.
-    pub no_keyboard: bool,
-}
-
-#[cfg(not(windows))]
-pub trait Backend {
-    /// Shows the panel and runs it until it closes.
-    fn run(self: Box<Self>, app: &mut dyn App) -> Result<(), String>;
-}
-
-/// Picks the backend for the running session.
-#[cfg(not(windows))]
-pub fn open(options: &Options) -> Result<Box<dyn Backend>, String> {
-    Ok(Box::new(layer_shell::LayerShell::open(options)?))
 }

@@ -2,16 +2,6 @@
 //! of its own, on a thread of its own. The tray and the session only leave
 //! messages for it, so nothing of the recording ever waits for the panel.
 
-// The shared files also serve Linux, so not all of each is used here.
-#[allow(dead_code)]
-#[path = "../../nvr/src/overlay/canvas.rs"]
-pub(crate) mod canvas;
-#[allow(dead_code)]
-#[path = "../../nvr/src/overlay/panel.rs"]
-mod panel;
-#[allow(dead_code)]
-#[path = "../../nvr/src/overlay/surface.rs"]
-mod surface;
 mod win32;
 
 use std::cell::Cell;
@@ -34,6 +24,7 @@ use crate::hotkeys::Action;
 use crate::keys::Combo;
 use crate::session::{Event, State};
 use crate::{log, shell, tray};
+use nvr_core::overlay::{panel, surface};
 use panel::{Daemon, Effect, Info, Panel};
 use surface::{App, Damage, Flow, Frame, Input};
 pub use win32::CLASS;

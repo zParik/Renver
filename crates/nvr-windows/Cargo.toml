@@ -59,14 +59,12 @@ fontdue = "0.9.5"
 libc = "0.2.192"
 # Only for the list of inputs that the overlay knows. The program in it is for
 # Linux.
+nvr-core = { path = "../nvr-core" }
 nvr-input-helper = { path = "../nvr-input-helper" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 toml_edit = "0.25.22"
-
-[build-dependencies]
-bindgen = "0.73.2"
 
 [profile.release]
 opt-level = 3

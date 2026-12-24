@@ -19,8 +19,8 @@ use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use super::State;
 use crate::processes;
+use nvr_core::inputs::State;
 
 /// How often to look whether the game is still in front, in milliseconds.
 /// Nothing tells this thread when another program takes the keys away.
@@ -32,7 +32,7 @@ static LISTENING: Mutex<()> = Mutex::new(());
 
 /// The thread that reads the inputs, until this is dropped.
 pub struct Reader {
-    pub(super) state: Arc<Mutex<State>>,
+    state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -46,7 +46,7 @@ impl Reader {
             move || {
                 let tell = |message| state.lock().unwrap().queue(message, Instant::now());
                 if let Err(problem) = listen(&game, &stop, tell) {
-                    *state.lock().unwrap() = State { problem: Some(problem), ..State::default() };
+                    *state.lock().unwrap() = State::failed(problem);
                 }
             }
         };
@@ -57,6 +57,12 @@ impl Reader {
     /// The inputs that the next frame shows, as the bits of a [`Message`].
     pub fn held(&self) -> u32 {
         self.state.lock().unwrap().frame(Instant::now()).inputs
+    }
+}
+
+impl nvr_core::inputs::Reader for Reader {
+    fn state(&self) -> &Mutex<State> {
+        &self.state
     }
 }
 

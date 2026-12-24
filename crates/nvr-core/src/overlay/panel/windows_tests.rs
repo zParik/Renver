@@ -2,16 +2,6 @@
 
 use super::*;
 
-impl Panel {
-    pub(in crate::overlay) fn config_mut(&mut self) -> &mut Config {
-        &mut self.config
-    }
-
-    pub(in crate::overlay) fn wait_for_save_key(&mut self) {
-        self.capture = Some(Action::Save);
-    }
-}
-
 /// As the overlay describes a session that records, or does not.
 fn info(recording: bool) -> Info {
     Info {

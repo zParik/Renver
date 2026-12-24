@@ -47,7 +47,7 @@ pub fn write(message: fmt::Arguments) {
     }
 }
 
-pub(crate) fn local_time() -> SYSTEMTIME {
+pub fn local_time() -> SYSTEMTIME {
     // SAFETY: takes no arguments and cannot fail.
     unsafe { GetLocalTime() }
 }

@@ -23,7 +23,8 @@ use pw::types::ObjectType;
 use crate::config::Track;
 use crate::detect;
 use crate::ffi::{self, check};
-use crate::recorder::{CodecParams, Shared, AUDIO_SAMPLE_RATE};
+use crate::mux::{CodecParams, AUDIO_SAMPLE_RATE};
+use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::window::Picked;
 
@@ -587,7 +588,8 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
     });
     timer.update_timer(Some(TICK), Some(TICK)).into_result().map_err(|error| format!("PipeWire: {error}"))?;
 
-    let params = states.iter().map(|state| CodecParams::from_context(state.borrow().encoder.context)).collect::<Result<Vec<_>, _>>()?;
+    // SAFETY: each encoder keeps its opened context until it is dropped.
+    let params = states.iter().map(|state| unsafe { CodecParams::from_context(state.borrow().encoder.context) }).collect::<Result<Vec<_>, _>>()?;
     if let Some(ready) = ready.take() {
         let _ = ready.send(Ok(params));
     }
