@@ -23,6 +23,7 @@ use crate::mux::CodecParams;
 use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::scale::{Scaler, clip_size};
+use crate::size::video_size;
 use crate::window::choose;
 
 /// How often the game's windows are looked through.
@@ -353,7 +354,7 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
         Some(window) => displays::of_window(window)?,
         None => displays::pick(config.monitor.as_deref().filter(|_| whole)).map(|found| (found.size, found.refresh))?,
     };
-    let size = clip_size(monitor, &config.codec);
+    let size = clip_size(video_size(monitor, gpu.integrated), &config.codec);
     let fps = capped_fps(config.fps, refresh);
     let encoder = Encoder::new(gpu, config, size, fps)?;
     let scaler = Scaler::new(gpu, size)?;

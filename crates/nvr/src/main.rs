@@ -25,7 +25,7 @@ mod toplevel;
 mod video;
 mod window;
 
-use nvr_core::{compress, config, ffi, keys, mux, ring};
+use nvr_core::{compress, config, ffi, keys, mux, ring, size};
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};

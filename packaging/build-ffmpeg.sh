@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the FFmpeg that Renver is shipped with and puts it into DIR.
 #   packaging/build-ffmpeg.sh windows DIR   DLLs and programs, with all that
-#       FFmpeg brings itself, x264, and what NVIDIA and AMD cards need
+#       FFmpeg brings itself, x264, and what NVIDIA, AMD and Intel need
 #   packaging/build-ffmpeg.sh linux DIR     static libraries that go into nvr,
 #       with only what nvr uses. The small copies use the installed ffmpeg.
 # Needs git, make, nasm and a C compiler, for Linux also the headers of libva
@@ -97,7 +97,7 @@ cp -r "$work/amd/amf/public/include" "$deps/include/AMF"
 (
     cd "$work/x264"
     ./configure --host=$host --cross-prefix=$host- --prefix="$deps" --enable-static --enable-pic \
-        --disable-cli --disable-lavf --disable-swscale >/dev/null
+        --disable-cli --disable-lavf --disable-swscale >"$work/x264.log" 2>&1 || { cat "$work/x264.log" >&2; exit 1; }
     make -s -j"$(nproc)" install >/dev/null
 )
 # gfxcapture is in C++, whose library would have to be shipped too.
@@ -106,7 +106,7 @@ build --arch=x86_64 --target-os=mingw32 --cross-prefix=$host- --pkg-config-flags
     --disable-static --enable-shared --disable-ffplay \
     --enable-gpl --enable-version3 --enable-libx264 --enable-w32threads \
     --enable-nvdec --enable-cuvid --enable-cuda-llvm --enable-amf \
-    --enable-d3d11va --enable-dxva2 --disable-filter=gfxcapture
+    --enable-d3d11va --enable-dxva2 --enable-mediafoundation --disable-filter=gfxcapture
 cp COPYING.GPLv3 "$out/LICENSE.txt"
 
 # A DLL of the compiler would be missing on every other computer.

@@ -1,7 +1,8 @@
 //! Encodes the frames of the scaler: with NVENC on NVIDIA, with AMF on AMD,
-//! and with x264 where there is no graphics card.
+//! with the encoder that Windows offers for Intel, and with x264 where there
+//! is no graphics card.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::collections::hash_map::Entry;
 use std::ffi::{CStr, CString, c_void};
 use std::ptr;
@@ -81,6 +82,16 @@ impl Drop for Packet {
     }
 }
 
+/// An owned filter for packets.
+struct Filter(*mut ffi::AVBSFContext);
+
+impl Drop for Filter {
+    fn drop(&mut self) {
+        // SAFETY: null or allocated by `av_bsf_alloc`, and freed once.
+        unsafe { ffi::av_bsf_free(&mut self.0) }
+    }
+}
+
 /// An owned codec context.
 struct Context(*mut ffi::AVCodecContext);
 
@@ -131,6 +142,9 @@ fn encoder(kind: Kind, codec: &str) -> (String, Vec<(&'static CStr, &'static CSt
             }
             (format!("{codec}_amf"), options)
         }
+        // The rest is set through the context. Without `hw_encoding` it is an
+        // encoder of Windows that runs on the processor.
+        Kind::Intel => (format!("{codec}_mf"), vec![(c"hw_encoding", c"1"), (c"rate_control", c"pc_vbr")]),
         Kind::Software => ("libx264".to_string(), vec![(c"preset", c"ultrafast"), (c"tune", c"zerolatency")]),
     }
 }
@@ -141,7 +155,7 @@ fn bind_flags(kind: Kind) -> u32 {
         // FFmpeg wants AMF's textures readable by shaders, but asks for it
         // only when the encoder is opened. By then the pool has its flags.
         Kind::Amd => D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-        Kind::Nvidia | Kind::Software => D3D11_BIND_RENDER_TARGET,
+        Kind::Nvidia | Kind::Intel | Kind::Software => D3D11_BIND_RENDER_TARGET,
     };
     flags.0 as u32
 }
@@ -197,7 +211,15 @@ enum Target {
     /// Textures that the hardware encoder reads. The views of each are kept
     /// by its address. They hold on to the texture, so no other texture can
     /// have that address while it is in the map.
-    Pool { frames: Buffer, views: HashMap<*mut c_void, Nv12> },
+    Pool {
+        frames: Buffer,
+        views: HashMap<*mut c_void, Nv12>,
+        /// Frames whose packets are still to come, with their numbers. FFmpeg
+        /// lets go of a frame when it has given it to the encoder of Windows,
+        /// which may read the texture later. Until then the pool must not hand
+        /// it out again.
+        busy: VecDeque<(i64, Frame)>,
+    },
 }
 
 /// Encodes video frame by frame.
@@ -219,12 +241,35 @@ pub struct Encoder {
 impl Encoder {
     /// `size` is even in both directions, as `clip_size` makes it.
     pub fn new(gpu: &Gpu, config: &Config, size: (u32, u32), fps: u32) -> Result<Self, String> {
+        let encoder = Self::open(gpu, config, size, fps, true)?;
+        // SAFETY: the context is open for as long as the encoder exists.
+        if unsafe { (*encoder.context.0).extradata_size } == 0 {
+            // Some of Intel's drivers put the headers only into the packets.
+            let headers = Self::open(gpu, config, size, fps, false)?.headers()?;
+            // SAFETY: the memory is FFmpeg's, as the context frees it, and has
+            // room for the headers and the zeros that have to follow them.
+            unsafe {
+                let copy = ffi::av_mallocz(headers.len() + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize).cast::<u8>();
+                if copy.is_null() {
+                    return Err(NO_MEMORY.to_string());
+                }
+                ptr::copy_nonoverlapping(headers.as_ptr(), copy, headers.len());
+                (*encoder.context.0).extradata = copy;
+                (*encoder.context.0).extradata_size = headers.len() as i32;
+            }
+        }
+        Ok(encoder)
+    }
+
+    /// `apart` asks for the stream headers outside the packets, as MP4 needs
+    /// them.
+    fn open(gpu: &Gpu, config: &Config, size: (u32, u32), fps: u32, apart: bool) -> Result<Self, String> {
         let context = Context::new(gpu.kind, &config.codec)?;
         let (name, _) = encoder(gpu.kind, &config.codec);
         let target = match gpu.kind {
-            Kind::Nvidia | Kind::Amd => {
+            Kind::Nvidia | Kind::Amd | Kind::Intel => {
                 let frames = pool(gpu, size).map_err(|error| not_started(&name, error))?;
-                Target::Pool { frames, views: HashMap::new() }
+                Target::Pool { frames, views: HashMap::new(), busy: VecDeque::new() }
             }
             Kind::Software => Target::Memory(Nv12::planes(gpu, size)?),
         };
@@ -264,12 +309,17 @@ impl Encoder {
             context.bit_rate = bit_rate;
             context.rc_max_rate = bit_rate * 3 / 2;
             context.rc_buffer_size = (bit_rate * 2).min(i64::from(i32::MAX)) as i32;
-            // MP4 needs the stream headers up front, not inside the packets.
-            context.flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+            if apart {
+                context.flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+            }
+            // Left alone, the encoder of Windows takes the oldest profile.
+            if gpu.kind == Kind::Intel && config.codec == "h264" {
+                context.profile = ffi::AV_PROFILE_H264_HIGH as i32;
+            }
             ffi::avcodec_open2(context, ptr::null(), ptr::null_mut())
         };
         match gpu.kind {
-            Kind::Nvidia | Kind::Amd => check(code, "it does not open").map_err(|error| not_started(&name, error))?,
+            Kind::Nvidia | Kind::Amd | Kind::Intel => check(code, "it does not open").map_err(|error| not_started(&name, error))?,
             Kind::Software => check(code, &format!("cannot start the {name} encoder"))?,
         };
         Ok(Self { context, packet, target, gpu: gpu.clone(), size, name })
@@ -278,6 +328,22 @@ impl Encoder {
     pub fn params(&self) -> Result<CodecParams, String> {
         // SAFETY: the context is open for as long as the encoder exists.
         unsafe { CodecParams::from_context(self.context.0) }
+    }
+
+    /// The stream headers, from the first packet of a video that nobody sees.
+    fn headers(mut self) -> Result<Vec<u8>, String> {
+        // SAFETY: the context is open for as long as the encoder exists.
+        let codec = unsafe { (*self.context.0).codec_id };
+        let mut first = Vec::new();
+        // An encoder can hold frames back, but not a second of them.
+        for pts in 0..60 {
+            self.encode(pts, |_| Ok(()), |_, _, data| if first.is_empty() { first = data.to_vec() })?;
+            if !first.is_empty() {
+                break;
+            }
+        }
+        let headers = headers_of(codec, &first)?;
+        if headers.is_empty() { Err(format!("the {} encoder gives no headers for the video", self.name)) } else { Ok(headers) }
     }
 
     /// Has `draw` fill frame number `pts`, encodes it, and hands every finished
@@ -296,7 +362,7 @@ impl Encoder {
                 let (luma, chroma) = planes.read(&self.gpu)?;
                 fill(&frame, self.size, [&luma, &chroma])?;
             }
-            Target::Pool { frames, views } => {
+            Target::Pool { frames, views, .. } => {
                 // SAFETY: the pool is ready and the frame empty. A frame of
                 // this format has its texture in `data[0]`, and in `data[1]`
                 // the index into the texture, not a pointer.
@@ -325,6 +391,9 @@ impl Encoder {
         unsafe {
             (*frame.0).pts = pts;
             check(ffi::avcodec_send_frame(self.context.0, frame.0), &format!("the {} encoder rejected a frame", self.name))?;
+            if let (Kind::Intel, Target::Pool { busy, .. }) = (self.gpu.kind, &mut self.target) {
+                busy.push_back((pts, frame));
+            }
             loop {
                 let code = ffi::avcodec_receive_packet(self.context.0, self.packet.0);
                 if code == ffi::AVERROR_EAGAIN || code == ffi::AVERROR_EOF {
@@ -334,9 +403,43 @@ impl Encoder {
                 let packet = &*self.packet.0;
                 let data = std::slice::from_raw_parts(packet.data, packet.size as usize);
                 sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data);
+                if let Target::Pool { busy, .. } = &mut self.target {
+                    // Without B-frames the packets come in order.
+                    busy.retain(|(waiting, _)| *waiting > packet.pts);
+                }
                 ffi::av_packet_unref(self.packet.0);
             }
         }
+    }
+}
+
+/// The stream headers at the start of `packet`, or nothing if it has none.
+fn headers_of(codec: ffi::AVCodecID, packet: &[u8]) -> Result<Vec<u8>, String> {
+    const FAILED: &str = "cannot read the headers of the video";
+    // SAFETY: the name is a valid string. The filter is set up in the order
+    // FFmpeg asks for, and the packet has room for what is copied into it. The
+    // side data belongs to the packet and is copied before the packet goes.
+    unsafe {
+        let mut filter = Filter(ptr::null_mut());
+        let kind = ffi::av_bsf_get_by_name(c"extract_extradata".as_ptr());
+        if kind.is_null() {
+            return Err(format!("{FAILED}: this FFmpeg build has no filter for it"));
+        }
+        check(ffi::av_bsf_alloc(kind, &mut filter.0), FAILED)?;
+        (*(*filter.0).par_in).codec_type = ffi::AVMEDIA_TYPE_VIDEO;
+        (*(*filter.0).par_in).codec_id = codec;
+        check(ffi::av_bsf_init(filter.0), FAILED)?;
+        let held = Packet(ffi::av_packet_alloc());
+        if held.0.is_null() {
+            return Err(NO_MEMORY.to_string());
+        }
+        check(ffi::av_new_packet(held.0, packet.len() as i32), FAILED)?;
+        ptr::copy_nonoverlapping(packet.as_ptr(), (*held.0).data, packet.len());
+        check(ffi::av_bsf_send_packet(filter.0, held.0), FAILED)?;
+        check(ffi::av_bsf_receive_packet(filter.0, held.0), FAILED)?;
+        let mut size = 0;
+        let found = ffi::av_packet_get_side_data(held.0, ffi::AV_PKT_DATA_NEW_EXTRADATA, &mut size);
+        Ok(if found.is_null() { Vec::new() } else { std::slice::from_raw_parts(found, size).to_vec() })
     }
 }
 
@@ -384,7 +487,7 @@ mod tests {
     /// encoders: that they exist, take Direct3D textures and know the options.
     #[test]
     fn every_encoder_exists_and_takes_its_options() {
-        for kind in [Kind::Nvidia, Kind::Amd, Kind::Software] {
+        for kind in [Kind::Nvidia, Kind::Amd, Kind::Intel, Kind::Software] {
             for codec in CODECS {
                 let context = Context::new(kind, codec).unwrap_or_else(|error| panic!("{kind:?} {codec}: {error}"));
                 let (mut formats, mut count) = (ptr::null(), 0);
@@ -414,13 +517,13 @@ mod tests {
         assert_eq!(bind_flags(Kind::Nvidia), target);
     }
 
-    /// The software device has neither encoder. Windows already refuses to
+    /// The software device has none of the encoders. Windows already refuses to
     /// make video frames on it, and Wine only fails to open the encoder.
     #[test]
     #[ignore = "needs Direct3D"]
     fn a_hardware_encoder_that_does_not_start_says_what_to_do() {
-        let mut gpu = Gpu::create(true).unwrap();
-        for (kind, name) in [(Kind::Nvidia, "h264_nvenc"), (Kind::Amd, "h264_amf")] {
+        let mut gpu = Gpu::create(Some(Kind::Software)).unwrap();
+        for (kind, name) in [(Kind::Nvidia, "h264_nvenc"), (Kind::Amd, "h264_amf"), (Kind::Intel, "h264_mf")] {
             gpu.kind = kind;
             let error = Encoder::new(&gpu, &Config::default(), (1280, 720), FPS).err().unwrap();
             for part in [name, "Update the graphics driver", "another codec"] {
@@ -430,7 +533,7 @@ mod tests {
     }
 
     fn software(size: (u32, u32)) -> (Gpu, Scaler, Encoder) {
-        let gpu = Gpu::create(true).unwrap();
+        let gpu = Gpu::create(Some(Kind::Software)).unwrap();
         let scaler = Scaler::new(&gpu, size).unwrap();
         let encoder = Encoder::new(&gpu, &Config::default(), size, FPS).unwrap();
         (gpu, scaler, encoder)
@@ -462,6 +565,34 @@ mod tests {
         assert_eq!(params.color_space, ffi::AVCOL_SPC_BT709);
         assert_eq!(params.chroma_location, ffi::AVCHROMA_LOC_CENTER);
         assert!(params.extradata_size > 0);
+    }
+
+    #[test]
+    #[ignore = "needs Direct3D"]
+    fn headers_inside_the_packets_are_found() {
+        let gpu = Gpu::create(Some(Kind::Software)).unwrap();
+        let open = |apart| Encoder::open(&gpu, &Config::default(), (128, 64), FPS, apart).unwrap();
+        let (apart, inside) = (open(true), open(false));
+        // SAFETY: both contexts are open for as long as the encoders exist.
+        let apart = unsafe {
+            assert_eq!((*inside.context.0).extradata_size, 0);
+            std::slice::from_raw_parts((*apart.context.0).extradata, (*apart.context.0).extradata_size as usize)
+        };
+        let headers = inside.headers().unwrap();
+        // The parts between the start codes, which may have zeros around them.
+        let parts = |bytes: &[u8]| -> Vec<Vec<u8>> {
+            let ends = |i: &usize| bytes[*i..].starts_with(&[0, 0, 1]);
+            let starts: Vec<usize> = (0..bytes.len()).filter(ends).collect();
+            let part = |(n, start): (usize, &usize)| {
+                let part = &bytes[start + 3..starts.get(n + 1).copied().unwrap_or(bytes.len())];
+                part[..part.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1)].to_vec()
+            };
+            starts.iter().enumerate().map(part).collect()
+        };
+        // The sequence and the picture parameters.
+        let found = parts(&headers);
+        assert_eq!(found.iter().map(|part| part[0] & 0x1f).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(found, parts(apart)[..2]);
     }
 
     #[test]
@@ -556,7 +687,7 @@ mod tests {
     #[test]
     #[ignore = "needs Direct3D"]
     fn ffmpeg_leaves_the_device_its_references() {
-        let gpu = Gpu::create(true).unwrap();
+        let gpu = Gpu::create(Some(Kind::Software)).unwrap();
         let before = references(&gpu.device);
         for _ in 0..3 {
             drop(pool(&gpu, (128, 64)));

@@ -472,7 +472,7 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
     use super::*;
-    use crate::gpu::Gpu;
+    use crate::gpu::{Gpu, Kind};
 
     // Blue, green, red, alpha, as the capture's textures hold them.
     const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -503,7 +503,7 @@ mod tests {
     }
 
     fn software() -> Gpu {
-        Gpu::create(true).unwrap()
+        Gpu::create(Some(Kind::Software)).unwrap()
     }
 
     /// A texture as the capture hands one out, with the colour `pixel` gives

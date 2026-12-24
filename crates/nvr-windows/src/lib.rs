@@ -1,7 +1,7 @@
 //! Renver on Windows. What it shares with the Linux version is in `nvr-core`.
 
 pub use nvr_core::compress::system as child;
-pub use nvr_core::{compress, config, ffi, hotkeys, keys, log, mux, ring};
+pub use nvr_core::{compress, config, ffi, hotkeys, keys, log, mux, ring, size};
 
 
 pub mod aac;
