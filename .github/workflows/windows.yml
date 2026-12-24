@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-      - run: pacman -Syu --noconfirm --needed git clang llvm nasm mingw-w64-gcc >/dev/null
+      - run: pacman -Syu --noconfirm --needed git clang llvm nasm cmake mingw-w64-gcc >/dev/null
       - uses: actions/checkout@v7
       - run: packaging/build-ffmpeg.sh windows ffmpeg
       - uses: actions/upload-artifact@v7

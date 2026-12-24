@@ -5,7 +5,7 @@
 #   packaging/build-ffmpeg.sh linux DIR     static libraries that go into nvr,
 #       with only what nvr uses. The small copies use the installed ffmpeg.
 # Needs git, make, nasm and a C compiler, for Linux also the headers of libva
-# and libdrm, for Windows also clang, llvm and mingw-w64-gcc.
+# and libdrm, for Windows also clang, llvm, cmake and mingw-w64-gcc.
 set -eu
 
 case "$#:${1-}" in 2:windows | 2:linux) ;; *) echo "usage: $0 windows|linux DIR" >&2; exit 2 ;; esac
@@ -29,6 +29,7 @@ get ffmpeg https://github.com/FFmpeg/FFmpeg.git b19b76de5528db185d0887a931957afb
 [ $system = linux ] || get x264 https://code.videolan.org/videolan/x264.git 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
 get nvidia https://github.com/FFmpeg/nv-codec-headers.git f2053071ea93137255b6dcf42e9b4c9e0965a44e
 [ $system = linux ] || get amd https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git 57ee0cfb0e1a08d9041f77435653794c1b012be0 amf/public/include
+[ $system = linux ] || get vpl https://github.com/intel/libvpl.git d77f9195cf495b937631607333288fd917ae8939
 
 deps=$work/deps
 mkdir -p "$deps/include"
@@ -100,14 +101,22 @@ cp -r "$work/amd/amf/public/include" "$deps/include/AMF"
         --disable-cli --disable-lavf --disable-swscale >"$work/x264.log" 2>&1 || { cat "$work/x264.log" >&2; exit 1; }
     make -s -j"$(nproc)" install >/dev/null
 )
+cmake -S "$work/vpl" -B "$work/vpl/build" -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 -DCMAKE_C_COMPILER=$host-gcc \
+    -DCMAKE_CXX_COMPILER=$host-g++ -DCMAKE_RC_COMPILER=$host-windres \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF >"$work/vpl.log" 2>&1 &&
+    cmake --build "$work/vpl/build" -j"$(nproc)" --target install >>"$work/vpl.log" 2>&1 || { tail -30 "$work/vpl.log" >&2; exit 1; }
+# It is in C++, and FFmpeg is linked as C.
+sed -i 's/^Libs: .*/& -l:libstdc++.a/' "$deps/lib/pkgconfig/vpl.pc"
 # gfxcapture is in C++, whose library would have to be shipped too.
 build --arch=x86_64 --target-os=mingw32 --cross-prefix=$host- --pkg-config-flags=--static \
     --extra-cflags="-I$deps/include" --extra-ldflags="-L$deps/lib -static-libgcc" --extra-libs="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic" \
     --disable-static --enable-shared --disable-ffplay \
     --enable-gpl --enable-version3 --enable-libx264 --enable-w32threads \
     --enable-nvdec --enable-cuvid --enable-cuda-llvm --enable-amf \
-    --enable-d3d11va --enable-dxva2 --enable-mediafoundation --disable-filter=gfxcapture
+    --enable-d3d11va --enable-dxva2 --enable-libvpl --disable-filter=gfxcapture
 cp COPYING.GPLv3 "$out/LICENSE.txt"
+cp "$work/vpl/LICENSE" "$out/LICENSE-libvpl.txt"
 
 # A DLL of the compiler would be missing on every other computer.
 for file in "$out"/bin/*.dll "$out"/bin/*.exe; do

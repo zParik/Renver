@@ -3,6 +3,7 @@
 
 use std::marker::PhantomData;
 
+use windows::Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, D3DKMTSetProcessSchedulingPriorityClass};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -12,6 +13,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
 };
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::Interface;
 
 const NVIDIA: u32 = 0x10de;
@@ -108,7 +110,23 @@ impl Gpu {
         let _ = unsafe { multithread.SetMultithreadProtected(true) };
         let (name, driver) = describe(&device).map_err(|error| format!("cannot describe the graphics card: {error}"))?;
         let integrated = kind != Kind::Software && shares_memory(&device);
+        if integrated {
+            go_first(&device);
+        }
         Ok(Gpu { device, context, kind, integrated, name, driver })
+    }
+}
+
+/// Has the graphics do Renver's work before that of the game, which would keep
+/// them busy without a gap otherwise: a clip then has a third of its frames.
+/// It is not much work, and without a higher priority the rest still works.
+fn go_first(device: &ID3D11Device) {
+    // SAFETY: the function takes these two numbers, and Windows knows it since
+    // version 7. The first stands for this process.
+    unsafe {
+        let own = GetCurrentProcess();
+        let _ = D3DKMTSetProcessSchedulingPriorityClass(own, D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
+        let _ = device.cast::<IDXGIDevice>().and_then(|device| device.SetGPUThreadPriority(7));
     }
 }
 

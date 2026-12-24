@@ -19,6 +19,11 @@ Renver builds them from these commits:
   x264      https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
   Headers   https://github.com/FFmpeg/nv-codec-headers/tree/f2053071ea93137255b6dcf42e9b4c9e0965a44e
             https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0
+  libvpl    https://github.com/intel/libvpl/tree/d77f9195cf495b937631607333288fd917ae8939
+
+libvpl is Intel's library for Quick Sync, under the MIT license in libvpl.txt.
+It brings GCC's C++ library (libstdc++) into avcodec, under version 3 of the GPL
+with the GCC Runtime Library Exception 3.1.
 
 
 The text in the settings panel is set in Archivo, under the SIL Open Font

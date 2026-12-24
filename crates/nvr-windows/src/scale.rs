@@ -10,7 +10,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{PCSTR, s};
 
-use crate::gpu::{Exclusive, Gpu};
+use crate::convert::Converter;
+use crate::gpu::{Exclusive, Gpu, Kind};
+use crate::log;
 use crate::window::fit;
 
 const SHADER: &str = include_str!("scale.hlsl");
@@ -39,21 +41,21 @@ pub struct Nv12 {
     chroma: ID3D11RenderTargetView,
     /// The textures of the planes, when they are textures of their own.
     planes: Option<[ID3D11Texture2D; 2]>,
+    /// The texture that has both.
+    texture: Option<ID3D11Texture2D>,
 }
 
 impl Nv12 {
     /// The planes of one NV12 texture, which is what the hardware encoders
     /// take. The views keep the texture alive.
-    pub fn from_texture(gpu: &Gpu, texture: ID3D11Texture2D) -> Result<Self, String> {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: the texture is alive and the description writable.
-        unsafe { texture.GetDesc(&mut desc) };
+    pub fn from_texture(gpu: &Gpu, texture: ID3D11Texture2D, size: (u32, u32)) -> Result<Self, String> {
         // The format of a view says which plane it shows.
         Ok(Self {
-            size: (desc.Width, desc.Height),
+            size,
             luma: target_view(gpu, &texture, DXGI_FORMAT_R8_UNORM)?,
             chroma: target_view(gpu, &texture, DXGI_FORMAT_R8G8_UNORM)?,
             planes: None,
+            texture: Some(texture),
         })
     }
 
@@ -84,6 +86,7 @@ impl Nv12 {
             luma: target_view(gpu, &luma, DXGI_FORMAT_R8_UNORM)?,
             chroma: target_view(gpu, &chroma, DXGI_FORMAT_R8G8_UNORM)?,
             planes: Some([luma, chroma]),
+            texture: None,
         })
     }
 
@@ -213,6 +216,8 @@ pub struct Scaler {
     layer: Option<Layer>,
     /// Where the layer goes in the next frame, if it does.
     over: Option<(u32, u32)>,
+    /// The layer is another one than in the last frame.
+    pub relaid: bool,
     /// Why nothing could be laid over the frame.
     pub problem: Option<String>,
     vertex: ID3D11VertexShader,
@@ -220,6 +225,8 @@ pub struct Scaler {
     chroma: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     content: ID3D11Buffer,
+    /// Does the work of the two shaders above where that is known to help.
+    converter: Option<Converter>,
 }
 
 impl Scaler {
@@ -267,12 +274,14 @@ impl Scaler {
             ink: None,
             layer: None,
             over: None,
+            relaid: false,
             problem: None,
             vertex: vertex.ok_or(missing)?,
             luma: luma.ok_or(missing)?,
             chroma: chroma.ok_or(missing)?,
             sampler: sampler.ok_or(missing)?,
             content: content.ok_or(missing)?,
+            converter: if gpu.kind == Kind::Intel { Converter::new(device, &gpu.context, size).ok() } else { None },
         })
     }
 
@@ -325,27 +334,64 @@ impl Scaler {
     /// corner, that holds the picture. Without a picture the frame is black.
     pub fn draw(&mut self, source: Option<&ID3D11Texture2D>, content: (u32, u32), target: &Nv12) -> Result<(), String> {
         let over = self.over.take();
+        self.relaid = false;
         let context = &self.context;
         // Until the state is cleared again. A driver may have threads that use
         // the context, and one call of theirs in between spoils the frame.
         let _exclusive = Exclusive::new(context)?;
-        // SAFETY: the views belong to this context's device and the colours are
-        // four floats. The encoder leaves its own state on the shared context,
-        // so all of it goes before and after.
+        // SAFETY: the context is alive. The encoder leaves its own state on the
+        // shared context, so all of it goes before and after.
         unsafe {
             context.ClearState();
+        }
+        // SAFETY: the views belong to this context's device and the colours are
+        // four floats.
+        let black = || unsafe {
             context.ClearRenderTargetView(&target.luma, &BLACK_LUMA);
             context.ClearRenderTargetView(&target.chroma, &BLACK_CHROMA);
-        }
-        let Some(source) = source else { return Ok(()) };
+        };
+        let Some(source) = source else {
+            black();
+            return Ok(());
+        };
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: the texture is alive and the description writable.
         unsafe { source.GetDesc(&mut desc) };
         let content = (content.0.min(desc.Width), content.1.min(desc.Height));
         if content.0 == 0 || content.1 == 0 {
+            black();
             return Ok(());
         }
 
+        // Even edges, so that each chroma pixel is wholly picture or black.
+        let (x, y, width, height) = fit(content, self.size);
+        let (x, y) = (x & !1, y & !1);
+        let (width, height) = ((width & !1).max(2), (height & !1).max(2));
+        let mut converted = false;
+        if let (Some(converter), Some(texture)) = (&mut self.converter, &target.texture) {
+            match converter.convert(source, (desc.Width, desc.Height), content, (x as u32, y as u32, width, height), texture) {
+                // Anything more would have the units that draw the game wait
+                // for the converter, and the capture for both.
+                Ok(()) if over.is_none() => return Ok(()),
+                Ok(()) => converted = true,
+                Err(error) => {
+                    log!("the video converter of the graphics does not work, shaders take over: {error}");
+                    self.converter = None;
+                }
+            }
+        }
+        // A picture that fills the frame hides it all.
+        if !converted && (width, height) != self.size {
+            black();
+        }
+        let viewport = |scale: f32| D3D11_VIEWPORT {
+            TopLeftX: x as f32 * scale,
+            TopLeftY: y as f32 * scale,
+            Width: width as f32 * scale,
+            Height: height as f32 * scale,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
         // Made anew each time, as the capture's textures change.
         let view_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -363,18 +409,6 @@ impl Scaler {
             span: [content.0 as f32 / desc.Width as f32, content.1 as f32 / desc.Height as f32],
             last: [(content.0 as f32 - 0.5) / desc.Width as f32, (content.1 as f32 - 0.5) / desc.Height as f32],
         };
-        // Even edges, so that each chroma pixel is wholly picture or black.
-        let (x, y, width, height) = fit(content, self.size);
-        let (x, y) = (x & !1, y & !1);
-        let (width, height) = ((width & !1).max(2), (height & !1).max(2));
-        let viewport = |scale: f32| D3D11_VIEWPORT {
-            TopLeftX: x as f32 * scale,
-            TopLeftY: y as f32 * scale,
-            Width: width as f32 * scale,
-            Height: height as f32 * scale,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
         // SAFETY: every object belongs to this context's device, and the data
         // for the buffer is as large as the buffer.
         unsafe {
@@ -384,7 +418,8 @@ impl Scaler {
             context.PSSetConstantBuffers(0, Some(&[Some(self.content.clone())]));
             context.PSSetShaderResources(0, Some(&[view]));
             context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            for (plane, shader, scale) in [(&target.luma, &self.luma, 1.0), (&target.chroma, &self.chroma, 0.5)] {
+            let planes = [(&target.luma, &self.luma, 1.0), (&target.chroma, &self.chroma, 0.5)];
+            for (plane, shader, scale) in planes.into_iter().filter(|_| !converted) {
                 context.OMSetRenderTargets(Some(&[Some(plane.clone())]), None);
                 context.RSSetViewports(Some(&[viewport(scale)]));
                 context.PSSetShader(shader, None);
@@ -422,6 +457,7 @@ impl nvr_core::inputs::Compositor for Scaler {
     /// wrong is left in `problem`, and the frame comes without the picture.
     fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
         if let Some(pixels) = pixels {
+            self.relaid = true;
             self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32)).err();
             if self.problem.is_some() {
                 self.layer = None;
@@ -472,7 +508,6 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
     use super::*;
-    use crate::gpu::{Gpu, Kind};
 
     // Blue, green, red, alpha, as the capture's textures hold them.
     const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -736,7 +771,7 @@ mod tests {
         unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut staging)) }.unwrap();
         let (texture, staging) = (texture.unwrap(), staging.unwrap());
 
-        let target = Nv12::from_texture(&gpu, texture.clone()).unwrap();
+        let target = Nv12::from_texture(&gpu, texture.clone(), (32, 32)).unwrap();
         assert!(target.read(&gpu).is_err());
         let red = source(&gpu, (32, 32), |_, _| RED);
         Scaler::new(&gpu, (width, height)).unwrap().draw(Some(&red), (32, 32), &target).unwrap();

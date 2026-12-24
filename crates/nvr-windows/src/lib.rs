@@ -7,6 +7,7 @@ pub use nvr_core::{compress, config, ffi, hotkeys, keys, log, mux, ring, size};
 pub mod aac;
 pub mod audio;
 pub mod capture;
+mod convert;
 pub mod detectable;
 pub mod displays;
 pub mod encode;

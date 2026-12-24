@@ -27,6 +27,7 @@ cp "target/$target/release/renver.exe" "$ffmpeg/bin/ffmpeg.exe" "$ffmpeg/bin/ffp
 cp "$ffmpeg"/bin/av*.dll "$ffmpeg"/bin/sw*.dll "$files/"
 cp "$root/LICENSE" "$files/LICENSE.txt"
 cp "$ffmpeg/LICENSE.txt" "$files/licenses/FFmpeg.txt"
+cp "$ffmpeg/LICENSE-libvpl.txt" "$files/licenses/libvpl.txt"
 cp ../nvr-core/assets/Archivo-OFL.txt "$files/licenses/Archivo-OFL.txt"
 # What the compilers add to every program: Rust's library and the MinGW-w64 runtime.
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$files/licenses/Rust-library.html"

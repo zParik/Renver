@@ -112,6 +112,8 @@ struct Pace {
     /// Number of the last frame.
     last: Option<i64>,
     encoded: i64,
+    /// Frames without a new picture that were spared.
+    spared: i64,
     late: i64,
     /// How many of `late` have been reported, and when.
     reported: i64,
@@ -119,12 +121,12 @@ struct Pace {
 }
 
 impl Pace {
-    /// Takes note of one encoded frame. Returns how many were left out since
+    /// Takes note of one frame, `spared` or encoded. Returns how many were left out since
     /// the last report, when it is time for another.
-    fn on_frame(&mut self, tick: i64, now: Duration) -> Option<i64> {
+    fn on_frame(&mut self, tick: i64, spared: bool, now: Duration) -> Option<i64> {
         self.late += self.last.map_or(0, |last| tick - last - 1);
         self.last = Some(tick);
-        self.encoded += 1;
+        *if spared { &mut self.spared } else { &mut self.encoded } += 1;
         let new = self.late - self.reported;
         if new == 0 || now.saturating_sub(self.reported_at) < REPORT_EVERY {
             return None;
@@ -367,7 +369,7 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
     let source = Source { gpu, shared, fps, capture: None, display: config.monitor.clone(), failed: Vec::new(), outdated: false, missing: false };
     let mut pace = Pace::default();
     let result = record_frames(source, encoder, scaler, tell, &mut pace);
-    log!("{} frames encoded, {} left out because they were late", pace.encoded, pace.late);
+    log!("{} frames encoded, {} left out because they were late, {} because nothing changed", pace.encoded, pace.late, pace.spared);
     result
 }
 
@@ -388,6 +390,7 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
     let mut health = Health::default();
     let mut inputs = nvr_core::inputs::Overlay::new(scaler.size.0, scaler.size.1);
     let mut told = false;
+    let mut last_encoded = i64::MIN / 2;
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -434,19 +437,25 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
             scaler.forget_failure();
         }
         note_problem(shared, problem);
+        // Graphics that are a part of the processor do nothing twice, as the
+        // game needs them. A player shows the last frame until the next one.
+        let spared = source.gpu.integrated && !is_new && !scaler.relaid && tick - last_encoded < i64::from(fps) / 4;
         shared.ring.lock().unwrap().push_inputs(tick * 1_000_000 / i64::from(fps), shown);
-        encoder.encode(
-            tick,
-            |frame| match &picture {
-                Some((texture, content)) => scaler.draw(Some(texture), *content, frame),
-                None => scaler.draw(None, (0, 0), frame),
-            },
-            |pts, key, data| {
-                let packet = Packet { time_us: pts * 1_000_000 / i64::from(fps), pts, duration: 1, key, data: Arc::from(data) };
-                shared.ring.lock().unwrap().push_video(packet);
-            },
-        )?;
-        if let Some(late) = pace.on_frame(tick, elapsed) {
+        if !spared {
+            last_encoded = tick;
+            encoder.encode(
+                tick,
+                |frame| match &picture {
+                    Some((texture, content)) => scaler.draw(Some(texture), *content, frame),
+                    None => scaler.draw(None, (0, 0), frame),
+                },
+                |pts, key, data| {
+                    let packet = Packet { time_us: pts * 1_000_000 / i64::from(fps), pts, duration: 1, key, data: Arc::from(data) };
+                    shared.ring.lock().unwrap().push_video(packet);
+                },
+            )?;
+        }
+        if let Some(late) = pace.on_frame(tick, spared, elapsed) {
             log!("{late} frames left out because they were late");
         }
         if is_new {
@@ -551,15 +560,15 @@ mod tests {
         let mut pace = Pace::default();
         let secs = Duration::from_secs;
         // The first frame comes when the encoder is open, which is not late.
-        assert_eq!(pace.on_frame(100, secs(1)), None);
-        assert_eq!(pace.on_frame(101, secs(2)), None);
-        assert_eq!(pace.on_frame(104, secs(3)), None);
-        assert_eq!(pace.on_frame(105, secs(60)), Some(2));
-        assert_eq!(pace.on_frame(107, secs(61)), None);
-        assert_eq!(pace.on_frame(108, secs(119)), None);
-        assert_eq!(pace.on_frame(110, secs(120)), Some(2));
+        assert_eq!(pace.on_frame(100, false, secs(1)), None);
+        assert_eq!(pace.on_frame(101, false, secs(2)), None);
+        assert_eq!(pace.on_frame(104, false, secs(3)), None);
+        assert_eq!(pace.on_frame(105, false, secs(60)), Some(2));
+        assert_eq!(pace.on_frame(107, false, secs(61)), None);
+        assert_eq!(pace.on_frame(108, false, secs(119)), None);
+        assert_eq!(pace.on_frame(110, false, secs(120)), Some(2));
         // Nothing to report without new ones.
-        assert_eq!(pace.on_frame(111, secs(200)), None);
+        assert_eq!(pace.on_frame(111, false, secs(200)), None);
         assert_eq!((pace.encoded, pace.late), (8, 4));
     }
 

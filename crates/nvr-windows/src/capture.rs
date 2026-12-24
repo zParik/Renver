@@ -23,8 +23,9 @@ use crate::log;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
-/// One holds the picture that is drawn, the other takes the next one.
-const BUFFERS: i32 = 2;
+/// One holds the picture that is drawn, one takes the next, and one is for the
+/// time between: with two, busy graphics lose a quarter of a game's pictures.
+const BUFFERS: i32 = 3;
 
 /// Units of a `TimeSpan` in a second.
 const TICKS_PER_SEC: i64 = 10_000_000;
@@ -96,7 +97,10 @@ impl Capture {
         // FPS. Half a frame time and not a whole one, since pictures come with
         // the refreshes of the monitor: at 144 Hz, a whole one of 60 FPS would
         // leave every third refresh, which is 48 a second.
-        optional("MinUpdateInterval", || session.SetMinUpdateInterval(TimeSpan { duration: TICKS_PER_SEC / (2 * i64::from(fps)) }));
+        // Each picture costs graphics that are a part of the processor more, so
+        // there it is 0.6 of one: still enough at 100, 120, 144 and 165 Hz.
+        let tenths = if gpu.integrated { 6 } else { 5 };
+        optional("MinUpdateInterval", || session.SetMinUpdateInterval(TimeSpan { duration: TICKS_PER_SEC * tenths / (10 * i64::from(fps)) }));
         session.StartCapture().map_err(fail)?;
         Ok(capture)
     }
