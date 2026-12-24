@@ -1,4 +1,8 @@
-# Renver
+<h1 align="center">Renver</h1>
+
+<p align="center"><img src="site/icon.svg" width="128" height="128" alt="Renver's mark, the head of a horse"></p>
+
+<div align="center">
 
 [![Newest release](https://img.shields.io/github/v/release/zParik/Renver?include_prereleases&label=release&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
 [![Downloads](https://img.shields.io/github/downloads/zParik/Renver/total?label=downloads&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
@@ -7,6 +11,8 @@
 [![Written in Rust](https://img.shields.io/badge/written%20in-Rust-ff2e88?labelColor=0b0b0d&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/github/license/zParik/Renver?label=license&labelColor=0b0b0d&color=ff2e88)](LICENSE)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/renver/)
+
+</div>
 
 ```
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/

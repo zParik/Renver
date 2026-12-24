@@ -2,7 +2,7 @@
 //! what input does to the settings. Nothing here touches the display, the
 //! config file or the daemon, so all of it runs in tests.
 
-use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, WHITE};
+use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
@@ -37,6 +37,8 @@ const CORNER: f32 = 28.0;
 const MARGIN: f32 = 16.0;
 /// How dark the game behind the panel gets, from 0 to 1.
 const DIM: f32 = 0.6;
+/// Height of the horse beside the name.
+const HORSE: f32 = 38.0;
 /// Diameter of the slider's knob.
 const KNOB: f32 = 20.0;
 /// Where the middle of the knob sits at the shortest length, and how far it
@@ -387,6 +389,8 @@ enum Item {
     /// The outline of a pill.
     Ring { rect: Rect, thickness: f32, color: Color },
     Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
+    /// The horse beside the name.
+    Horse { rect: Rect },
 }
 
 /// Everything the panel shows, in panel units from its top left corner.
@@ -1009,7 +1013,9 @@ impl Panel {
         let wide = WIDTH - 2.0 * PAD;
         let mut y = 30.0;
 
-        sketch.text(Face::Wordmark, 34.0, PAD, y + 18.0, WHITE, "Renver");
+        let horse = Rect::new(PAD, y + 18.0 - HORSE / 2.0, HORSE * Stencil::horse().aspect(), HORSE);
+        sketch.scene.items.push(Item::Horse { rect: horse });
+        sketch.text(Face::Wordmark, 34.0, horse.right() + 14.0, y + 18.0, WHITE, "Renver");
         let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
         sketch.button(Stop::Close, Control::Close, close, "Close");
         let report = fonts.width(Face::SemiBold, 14.0, REPORT) + 28.0;
@@ -1379,6 +1385,7 @@ impl Panel {
                 Item::Screen { rect, color } => canvas.ring(*rect, 6.0, 1.5, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
+                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
             }
         }
         // The focus ring reaches a little past the body.

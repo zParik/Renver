@@ -1,5 +1,5 @@
-//! Drawing for the settings panel: pills, rings and text, into a buffer of
-//! 32-bit pixels with premultiplied alpha.
+//! Drawing for the settings panel: pills, rings, text and pictures, into a
+//! buffer of 32-bit pixels with premultiplied alpha.
 
 use std::collections::HashMap;
 
@@ -157,6 +157,36 @@ impl Fonts {
     fn glyph(&mut self, face: Face, character: char, pixels: f32) -> &(Metrics, Vec<u8>) {
         let font = &self.faces[face as usize];
         self.glyphs.entry((face, character, pixels.to_bits())).or_insert_with(|| font.rasterize(character, pixels))
+    }
+}
+
+/// A picture in one colour: how much of each of its pixels is covered, of 255.
+pub struct Stencil {
+    width: usize,
+    height: usize,
+    cover: &'static [u8],
+}
+
+impl Stencil {
+    /// The horse of Renver's mark. `horse.pgm` is `horse.svg` drawn 330 pixels
+    /// wide, with the black around it cut off.
+    pub fn horse() -> Self {
+        Self::read(include_bytes!("../../assets/horse.pgm")).expect("the built-in picture is valid")
+    }
+
+    /// Reads a binary PGM file: "P5", the width, the height and 255, each with
+    /// a space or a line end after it, then one byte per pixel.
+    fn read(file: &'static [u8]) -> Option<Self> {
+        let mut parts = file.splitn(5, u8::is_ascii_whitespace);
+        let mut word = || std::str::from_utf8(parts.next()?).ok();
+        let (kind, width, height, most) = (word()?, word()?.parse().ok()?, word()?.parse().ok()?, word()?);
+        let cover = parts.next()?;
+        (kind == "P5" && most == "255" && cover.len() == width * height).then_some(Self { width, height, cover })
+    }
+
+    /// Its width for each unit of its height.
+    pub fn aspect(&self) -> f32 {
+        self.width as f32 / self.height as f32
     }
 }
 
@@ -319,6 +349,38 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A picture in `color`, stretched over `rect`.
+    pub fn stencil(&mut self, stencil: &Stencil, rect: Rect, color: Color) {
+        let (left, top) = (rect.x * self.scale + self.origin.0, rect.y * self.scale + self.origin.1);
+        let (right, bottom) = (left + rect.w * self.scale, top + rect.h * self.scale);
+        // Pixels of the picture per pixel of the buffer.
+        let (step_x, step_y) = (stencil.width as f32 / (right - left), stencil.height as f32 / (bottom - top));
+        // The part of the picture under the buffer pixel `at`, along one axis.
+        let under = |at: usize, start: f32, step: f32, size: usize| (((at as f32 - start) * step).max(0.0), ((at as f32 + 1.0 - start) * step).min(size as f32));
+        let columns = (left.floor().max(0.0) as usize)..(right.ceil().clamp(0.0, self.width as f32) as usize);
+        let rows = (top.floor().max(0.0) as usize)..(bottom.ceil().clamp(0.0, self.height as f32) as usize);
+        for y in rows {
+            let (from_y, to_y) = under(y, top, step_y, stencil.height);
+            for x in columns.clone() {
+                let (from_x, to_x) = under(x, left, step_x, stencil.width);
+                // Each pixel of the picture counts by the share of it that is
+                // under this pixel of the buffer.
+                let mut sum = 0.0;
+                for row in from_y as usize..to_y.ceil() as usize {
+                    let tall = to_y.min(row as f32 + 1.0) - from_y.max(row as f32);
+                    for column in from_x as usize..to_x.ceil() as usize {
+                        let wide = to_x.min(column as f32 + 1.0) - from_x.max(column as f32);
+                        sum += stencil.cover[row * stencil.width + column] as f32 * wide * tall;
+                    }
+                }
+                let alpha = (sum / (step_x * step_y)).round() as u32;
+                if alpha > 0 {
+                    blend(&mut self.pixels[y * self.width + x], color, alpha);
+                }
+            }
+        }
+    }
+
     /// Text with its left end at `x` and its baseline at `baseline`.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, fonts: &mut Fonts, face: Face, size: f32, x: f32, baseline: f32, color: Color, text: &str) {
@@ -391,6 +453,23 @@ mod tests {
         assert_eq!(pixel, 0x80808080);
         blend(&mut pixel, Color(0x000000), 255);
         assert_eq!(pixel, 0xff000000);
+    }
+
+    #[test]
+    fn a_picture_is_read_and_drawn_at_any_size() {
+        // Two pixels: the left one covered, the right one not.
+        let stencil = Stencil::read(b"P5\n2 1\n255\n\xff\x00").unwrap();
+        assert_eq!(stencil.aspect(), 2.0);
+        let mut pixels = vec![0u32; 8 * 4];
+        Canvas::new(&mut pixels, 8, 4).stencil(&stencil, Rect::new(1.0, 1.0, 6.0, 2.0), PINK);
+        assert_eq!(pixels[8..16], [0, 0xffff2e88, 0xffff2e88, 0xffff2e88, 0, 0, 0, 0], "larger than the picture");
+        assert_eq!(pixels[..8], [0; 8], "nothing above it");
+        let mut pixels = vec![0u32; 2];
+        Canvas::new(&mut pixels, 2, 1).stencil(&stencil, Rect::new(0.0, 0.0, 1.0, 1.0), Color(0xffffff));
+        assert_eq!(pixels, [0x80808080, 0], "smaller: one pixel holds both, half covered");
+        assert!(Stencil::read(b"P5\n2 2\n255\n\xff\x00").is_none(), "too few pixels");
+        let horse = Stencil::horse();
+        assert!((1.5..1.8).contains(&horse.aspect()), "the horse is wider than tall");
     }
 
     #[test]
