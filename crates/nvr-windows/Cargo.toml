@@ -1,6 +1,6 @@
 [package]
 name = "nvr-windows"
-version = "0.1.8-alpha"
+version = "0.1.9-alpha"
 edition = "2024"
 description = "Renver: a replay buffer for Windows gamers"
 license = "GPL-3.0-or-later"

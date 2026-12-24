@@ -2,7 +2,7 @@
 
 pkgbase=renver
 pkgname=(renver renver-input-helper)
-_version=0.1.8-alpha
+_version=0.1.9-alpha
 # A pacman version cannot hold a hyphen. 0.1.7alpha sorts before 0.1.7.
 pkgver=${_version/-/}
 pkgrel=1

@@ -17,7 +17,7 @@
 # byte order mark in the old code page of the system.
 
 param(
-    # The release to install, for example 0.1.8-alpha. Default: the newest one for Windows.
+    # The release to install, for example 0.1.9-alpha. Default: the newest one for Windows.
     [string]$Version,
     # Install this ZIP of a release and download nothing.
     [string]$Zip,

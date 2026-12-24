@@ -18,7 +18,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.8-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.9-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -191,8 +191,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.8-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.8-alpha-x86_64-archlinux
+tar -xzf renver-0.1.9-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.9-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
