@@ -1,12 +1,14 @@
 //! The settings panel itself: what it shows, where each control sits, and
 //! what input does to the settings. Nothing here touches the display, the
-//! config file or the daemon, so all of it runs in tests.
+//! config file or the daemon, so all of it runs in tests. Only a layout of the
+//! input overlay is read, if the config names one.
 
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
 use crate::hotkeys::Action;
+use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 
@@ -689,6 +691,8 @@ pub struct Panel {
     /// The settings as the panel shows them. Staged ones are in here and
     /// nowhere else until the user applies them.
     pub config: Config,
+    /// The keys of the input overlay, for its size and colors.
+    layout: Layout,
     /// The settings that restart recording, and when to record, as they are
     /// in effect: what the daemon last reported, else what the config file
     /// held.
@@ -720,6 +724,8 @@ pub struct Panel {
 impl Panel {
     pub fn new(config: Config) -> Self {
         let mut panel = Self {
+            // A file that cannot be used is told of by the daemon.
+            layout: config.layout().unwrap_or_else(|_| Layout::built_in()),
             applied: config.clone(),
             staged: false,
             config,
@@ -935,7 +941,7 @@ impl Panel {
     /// Size of the input overlay on the small screen.
     fn small_inputs(&self) -> (f32, f32) {
         let scale = self.small_screen().1 / picture::FRAME_HEIGHT;
-        (picture::WIDTH * scale, picture::HEIGHT * scale)
+        (self.layout.width * scale, self.layout.height * scale)
     }
 
     fn set_position(&mut self, position: [u8; 2]) -> bool {
@@ -1491,7 +1497,7 @@ impl Panel {
             sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
             let (w, h) = self.small_inputs();
             let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors().held);
+            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors(self.layout.colors).held);
             sketch.control(Control::Position, screen);
             sketch.scene.stops.push((Stop::Position, screen));
             sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
@@ -1582,7 +1588,7 @@ impl Panel {
 
     /// Two keys and a mouse button in the colours of the overlay.
     fn compose_sample(&self, sketch: &mut Sketch, x: f32, y: f32) {
-        let colors = self.config.colors();
+        let colors = self.config.colors(self.layout.colors);
         let key = |column: f32, row: f32, width: f32| Rect::new(x + column * 60.0, y + row * 60.0, width * 60.0 - 8.0, 52.0);
         for (rect, letter, held) in [(key(0.0, 0.0, 1.0), "Q", false), (key(1.0, 0.0, 1.0), "W", true), (key(2.0, 0.0, 1.0), "E", false)] {
             match held {
@@ -1999,6 +2005,7 @@ mod tests;
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
+    use crate::config::Colors;
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
@@ -2097,11 +2104,11 @@ mod tests {
         assert!(panel.config.input_overlay_own_track);
         let blue = Color(0x3e63dd);
         assert_eq!(click(&mut panel, Control::Color(Shade::Held, blue)), [Effect::Apply(Scope::InPlace)]);
-        assert_eq!((panel.config.input_overlay_theme, panel.config.colors().held), (Theme::Custom, blue));
+        assert_eq!((panel.config.input_overlay_theme, panel.config.colors(Colors::STANDARD).held), (Theme::Custom, blue));
         assert!(click(&mut panel, Control::Color(Shade::Held, blue)).is_empty(), "nothing changed");
         panel.focus = Some(Stop::Color(Shade::Held));
         panel.input(key(Key::Right));
-        assert_eq!(panel.config.colors().held, PALETTE[10]);
+        assert_eq!(panel.config.colors(Colors::STANDARD).held, PALETTE[10]);
         click(&mut panel, Control::More);
         assert!(panel.shown(Stop::Fps) && panel.scene.stop(Stop::Color(Shade::Held)).is_none());
     }

@@ -418,12 +418,12 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         // Without a new picture the last one is encoded again.
         picture = new.or(picture);
         // Nothing here fails the frame: a clip without the keys beats none.
-        let overlay = *shared.input_overlay.lock().unwrap();
+        let overlay = shared.input_overlay.lock().unwrap().clone();
         // Without a picture of the game there is nothing to read keys for.
         let overlay = overlay.filter(|_| picture.is_some());
-        let mut problem = inputs.follow(overlay.is_some(), || inputs::Reader::start(shared.target.clone()));
+        let mut problem = inputs.follow(overlay.as_ref(), |wanted| inputs::Reader::start(shared.target.clone(), wanted));
         let mut shown = None;
-        if overlay.is_some_and(|overlay| overlay.own_track) {
+        if overlay.as_ref().is_some_and(|overlay| overlay.own_track) {
             shown = inputs.shown(None);
             scaler.forget_failure();
         } else if let Some(overlay) = overlay {

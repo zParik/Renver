@@ -3,8 +3,8 @@
 //! Wayland shows key presses only to the window that has the focus, so the
 //! daemon cannot see the keys that go to a game. This program reads them from
 //! `/dev/input`. It is installed with the group `input` and the setgid bit,
-//! which is the only right it has, and it reports the inputs of the overlay
-//! and nothing else. See the library part of this crate for the messages.
+//! which is the only right it has, and it reports the inputs that the overlay
+//! shows and nothing else. See the library part of this crate for the messages.
 //!
 //! It runs only for the `nvr` in its own folder. That keeps other programs
 //! from starting it as they please. It is no wall against a program that the
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use nvr_input_helper::{INPUTS, Message, NOT_ALLOWED, NOT_NVR, WHEEL_DOWN, WHEEL_UP, bit};
+use nvr_input_helper::{GREETING, INPUTS, KEYS_FLAG, Message, NOT_ALLOWED, NOT_NVR, WHEEL_DOWN, WHEEL_UP, bit, listed};
 
 /// The folder with the input devices.
 const DEVICES: &CStr = c"/dev/input";
@@ -50,36 +50,36 @@ const EVIOCGBIT_KEY: libc::c_ulong = read_key_bits(0x20 + EV_KEY as libc::c_ulon
 /// The keys that are held on a device.
 const EVIOCGKEY: libc::c_ulong = read_key_bits(0x18);
 
-/// The reported inputs among the keys of the device `fd` that `request`
-/// asks for.
-fn inputs(fd: RawFd, request: libc::c_ulong) -> u32 {
+/// Those of the inputs in `wanted` that are among the keys of the device `fd`
+/// that `request` asks for.
+fn inputs(fd: RawFd, request: libc::c_ulong, wanted: u128) -> u128 {
     let mut keys: KeyBits = [0; 96];
     // SAFETY: both requests write at most the size encoded in them, which is
     // the size of `keys`.
     if unsafe { libc::ioctl(fd, request as _, keys.as_mut_ptr()) } < 0 {
         return 0;
     }
-    INPUTS.iter().filter(|code| keys[**code as usize / 8] >> (**code % 8) & 1 == 1).filter_map(|code| bit(*code)).sum()
+    INPUTS.iter().filter(|code| keys[**code as usize / 8] >> (**code % 8) & 1 == 1).filter_map(|code| bit(*code)).sum::<u128>() & wanted
 }
 
 /// What one event does to the inputs held on its device.
 #[derive(Debug, PartialEq)]
 enum Change {
     None,
-    Held(u32),
-    Wheel(u32),
+    Held(u128),
+    Wheel(u128),
     Moved(i32, i32),
     /// The kernel dropped events, so the held keys have to be asked for.
     Lost,
 }
 
-fn change(held: u32, kind: u16, code: u16, value: i32) -> Change {
+fn change(held: u128, wanted: u128, kind: u16, code: u16, value: i32) -> Change {
     match (kind, code) {
         (EV_SYN, SYN_DROPPED) => Change::Lost,
         (EV_REL, REL_WHEEL) if value != 0 => Change::Wheel(if value > 0 { WHEEL_UP } else { WHEEL_DOWN }),
         (EV_REL, REL_X) => Change::Moved(value, 0),
         (EV_REL, REL_Y) => Change::Moved(0, value),
-        (EV_KEY, _) => match bit(code) {
+        (EV_KEY, _) => match bit(code).filter(|bit| wanted & bit != 0) {
             // A value of 2 is the repeat of a key that stays down.
             Some(bit) => Change::Held(if value == 0 { held & !bit } else { held | bit }),
             None => Change::None,
@@ -91,13 +91,15 @@ fn change(held: u32, kind: u16, code: u16, value: i32) -> Change {
 struct Device {
     path: PathBuf,
     file: File,
-    held: u32,
+    held: u128,
+    /// The inputs to report.
+    wanted: u128,
 }
 
 impl Device {
     /// Reads the waiting events and passes on what they lead to. False once
     /// the device is gone.
-    fn read(&mut self, mut tell: impl FnMut(u32, u32, (i32, i32))) -> bool {
+    fn read(&mut self, mut tell: impl FnMut(u128, u128, (i32, i32))) -> bool {
         const SIZE: usize = size_of::<libc::input_event>();
         let mut buffer = [0u8; SIZE * 64];
         loop {
@@ -111,7 +113,7 @@ impl Device {
             for bytes in buffer[..length].chunks_exact(SIZE) {
                 // SAFETY: `bytes` holds one whole event, which is plain data.
                 let event: libc::input_event = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };
-                let (wheel, motion) = match change(self.held, event.type_, event.code, event.value) {
+                let (wheel, motion) = match change(self.held, self.wanted, event.type_, event.code, event.value) {
                     Change::None => continue,
                     Change::Held(held) => {
                         self.held = held;
@@ -120,7 +122,7 @@ impl Device {
                     Change::Wheel(step) => (step, (0, 0)),
                     Change::Moved(x, y) => (0, (x, y)),
                     Change::Lost => {
-                        self.held = inputs(self.file.as_raw_fd(), EVIOCGKEY);
+                        self.held = inputs(self.file.as_raw_fd(), EVIOCGKEY, self.wanted);
                         (0, (0, 0))
                     }
                 };
@@ -130,17 +132,17 @@ impl Device {
     }
 }
 
-/// Opens the device at `path` if it has an input to report and is not open
+/// Opens the device at `path` if it has an input in `wanted` and is not open
 /// yet. Returns true when that failed for want of permission.
-fn open(devices: &mut Vec<Device>, path: PathBuf) -> bool {
+fn open(devices: &mut Vec<Device>, path: PathBuf, wanted: u128) -> bool {
     let is_device = path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"event"));
     if !is_device || devices.iter().any(|device| device.path == path) {
         return false;
     }
     match File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path) {
-        Ok(file) if inputs(file.as_raw_fd(), EVIOCGBIT_KEY) != 0 => {
-            let held = inputs(file.as_raw_fd(), EVIOCGKEY);
-            devices.push(Device { path, file, held });
+        Ok(file) if inputs(file.as_raw_fd(), EVIOCGBIT_KEY, wanted) != 0 => {
+            let held = inputs(file.as_raw_fd(), EVIOCGKEY, wanted);
+            devices.push(Device { path, file, held, wanted });
             false
         }
         Ok(_) => false,
@@ -224,7 +226,7 @@ fn started_by_nvr() -> bool {
 
 /// Writes a message with the movement so far, which starts over at 0. False
 /// once nobody listens.
-fn send(out: &mut impl Write, state: u32, motion: &mut (i32, i32)) -> bool {
+fn send(out: &mut impl Write, state: u128, motion: &mut (i32, i32)) -> bool {
     let (x, y) = std::mem::take(motion);
     let short = |steps: i32| steps.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
     out.write_all(&Message { state, motion: (short(x), short(y)) }.encode()).and_then(|()| out.flush()).is_ok()
@@ -232,8 +234,8 @@ fn send(out: &mut impl Write, state: u32, motion: &mut (i32, i32)) -> bool {
 
 const USAGE: &str = "usage: nvr-input-helper [--version]
 
-Reports the held keys and the mouse to nvr, which starts it by itself. No other
-program can start it.";
+Reports the held keys and the mouse to nvr, which starts it by itself and says
+which keys. No other program can start it.";
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -251,17 +253,24 @@ fn main() -> ExitCode {
         eprintln!("nvr-input-helper: only nvr can start this program");
         return ExitCode::from(NOT_NVR);
     }
+    let Some(wanted) = std::env::args().skip_while(|arg| arg != KEYS_FLAG).nth(1).and_then(|list| listed(&list)) else {
+        eprintln!("nvr-input-helper: nvr did not say which keys to report, it is from another version");
+        return ExitCode::FAILURE;
+    };
     // Before the search, so that no device slips through between the two.
     let mut watch = Watch::start();
     let mut devices = Vec::new();
     let mut refused = false;
     for entry in std::fs::read_dir(OsStr::from_bytes(DEVICES.to_bytes())).into_iter().flatten().flatten() {
-        refused |= open(&mut devices, entry.path());
+        refused |= open(&mut devices, entry.path(), wanted);
     }
     if refused && devices.is_empty() {
         return ExitCode::from(NOT_ALLOWED);
     }
     let mut out = std::io::stdout().lock();
+    if out.write_all(&GREETING).and_then(|()| out.flush()).is_err() {
+        return ExitCode::SUCCESS;
+    }
     let mut last = 0;
     // Movement that is not reported yet, and when some last was.
     let (mut motion, mut moved) = ((0, 0), Instant::now());
@@ -318,7 +327,7 @@ fn main() -> ExitCode {
         }
         if waiting[1].revents != 0 {
             for path in watch.news() {
-                open(&mut devices, path);
+                open(&mut devices, path, wanted);
             }
         }
     }
@@ -329,20 +338,23 @@ mod tests {
     use super::*;
 
     const W: u16 = 17;
+    const ALL: u128 = u128::MAX;
 
     #[test]
     fn a_key_is_held_from_its_press_to_its_release() {
         let w = bit(W).unwrap();
-        assert_eq!(change(0, EV_KEY, W, 1), Change::Held(w));
-        assert_eq!(change(w, EV_KEY, W, 2), Change::Held(w));
-        assert_eq!(change(w | 1, EV_KEY, W, 0), Change::Held(1));
+        assert_eq!(change(0, ALL, EV_KEY, W, 1), Change::Held(w));
+        assert_eq!(change(w, ALL, EV_KEY, W, 2), Change::Held(w));
+        assert_eq!(change(w | 1, ALL, EV_KEY, W, 0), Change::Held(1));
     }
 
     #[test]
-    fn keys_outside_the_overlay_change_nothing() {
+    fn keys_that_nvr_did_not_ask_for_change_nothing() {
+        let wanted = bit(W).unwrap();
+        assert_eq!(change(0, wanted, EV_KEY, W, 1), Change::Held(wanted));
         // P, Enter and the right Shift.
         for code in [25, 28, 54] {
-            assert_eq!(change(0, EV_KEY, code, 1), Change::None);
+            assert_eq!(change(0, wanted, EV_KEY, code, 1), Change::None);
         }
     }
 
@@ -358,11 +370,11 @@ mod tests {
 
     #[test]
     fn the_wheel_and_dropped_events_are_told_apart() {
-        assert_eq!(change(0, EV_REL, REL_WHEEL, 1), Change::Wheel(WHEEL_UP));
-        assert_eq!(change(0, EV_REL, REL_WHEEL, -2), Change::Wheel(WHEEL_DOWN));
-        assert_eq!(change(0, EV_REL, REL_X, 5), Change::Moved(5, 0));
-        assert_eq!(change(0, EV_REL, REL_Y, -3), Change::Moved(0, -3));
-        assert_eq!(change(0, EV_SYN, SYN_DROPPED, 0), Change::Lost);
-        assert_eq!(change(0, EV_SYN, 0, 0), Change::None);
+        assert_eq!(change(0, ALL, EV_REL, REL_WHEEL, 1), Change::Wheel(WHEEL_UP));
+        assert_eq!(change(0, ALL, EV_REL, REL_WHEEL, -2), Change::Wheel(WHEEL_DOWN));
+        assert_eq!(change(0, ALL, EV_REL, REL_X, 5), Change::Moved(5, 0));
+        assert_eq!(change(0, ALL, EV_REL, REL_Y, -3), Change::Moved(0, -3));
+        assert_eq!(change(0, ALL, EV_SYN, SYN_DROPPED, 0), Change::Lost);
+        assert_eq!(change(0, ALL, EV_SYN, 0, 0), Change::None);
     }
 }

@@ -1,10 +1,12 @@
 //! User settings, read from `~/.config/nvr/config.toml`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Value};
 
+use crate::inputs::layout::Layout;
 use crate::keys::Combo;
 use crate::overlay::canvas::{BLACK, Color, GREY, LINE, PINK, WHITE};
 
@@ -95,13 +97,24 @@ impl Colors {
 }
 
 /// The input overlay as a recording needs it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InputOverlay {
     /// Across and down, as in the config file.
     pub position: [u8; 2],
     pub colors: Colors,
     /// It goes to a video track of its own and not into the picture.
     pub own_track: bool,
+    /// The keys, or why the file with them cannot be used.
+    pub layout: Result<Arc<Layout>, String>,
+}
+
+impl InputOverlay {
+    /// The keys and colors for a clip that is saved while the setting is
+    /// `now`. It can have been turned off since the clip was recorded.
+    pub fn look(now: Option<&Self>) -> (Arc<Layout>, Colors) {
+        let known = now.and_then(|overlay| Some((overlay.layout.as_ref().ok()?.clone(), overlay.colors)));
+        known.unwrap_or_else(|| (Arc::new(Layout::built_in()), Colors::STANDARD))
+    }
 }
 
 /// What makes the small copy of a clip.
@@ -162,6 +175,11 @@ pub struct Config {
     /// Put it on a video track of its own in the clip, on green, and leave the
     /// picture of the game as it is.
     pub input_overlay_own_track: bool,
+    /// File with other keys than the usual ones: a layout of Renver, or a
+    /// `keyboard.json` of NohBoard. In the folder of the config file unless it
+    /// says otherwise. Empty for the usual keys. The panel does not show this:
+    /// the file decides which keys are read.
+    pub input_overlay_layout: String,
     /// Its colours: `standard` or `custom`.
     pub input_overlay_theme: Theme,
     /// The colours of `custom`, as [`Colors`] explains them.
@@ -262,6 +280,7 @@ impl Default for Config {
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_own_track: false,
+            input_overlay_layout: String::new(),
             input_overlay_theme: Theme::Standard,
             input_overlay_color_held: PINK,
             input_overlay_color_held_letter: BLACK,
@@ -380,13 +399,31 @@ impl Config {
 
     /// The input overlay, if it is on.
     pub fn input_overlay(&self) -> Option<InputOverlay> {
-        self.input_overlay.then(|| InputOverlay { position: self.input_overlay_position, colors: self.colors(), own_track: self.input_overlay_own_track })
+        self.input_overlay.then(|| {
+            let layout = self.layout();
+            let colors = self.colors(layout.as_ref().map_or(Colors::STANDARD, |layout| layout.colors));
+            InputOverlay { position: self.input_overlay_position, colors, own_track: self.input_overlay_own_track, layout: layout.map(Arc::new) }
+        })
     }
 
-    /// The colours of the chosen theme.
-    pub fn colors(&self) -> Colors {
+    /// The keys of the input overlay, read from their file if there is one.
+    pub fn layout(&self) -> Result<Layout, String> {
+        let file = self.input_overlay_layout.as_str();
+        if file.is_empty() {
+            return Ok(Layout::built_in());
+        }
+        // A path that starts at the root replaces the folder.
+        Layout::read(&match file.strip_prefix("~/") {
+            Some(rest) => home().join(rest),
+            None => Self::path().with_file_name("").join(file),
+        })
+    }
+
+    /// The colours of the chosen theme, where `standard` are those of the
+    /// layout.
+    pub fn colors(&self, standard: Colors) -> Colors {
         match self.input_overlay_theme {
-            Theme::Standard => Colors::STANDARD,
+            Theme::Standard => standard,
             Theme::Custom => Colors {
                 held: self.input_overlay_color_held,
                 held_letter: self.input_overlay_color_held_letter,
@@ -618,7 +655,7 @@ mod tests {
     fn the_input_overlay_is_off_until_asked_for_and_changes_in_place() {
         let config = Config::default();
         assert_eq!(config.input_overlay(), None);
-        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(InputOverlay { position: [2, 97], colors: Colors::STANDARD, own_track: false }));
+        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(InputOverlay { position: [2, 97], colors: Colors::STANDARD, own_track: false, layout: Ok(Arc::new(Layout::built_in())) }));
         assert!(Config::parse("input_overlay_theme = \"neon\"").is_err());
         assert!(Config::parse("input_overlay_position = [0, 101]").unwrap_err().starts_with("input_overlay_position"));
         let on = Config { input_overlay: true, input_overlay_position: [50, 0], input_overlay_theme: Theme::Custom, ..config.clone() };
@@ -632,8 +669,8 @@ mod tests {
     #[test]
     fn the_colours_of_the_input_overlay_are_those_of_the_file() {
         let config = Config::parse("input_overlay_theme = \"custom\"\ninput_overlay_color_held = \"#00FF7f\" # green").unwrap();
-        assert_eq!((config.colors().held, config.colors().mouse), (Color(0x00ff7f), PINK));
-        assert_eq!(Config { input_overlay_theme: Theme::Standard, ..config.clone() }.colors(), Colors::STANDARD);
+        assert_eq!((config.colors(Colors::STANDARD).held, config.colors(Colors::STANDARD).mouse), (Color(0x00ff7f), PINK));
+        assert_eq!(Config { input_overlay_theme: Theme::Standard, ..config.clone() }.colors(Colors::STANDARD), Colors::STANDARD);
         for wrong in ["green", "#0f0", "#00ff7g", "00ff7f", "#+0ff7f"] {
             let error = Config::parse(&format!("input_overlay_color_idle = \"{wrong}\"")).unwrap_err();
             assert!(error.contains("a color is written like"), "{error}");

@@ -306,10 +306,10 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 }
                 (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
             }
-            let overlay = *shared.input_overlay.lock().unwrap();
-            let problem = inputs.follow(overlay.is_some(), inputs::Reader::start);
+            let overlay = shared.input_overlay.lock().unwrap().clone();
+            let problem = inputs.follow(overlay.as_ref(), inputs::Reader::start);
             let mut shown = None;
-            if let (Some(overlay), true) = (overlay, drawn) {
+            if let (Some(overlay), true) = (&overlay, drawn) {
                 // The picture of a window is from a moment ago, and the overlay
                 // shows what was held then.
                 let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());

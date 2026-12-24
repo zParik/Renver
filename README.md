@@ -673,7 +673,8 @@ mouse with five buttons and a wheel. The labels are those of a US keyboard.
 A line from the middle of the mouse shows which way you move it. It gets
 longer the faster you move. Movement on a touchpad is not shown.
 
-It is part of the picture, so it cannot be taken out of a saved clip.
+It is part of the picture, so it cannot be taken out of a saved clip. A video
+track of its own, described below, avoids that.
 
 It is off by default. Turn it on in the settings panel, and drag it to its
 place on the small screen there. The theme is Standard, which is black and
@@ -686,6 +687,63 @@ second video track called `Inputs` with the keys on green (`#00ff00`), which an
 editor can key out. Players show the game. While you play, Renver only notes
 which keys change. It draws the track when you save, which takes a few seconds
 for a clip of 5 minutes. Small copies leave the track out.
+
+### Your own keys
+
+`input_overlay_layout` in the config file names a file with other keys, places
+and labels. Without a folder in its name, it is looked for beside the config
+file. The settings panel has no control for this, because the file also decides
+which keys Renver reads.
+
+```toml
+[colors]            # optional, for the theme Standard
+held = "#38d6ff"    # also: held_letter, idle, letter, mouse
+
+[mouse]             # optional, the drawn mouse: 100 by 170 units
+x = 330
+y = 0
+scale = 1.0
+
+[[key]]
+key = "W"
+text = "Forward"    # optional, usually the label on a US keyboard
+x = 0
+y = 45
+width = 130         # 40 if left out
+height = 40         # 40 if left out
+```
+
+One unit is one pixel of a video that is 1080 pixels high, and `x` and `y`
+count from the top left corner of the overlay. The names of the keys follow
+their places on a US keyboard: `Q` is the key to the right of Tab, whatever is
+printed on it. They are:
+
+- `Escape`, `F1` to `F12`, `Print`, `ScrollLock`
+- `Grave`, `1` to `0`, `Minus`, `Equal`, `Backspace`
+- `Tab`, `A` to `Z`, `LeftBracket`, `RightBracket`, `Backslash`, `CapsLock`,
+  `Semicolon`, `Apostrophe`, `Enter`, `Comma`, `Period`, `Slash`, and `Less`
+  for the key beside the left Shift that US keyboards lack
+- `Shift`, `RightShift`, `Ctrl`, `RightCtrl`, `Alt`, `RightAlt`, `Win`,
+  `RightWin`, `Menu`, `Space`
+- `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `Up`, `Down`,
+  `Left`, `Right`
+- `NumLock`, `Num0` to `Num9`, `NumPeriod`, `NumEnter`, `NumPlus`, `NumMinus`,
+  `NumMultiply`, `NumSlash`
+- `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, `MouseForward`,
+  `WheelUp`, `WheelDown`
+
+On Linux, `nvr layout > ~/.config/nvr/keys.toml` writes the usual keys into a
+file to start from. After a change, run `nvr reload`. With a file that Renver
+cannot use, clips are recorded without the overlay, and `nvr status` and the
+settings panel say what is wrong with it.
+
+A `keyboard.json` of NohBoard works as well: set `input_overlay_layout` to its
+path. Renver takes the places, the labels, and the colors of the `.style` file
+in the same folder if there is only one. It leaves out pictures, fonts, the
+circle that shows the speed of the mouse, and keys that light up for more than
+one key. The file is read as made for a US keyboard, so on another one some
+keys can be swapped. `nvr layout keyboard.json > keys.toml` turns it into a file
+of the kind above, where you can correct that.
 
 ### The key reader
 
@@ -707,8 +765,9 @@ To remove that one, delete `/usr/local/bin/nvr-input-helper`.
 What it does, all of it in
 [crates/nvr-input-helper](crates/nvr-input-helper/src):
 
-- It reports the inputs listed above, the wheel, and how far and in which
-  direction the mouse moves. It drops every other key.
+- It reports the keys and mouse buttons that the overlay shows, the wheel, and
+  how far and in which direction the mouse moves. It drops every other key.
+  Those are the ones listed above, unless you set `input_overlay_layout`.
 - It writes nothing to disk and opens no network connection.
 - The daemon starts it when a recording runs with the overlay on, and it
   exits when either ends.
@@ -718,8 +777,9 @@ What it does, all of it in
 What to know before you install it:
 
 - It does not know which window you type in. While a recording runs with the
-  overlay on, the letters above light up in the video also when you type
-  them into another window.
+  overlay on, the keys that the overlay shows light up in the video also when
+  you type them into another window. With a layout that has the whole keyboard,
+  a clip can then show a password that you typed.
 - The check for `nvr` keeps other programs from starting it as they please.
   It does not stop malware that runs as your user and is written to get
   around it, for example by loading its own code into `nvr`.
@@ -742,6 +802,7 @@ overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
 input_overlay_own_track = false    # true: a separate video track in the clip
+input_overlay_layout = ""          # a file with other keys, see "Your own keys"
 input_overlay_theme = "standard"   # standard: black and white, custom: the colors below
 input_overlay_color_held = "#ff2e88"         # a key you hold
 input_overlay_color_held_letter = "#050505"  # its letter

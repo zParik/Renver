@@ -4,16 +4,18 @@
 //! On Linux the inputs come from `nvr-input-helper`, on Windows from Raw Input.
 //! Both are read only while a recording runs with the overlay on.
 
+pub mod layout;
 pub mod picture;
 pub mod track;
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nvr_input_helper::{Message, WHEEL_DOWN, WHEEL_UP};
 
-use crate::config::Colors;
+use crate::config::{Colors, InputOverlay};
+use layout::Layout;
 
 /// What reads the inputs on this system, until it is dropped.
 pub trait Reader {
@@ -44,8 +46,9 @@ const MAX_WAITING: usize = 1024;
 /// What the overlay shows in one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shown {
-    pub inputs: u32,
-    /// Where the mouse is going, as `picture::paint_motion` takes it.
+    /// Held ones, and steps of the wheel, as the bits of a [`Message`].
+    pub inputs: u128,
+    /// Where the mouse is going, up to `picture::FULL` to the right and down.
     pub motion: [i8; 2],
 }
 
@@ -54,11 +57,11 @@ pub struct Shown {
 pub struct State {
     /// Messages that no frame has shown yet, with the time they came in.
     waiting: VecDeque<(Message, Instant)>,
-    held: u32,
+    held: u128,
     /// Inputs that went down since the last frame, so that a press shorter
     /// than a frame still shows in one.
-    tapped: u32,
-    wheel: Option<(u32, Instant)>,
+    tapped: u128,
+    wheel: Option<(u128, Instant)>,
     /// The latest movement of the mouse, and when it was last counted. It
     /// fades with time, which makes it follow the speed of the mouse.
     motion: (f32, f32),
@@ -129,6 +132,8 @@ fn offset(frame: u32, overlay: usize, position: u8) -> i32 {
 /// The overlay of one recording. It belongs to the video thread.
 pub struct Overlay<R> {
     frame: (u32, u32),
+    /// The keys that are shown and read. Empty while the overlay is off.
+    layout: Option<Arc<Layout>>,
     /// The reader, or why there is none. Empty while the overlay is off.
     reader: Option<Result<R, String>>,
     /// The overlay without the mouse's movement. Empty until the first frame
@@ -141,17 +146,22 @@ pub struct Overlay<R> {
 
 impl<R: Reader> Overlay<R> {
     pub fn new(width: u32, height: u32) -> Self {
-        Self { frame: (width, height), reader: None, still: None, pixels: Vec::new(), painted: None }
+        Self { frame: (width, height), layout: None, reader: None, still: None, pixels: Vec::new(), painted: None }
     }
 
-    /// Starts the reader with `start` or stops it, to match the setting. Returns why there is
-    /// no overlay although it is on. The reader is not started again until
-    /// the overlay is turned off and on, or a new recording starts.
-    pub fn follow(&mut self, on: bool, start: impl FnOnce() -> Result<R, String>) -> Option<String> {
-        if !on {
-            self.reader = None;
-            return None;
+    /// Starts the reader with `start`, which gets the inputs to read, or stops
+    /// it, to match the setting. Returns why there is no overlay although it is
+    /// on. The reader is not started again until the overlay is turned off and
+    /// on or gets another layout, or a new recording starts.
+    pub fn follow(&mut self, setting: Option<&InputOverlay>, start: impl FnOnce(u128) -> Result<R, String>) -> Option<String> {
+        let layout = setting.and_then(|overlay| overlay.layout.as_ref().ok());
+        if self.layout.as_ref() != layout {
+            // The old reader is gone before the next one starts.
+            (self.reader, self.still, self.painted) = (None, None, None);
+            self.layout = layout.cloned();
         }
+        let Some(layout) = layout else { return setting.and_then(|overlay| overlay.layout.as_ref().err().cloned()) };
+        let start = || start(layout.inputs());
         let reader = self.reader.get_or_insert_with(start);
         if let Some(problem) = reader.as_ref().ok().and_then(|reader| reader.state().lock().unwrap().problem.take()) {
             *reader = Err(problem);
@@ -162,20 +172,19 @@ impl<R: Reader> Overlay<R> {
     /// What the overlay shows in the next frame, if there is one. `taken` says
     /// when the picture in the frame was taken, if that was not now.
     pub fn shown(&self, taken: Option<Instant>) -> Option<Shown> {
-        let reader = self.reader.as_ref()?.as_ref().ok()?;
-        Some(reader.state().lock().unwrap().frame(moment(taken, Instant::now())))
+        let (layout, reader) = (self.layout.as_ref()?, self.reader.as_ref()?.as_ref().ok()?);
+        Some(layout.seen(reader.state().lock().unwrap().frame(moment(taken, Instant::now()))))
     }
 
     /// Draws the overlay at `position` over the frame that `compositor` holds.
     /// `taken` is as for `shown`.
     pub fn draw(&mut self, compositor: &mut impl Compositor, position: [u8; 2], colors: Colors, taken: Option<Instant>) {
-        let Some(shown) = self.shown(taken) else { return };
-        let (width, height) = picture::size(self.frame.1);
+        let (Some(shown), Some(layout)) = (self.shown(taken), &self.layout) else { return };
+        let (width, height) = picture::size(layout, self.frame.1);
         let fresh = self.painted != Some((shown, colors));
         if fresh {
-            let still = self.still.get_or_insert_with(|| picture::Still::new(self.frame.1, colors));
-            still.show(&mut self.pixels, shown.inputs, colors);
-            picture::paint_motion(&mut self.pixels, self.frame.1, shown.motion, colors);
+            let still = self.still.get_or_insert_with(|| picture::Still::new(layout.clone(), self.frame.1, colors));
+            still.picture(&mut self.pixels, shown, colors);
             self.painted = Some((shown, colors));
         }
         let at = (offset(self.frame.0, width, position[0]), offset(self.frame.1, height, position[1]));
@@ -187,7 +196,7 @@ impl<R: Reader> Overlay<R> {
 mod tests {
     use super::*;
 
-    fn held(state: u32) -> Message {
+    fn held(state: u128) -> Message {
         Message { state, motion: (0, 0) }
     }
 
@@ -243,6 +252,42 @@ mod tests {
         assert_eq!(state.frame(now).inputs, 0);
         state.take(held(0b01), now);
         assert_eq!((state.frame(now).inputs, state.frame(now).inputs), (0b01, 0b01));
+    }
+
+    struct Fake(Mutex<State>);
+
+    impl Reader for Fake {
+        fn state(&self) -> &Mutex<State> {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn another_layout_starts_the_reader_again_and_a_wrong_one_stops_it() {
+        let setting = |layout: Result<&str, &str>| {
+            let layout = layout.map(|text| Arc::new(Layout::parse(text).unwrap())).map_err(str::to_string);
+            InputOverlay { position: [0, 0], colors: Colors::STANDARD, own_track: false, layout }
+        };
+        let (w, up) = (setting(Ok("[[key]]\nkey = \"W\"\nx = 0\ny = 0")), setting(Ok("[[key]]\nkey = \"Up\"\nx = 0\ny = 0")));
+        let mut overlay = Overlay::new(1920, 1080);
+        let mut started = Vec::new();
+        let mut follow = |overlay: &mut Overlay<Fake>, setting: Option<&InputOverlay>| {
+            overlay.follow(setting, |wanted| {
+                started.push(wanted);
+                Ok(Fake(Mutex::new(State { held: u128::MAX, ..State::default() })))
+            })
+        };
+        assert_eq!(follow(&mut overlay, Some(&w)), None);
+        assert_eq!(follow(&mut overlay, Some(&w.clone())), None);
+        assert_eq!(overlay.shown(None).unwrap().inputs, nvr_input_helper::bit(17).unwrap());
+        assert_eq!(follow(&mut overlay, Some(&up)), None);
+        assert_eq!(overlay.shown(None).unwrap().inputs, nvr_input_helper::bit(103).unwrap());
+        assert_eq!(follow(&mut overlay, Some(&setting(Err("line 3")))), Some("line 3".to_string()));
+        assert_eq!(overlay.shown(None), None);
+        assert_eq!(follow(&mut overlay, Some(&up)), None);
+        assert_eq!(follow(&mut overlay, None), None);
+        assert_eq!(overlay.shown(None), None);
+        assert_eq!(started, [17, 103, 103].map(|code| nvr_input_helper::bit(code).unwrap()));
     }
 
     #[test]

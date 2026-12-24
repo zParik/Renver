@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::TestWindow;
+use nvr_core::inputs::layout::Layout;
 use nvr_input_helper::bit;
 use nvr_windows::inputs::Reader;
 use nvr_windows::processes;
@@ -63,7 +64,7 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Checks that `held` stays as it is for longer than the reader takes to look.
-fn stays(what: &str, reader: &Reader, held: u32) {
+fn stays(what: &str, reader: &Reader, held: u128) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(500) {
         assert_eq!(reader.held(), held, "{what}");
@@ -90,7 +91,7 @@ fn keys_are_held_only_while_the_game_is_in_front() {
     let _keys = Keys;
     // Held before the reader starts, which then has to ask for it.
     send(W, true);
-    let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()]))).unwrap();
+    let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()])), Layout::built_in().inputs()).unwrap();
     wait("W is held", || reader.held() == w);
     send(A, true);
     wait("A is held too", || reader.held() == w | a);
@@ -111,7 +112,7 @@ fn keys_are_held_only_while_the_game_is_in_front() {
 
     // The next recording takes over the registration.
     drop(reader);
-    let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()]))).unwrap();
+    let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()])), Layout::built_in().inputs()).unwrap();
     send(A, true);
     wait("a second reader hears A", || reader.held() == a);
 }

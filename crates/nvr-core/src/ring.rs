@@ -228,7 +228,7 @@ mod tests {
         for second in 0..5 {
             let time_us = second * 1_000_000;
             for part in 0..3 {
-                ring.push_inputs(time_us + part, shown(second as u32));
+                ring.push_inputs(time_us + part, shown(second as u128));
             }
             ring.push_video(Packet { time_us, pts: second, duration: 1, key: true, data: Arc::from([0u8; 1]) });
         }

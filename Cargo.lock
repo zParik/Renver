@@ -487,6 +487,7 @@ dependencies = [
  "nvr-input-helper",
  "pkg-config",
  "serde",
+ "serde_json",
  "toml",
  "toml_edit",
  "windows",

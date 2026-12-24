@@ -3,8 +3,10 @@
 //! The track is drawn and encoded once, when a clip is saved.
 
 use std::ptr;
+use std::sync::Arc;
 
 use super::Shown;
+use super::layout::Layout;
 use super::picture::{self, Still};
 use crate::config::Colors;
 use crate::ffi::{self, check, drain};
@@ -29,9 +31,9 @@ const ENCODERS: [(&std::ffi::CStr, &[(&std::ffi::CStr, &std::ffi::CStr)]); 3] = 
 ];
 
 /// The track for `snapshot`, a clip of `fps` frames a second that are
-/// `frame_height` pixels high: one frame for each of the clip. `None` if the
-/// overlay was never on in it.
-pub fn encode(snapshot: &Snapshot, fps: u32, frame_height: u32, colors: Colors) -> Option<Result<(CodecParams, Vec<Packet>), String>> {
+/// `frame_height` pixels high: one frame for each of the clip, with the keys of
+/// `layout`. `None` if the overlay was never on in it.
+pub fn encode(snapshot: &Snapshot, fps: u32, frame_height: u32, layout: &Arc<Layout>, colors: Colors) -> Option<Result<(CodecParams, Vec<Packet>), String>> {
     let (first, last) = (snapshot.video.first()?.time_us, snapshot.video.last()?.time_us);
     let seen = |index: usize| {
         let until = snapshot.inputs.get(index + 1).map_or(i64::MAX, |(time, _)| *time);
@@ -42,7 +44,7 @@ pub fn encode(snapshot: &Snapshot, fps: u32, frame_height: u32, colors: Colors) 
     }
     let mut problem = "no encoder for it in this FFmpeg".to_string();
     for (name, options) in ENCODERS {
-        match encode_with(name, options, snapshot, fps, frame_height, colors) {
+        match encode_with(name, options, snapshot, fps, frame_height, layout, colors) {
             Ok(track) => return Some(Ok(track)),
             Err(error) => problem = error,
         }
@@ -199,12 +201,12 @@ fn over(pixel: u32) -> [u32; 3] {
     mixed
 }
 
-fn encode_with(name: &std::ffi::CStr, options: &[(&std::ffi::CStr, &std::ffi::CStr)], snapshot: &Snapshot, fps: u32, frame_height: u32, colors: Colors) -> Result<(CodecParams, Vec<Packet>), String> {
-    let (width, height) = picture::size(frame_height);
+fn encode_with(name: &std::ffi::CStr, options: &[(&std::ffi::CStr, &std::ffi::CStr)], snapshot: &Snapshot, fps: u32, frame_height: u32, layout: &Arc<Layout>, colors: Colors) -> Result<(CodecParams, Vec<Packet>), String> {
+    let mut still = Still::new(layout.clone(), frame_height, colors);
+    let (width, height) = still.size();
     let mut encoder = Encoder::open(name, options, (width, height), fps)?;
     // SAFETY: the context is open and stays so.
     let params = unsafe { CodecParams::from_context(encoder.context) }?;
-    let mut still = Still::new(frame_height, colors);
     let (mut pixels, mut packets) = (Vec::new(), Vec::with_capacity(snapshot.video.len()));
     let (mut next, mut shown, mut drawn): (usize, Option<Shown>, Option<Option<Shown>>) = (0, None, None);
     for frame in &snapshot.video {
@@ -213,10 +215,8 @@ fn encode_with(name: &std::ffi::CStr, options: &[(&std::ffi::CStr, &std::ffi::CS
         }
         if drawn != Some(shown) {
             match shown {
-                Some(shown) => {
-                    still.show(&mut pixels, shown.inputs, colors);
-                    picture::paint_motion(&mut pixels, frame_height, shown.motion, colors);
-                }
+                // Noted while another layout was in use, perhaps.
+                Some(shown) => still.picture(&mut pixels, layout.seen(shown), colors),
                 None => {
                     pixels.clear();
                     pixels.resize(width * height, 0);
@@ -237,7 +237,10 @@ fn encode_with(name: &std::ffi::CStr, options: &[(&std::ffi::CStr, &std::ffi::CS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+
+    fn built_in() -> Arc<Layout> {
+        Arc::new(Layout::built_in())
+    }
 
     /// A clip whose video is not looked at, in which W is held in the middle.
     fn snapshot(frames: i64, fps: i64) -> Snapshot {
@@ -255,7 +258,7 @@ mod tests {
         let mut worked = 0;
         for (name, options) in ENCODERS {
             let clip = snapshot(90, 60);
-            match encode_with(name, options, &clip, 60, 1080, Colors::STANDARD) {
+            match encode_with(name, options, &clip, 60, 1080, &built_in(), Colors::STANDARD) {
                 Ok((_, packets)) => {
                     worked += 1;
                     assert!(packets[0].key && packets.iter().zip(&clip.video).all(|(one, other)| one.pts == other.pts), "{name:?}");
@@ -270,9 +273,9 @@ mod tests {
     fn a_clip_without_the_overlay_gets_no_track() {
         let mut clip = snapshot(30, 60);
         clip.inputs = Vec::new();
-        assert!(encode(&clip, 60, 1080, Colors::STANDARD).is_none());
+        assert!(encode(&clip, 60, 1080, &built_in(), Colors::STANDARD).is_none());
         clip.inputs = vec![(0, Some(Shown { inputs: 0, motion: [0, 0] })), (1, None)];
-        assert!(encode(&clip, 60, 1080, Colors::STANDARD).is_none(), "it was turned off before the clip begins");
+        assert!(encode(&clip, 60, 1080, &built_in(), Colors::STANDARD).is_none(), "it was turned off before the clip begins");
     }
 
     #[test]
@@ -309,10 +312,10 @@ mod tests {
     #[test]
     fn a_clip_holds_the_track_beside_the_game() {
         let clip = snapshot(90, 30);
-        let (params, video) = encode(&clip, 30, 720, Colors::STANDARD).unwrap().unwrap();
+        let (params, video) = encode(&clip, 30, 720, &built_in(), Colors::STANDARD).unwrap().unwrap();
         // Any video will do for that of the game.
         let game = Snapshot { video, ..clip.clone() };
-        let track = encode(&clip, 30, 1080, Colors::STANDARD).unwrap().unwrap();
+        let track = encode(&clip, 30, 1080, &built_in(), Colors::STANDARD).unwrap().unwrap();
         let path = std::env::temp_dir().join(format!("nvr-input-track-{}.mp4", std::process::id()));
         crate::mux::write(&game, &params, 30, &[], Some(&track), &path).unwrap();
         let output = std::process::Command::new("ffprobe")
@@ -337,11 +340,11 @@ mod tests {
         for (height, moving) in [(1080, true), (1440, true), (2160, true)] {
             let mut clip = snapshot(18_000, 60);
             if moving {
-                clip.inputs = clip.video.iter().map(|frame| (frame.time_us, Some(Shown { inputs: (frame.pts / 9 % 1024) as u32, motion: [(frame.pts % 64) as i8, 9] }))).collect();
+                clip.inputs = clip.video.iter().map(|frame| (frame.time_us, Some(Shown { inputs: (frame.pts / 9 % 1024) as u128, motion: [(frame.pts % 64) as i8, 9] }))).collect();
             }
             for (name, options) in ENCODERS {
                 let start = std::time::Instant::now();
-                let size = encode_with(name, options, &clip, 60, height, Colors::STANDARD).map(|(_, packets)| packets.iter().map(|packet| packet.data.len()).sum::<usize>());
+                let size = encode_with(name, options, &clip, 60, height, &built_in(), Colors::STANDARD).map(|(_, packets)| packets.iter().map(|packet| packet.data.len()).sum::<usize>());
                 eprintln!("{name:?} at {height}, moving {moving}: {:?}, {size:?} bytes", start.elapsed());
             }
         }

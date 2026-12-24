@@ -1,7 +1,7 @@
 //! Reads the keys and mouse buttons of the input overlay with Raw Input, which
 //! needs neither a keyboard hook nor administrator rights.
 //!
-//! Windows sends this process the keys of every program. All but the few that
+//! Windows sends this process the keys of every program. All but those that
 //! the overlay draws are dropped where they are read, and so are those too
 //! while another program than the game is in front.
 
@@ -13,7 +13,8 @@ use nvr_input_helper::{INPUTS, Message, WHEEL_DOWN, WHEEL_UP, bit};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    GetAsyncKeyState, GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, VIRTUAL_KEY, VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0,
+    VK_NUMPAD1, VK_NUMPAD4, VK_NUMPAD7, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -37,15 +38,15 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Reads what goes to the processes in `game`. Does not wait for the
+    /// Reads what goes to the processes in `game`, of the inputs in `wanted`. Does not wait for the
     /// thread: the caller is the one that records.
-    pub fn start(game: Arc<Mutex<Vec<u32>>>) -> Result<Self, String> {
+    pub fn start(game: Arc<Mutex<Vec<u32>>>, wanted: u128) -> Result<Self, String> {
         let (state, stop) = (Arc::new(Mutex::new(State::default())), Arc::new(AtomicBool::new(false)));
         let run = {
             let (state, stop) = (state.clone(), stop.clone());
             move || {
                 let tell = |message| state.lock().unwrap().queue(message, Instant::now());
-                if let Err(problem) = listen(&game, &stop, tell) {
+                if let Err(problem) = listen(&game, wanted, &stop, tell) {
                     *state.lock().unwrap() = State::failed(problem);
                 }
             }
@@ -55,7 +56,7 @@ impl Reader {
     }
 
     /// The inputs that the next frame shows, as the bits of a [`Message`].
-    pub fn held(&self) -> u32 {
+    pub fn held(&self) -> u128 {
         self.state.lock().unwrap().frame(Instant::now()).inputs
     }
 }
@@ -76,22 +77,60 @@ impl Drop for Reader {
 /// What one event says about the inputs that the overlay draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Change {
-    down: u32,
-    up: u32,
-    wheel: u32,
+    down: u128,
+    up: u128,
+    wheel: u128,
     motion: (i16, i16),
 }
 
-/// A key by its place on the keyboard. The kernel's codes that `INPUTS` lists
-/// are the same numbers. The right Ctrl and Alt have those of the left ones,
-/// and only a flag tells them apart.
-fn key(place: u16, flags: u16) -> Option<Change> {
+/// The places on the keyboard that share their number with another key, which
+/// only a flag tells apart, and the kernel's codes for them.
+const EXTENDED: [(u16, u16); 18] = [
+    (0x1c, 96), // Enter of the number pad
+    (0x1d, 97), // right Ctrl
+    (0x35, 98), // slash of the number pad
+    (0x37, 99), // Print
+    (0x38, 100), // right Alt
+    (0x47, 102), // Home
+    (0x48, 103), // Up
+    (0x49, 104), // Page Up
+    (0x4b, 105), // Left
+    (0x4d, 106), // Right
+    (0x4f, 107), // End
+    (0x50, 108), // Down
+    (0x51, 109), // Page Down
+    (0x52, 110), // Insert
+    (0x53, 111), // Delete
+    (0x5b, 125), // left Windows key
+    (0x5c, 126), // right Windows key
+    (0x5d, 127), // Menu
+];
+/// The places without that flag. The kernel's codes for them are the same.
+const PLAIN: std::ops::Range<u16> = 1..89;
+/// The virtual key of an event that belongs to no key, but is a part of what
+/// keys such as Pause send.
+const NO_KEY: u16 = 0xff;
+
+/// A key by its place on the keyboard.
+fn key(place: u16, flags: u16, virtual_key: u16) -> Option<Change> {
     let flags = u32::from(flags);
-    if flags & (RI_KEY_E0 | RI_KEY_E1) != 0 {
+    if flags & RI_KEY_E1 != 0 || virtual_key == NO_KEY {
         return None;
     }
-    let bit = bit(place)?;
+    let bit = bit(match flags & RI_KEY_E0 {
+        0 => Some(place).filter(|place| PLAIN.contains(place)),
+        _ => EXTENDED.iter().find(|(extended, _)| *extended == place).map(|(_, code)| *code),
+    }?)?;
     Some(if flags & RI_KEY_BREAK == 0 { Change { down: bit, ..Change::default() } } else { Change { up: bit, ..Change::default() } })
+}
+
+impl Change {
+    /// The change without what is not in `wanted`, if anything is left. The
+    /// wheel and the movement of the mouse are not keys.
+    fn only(self, wanted: u128) -> Option<Self> {
+        let change = Self { down: self.down & wanted, up: self.up & wanted, ..self };
+        (change != Self::default()).then_some(change)
+    }
 }
 
 /// `buttons` and `turn` are the button flags and data of the event. `moved` is
@@ -123,13 +162,13 @@ fn mouse(buttons: u16, turn: u16, moved: Option<(i32, i32)>) -> Option<Change> {
 #[derive(Default)]
 struct Keys {
     front: bool,
-    held: u32,
+    held: u128,
 }
 
 impl Keys {
     /// Takes note of whether the game is in front. `now` tells what is held
     /// when it comes back, since its keys went elsewhere meanwhile.
-    fn look(&mut self, front: bool, now: impl FnOnce() -> u32) -> Option<Message> {
+    fn look(&mut self, front: bool, now: impl FnOnce() -> u128) -> Option<Message> {
         if front == self.front {
             return None;
         }
@@ -140,7 +179,7 @@ impl Keys {
 
     /// Lets go of what `now` says is up: its release may never have come. Adds
     /// nothing, since only events tell that a key went down in the game.
-    fn check(&mut self, now: impl FnOnce() -> u32) -> Option<Message> {
+    fn check(&mut self, now: impl FnOnce() -> u128) -> Option<Message> {
         if self.held == 0 {
             return None;
         }
@@ -199,7 +238,7 @@ fn register(flags: RAWINPUTDEVICE_FLAGS, window: HWND) -> windows::core::Result<
 }
 
 /// Hands every change to `tell` until `stop` is set.
-fn listen(game: &Mutex<Vec<u32>>, stop: &AtomicBool, tell: impl Fn(Message)) -> Result<(), String> {
+fn listen(game: &Mutex<Vec<u32>>, wanted: u128, stop: &AtomicBool, tell: impl Fn(Message)) -> Result<(), String> {
     let _alone = LISTENING.lock().unwrap_or_else(PoisonError::into_inner);
     if stop.load(Ordering::Relaxed) {
         return Ok(());
@@ -218,13 +257,13 @@ fn listen(game: &Mutex<Vec<u32>>, stop: &AtomicBool, tell: impl Fn(Message)) -> 
         if unsafe { GetMessageW(&mut message, None, 0, 0) }.0 <= 0 {
             return Err("Windows stopped the reading of the keys".to_string());
         }
-        let change = if message.message == WM_INPUT { read(message.lParam) } else { None };
+        let change = if message.message == WM_INPUT { read(message.lParam).and_then(|change| change.only(wanted)) } else { None };
         if change.is_some() || message.message == WM_TIMER {
             // What arrives here was not typed on the lock screen.
             let front = in_front(game) && (change.is_some() || hears());
-            keys.look(front, held_now).into_iter().for_each(&tell);
+            keys.look(front, || held_now(wanted)).into_iter().for_each(&tell);
             if change.is_none() {
-                keys.check(held_now).into_iter().for_each(&tell);
+                keys.check(|| held_now(wanted)).into_iter().for_each(&tell);
             }
             change.and_then(|change| keys.take(change)).into_iter().for_each(&tell);
         }
@@ -250,7 +289,7 @@ fn read(handle: LPARAM) -> Option<Change> {
     // all of them are plain numbers.
     unsafe {
         if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
-            key(raw.data.keyboard.MakeCode, raw.data.keyboard.Flags)
+            key(raw.data.keyboard.MakeCode, raw.data.keyboard.Flags, raw.data.keyboard.VKey)
         } else if raw.header.dwType == RIM_TYPEMOUSE.0 {
             let event = raw.data.mouse;
             let moved = (event.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0).then_some((event.lLastX, event.lLastY));
@@ -275,11 +314,28 @@ fn hears() -> bool {
     unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS).map(|desktop| drop(CloseDesktop(desktop))) }.is_ok()
 }
 
-/// The inputs of the overlay that are down at the moment.
-fn held_now() -> u32 {
+/// The virtual keys of the number pad by their places, while Num Lock is on.
+/// Without it they are Home, Up and so on, which Windows knows.
+fn on_number_pad(place: u16) -> Option<VIRTUAL_KEY> {
+    Some(match place {
+        71..=73 => VIRTUAL_KEY(VK_NUMPAD7.0 + place - 71),
+        75..=77 => VIRTUAL_KEY(VK_NUMPAD4.0 + place - 75),
+        79..=81 => VIRTUAL_KEY(VK_NUMPAD1.0 + place - 79),
+        82 => VK_NUMPAD0,
+        83 => VK_DECIMAL,
+        _ => return None,
+    })
+}
+
+/// Those of the inputs in `wanted` that are down at the moment.
+fn held_now(wanted: u128) -> u128 {
     // SAFETY: takes a window that may be gone, and then gives the layout of
     // this thread.
     let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
+    let is_down = |key: u32| {
+        // SAFETY: takes a number. The highest bit says that the key is down.
+        key != 0 && unsafe { GetAsyncKeyState(key as i32) } < 0
+    };
     let down = |code: u16| {
         let key = match code {
             0x110 => VK_LBUTTON.0.into(),
@@ -287,20 +343,22 @@ fn held_now() -> u32 {
             0x112 => VK_MBUTTON.0.into(),
             0x113 => VK_XBUTTON1.0.into(),
             0x114 => VK_XBUTTON2.0.into(),
-            // SAFETY: takes numbers and a layout from Windows.
-            place => unsafe { MapVirtualKeyExW(place.into(), MAPVK_VSC_TO_VK_EX, Some(layout)) },
+            code => {
+                let place = EXTENDED.iter().find(|(_, extended)| *extended == code).map_or(code, |(place, _)| 0xe000 | place);
+                // SAFETY: takes numbers and a layout from Windows.
+                unsafe { MapVirtualKeyExW(place.into(), MAPVK_VSC_TO_VK_EX, Some(layout)) }
+            }
         };
-        // SAFETY: takes a number. The highest bit says that the key is down.
-        key != 0 && unsafe { GetAsyncKeyState(key as i32) } < 0
+        is_down(key) || on_number_pad(code).is_some_and(|key| is_down(key.0.into()))
     };
-    INPUTS.into_iter().filter(|code| down(*code)).filter_map(bit).sum()
+    INPUTS.into_iter().filter(|code| bit(*code).is_some_and(|bit| wanted & bit != 0) && down(*code)).filter_map(bit).sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn bits(codes: &[u16]) -> u32 {
+    fn bits(codes: &[u16]) -> u128 {
         codes.iter().map(|code| bit(*code).unwrap()).sum()
     }
 
@@ -311,19 +369,25 @@ mod tests {
     #[test]
     fn keys_have_the_bits_of_the_linux_helper() {
         for code in INPUTS.into_iter().filter(|code| *code < 0x100) {
-            assert_eq!(key(code, 0), Some(down(code)));
-            assert_eq!(key(code, RI_KEY_BREAK as u16), Some(Change { up: bits(&[code]), ..Change::default() }));
+            let extended = EXTENDED.iter().find(|(_, extended)| *extended == code);
+            let (place, flag) = extended.map_or((code, 0), |(place, _)| (*place, RI_KEY_E0 as u16));
+            assert_eq!(key(place, flag, 1), Some(down(code)));
+            assert_eq!(key(place, flag | RI_KEY_BREAK as u16, 1), Some(Change { up: bits(&[code]), ..Change::default() }));
         }
     }
 
     #[test]
     fn other_keys_are_dropped() {
-        // Escape, P, Enter, the right Shift, and what a full buffer sends.
-        for place in [1, 25, 28, 54, 0xff] {
-            assert_eq!(key(place, 0), None);
+        let wanted = bits(&[17, 0x110]);
+        assert_eq!(down(17).only(wanted), Some(down(17)));
+        // Escape, P, Enter and the right Shift.
+        for code in [1, 25, 28, 54] {
+            assert_eq!(down(code).only(wanted), None);
         }
-        // The right Ctrl and Alt, and the first half of Pause.
-        assert_eq!([key(29, RI_KEY_E0 as u16), key(56, RI_KEY_E0 as u16), key(29, RI_KEY_E1 as u16)], [None; 3]);
+        // What a full buffer sends, a place that needs its flag, both halves
+        // of Pause, and the Shift that some keyboards send with an arrow.
+        let (e0, e1) = (RI_KEY_E0 as u16, RI_KEY_E1 as u16);
+        assert_eq!([key(0xff, 0, 1), key(96, 0, 1), key(29, e1, 0x13), key(69, 0, NO_KEY), key(42, e0, NO_KEY)], [None; 5]);
     }
 
     #[test]

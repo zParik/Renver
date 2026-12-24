@@ -116,6 +116,11 @@ impl Fonts {
         text.chars().map(|character| self.advance(face, size, character)).sum()
     }
 
+    /// Whether `face` has a sign for all of `text`.
+    pub fn has(&self, face: Face, text: &str) -> bool {
+        text.chars().all(|character| self.faces[face as usize].lookup_glyph_index(character) != 0)
+    }
+
     /// Height of a capital letter at `size`.
     pub fn cap_height(&self, face: Face, size: f32) -> f32 {
         self.caps[face as usize] * size

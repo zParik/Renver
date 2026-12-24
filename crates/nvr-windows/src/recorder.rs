@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::config::{Colors, Config, InputOverlay, Track};
+use crate::config::{Config, InputOverlay, Track};
 use crate::ring::Ring;
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
@@ -188,14 +188,14 @@ impl Recorder {
         };
         let (video, audio) = (self.video.clone(), self.audio.clone());
         let dir = self.output_dir.join(folder_name(game));
-        let colors = self.shared.input_overlay.lock().unwrap().map_or(Colors::STANDARD, |overlay| overlay.colors);
+        let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
             let result = snapshot.and_then(|snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 let path = clip_path(&dir);
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                let inputs = track::encode(&snapshot, video.fps, video.size.1, colors).and_then(|track| {
+                let inputs = track::encode(&snapshot, video.fps, video.size.1, &layout, colors).and_then(|track| {
                     // The clip is worth more than this track.
                     track.inspect_err(|error| log!("the clip has no input track: {error}")).ok()
                 });

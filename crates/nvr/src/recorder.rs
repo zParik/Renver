@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::audio;
-use crate::config::{Colors, Config, InputOverlay, Track};
+use crate::config::{Config, InputOverlay, Track};
 use crate::mux::{self, CodecParams};
 use crate::ring::Ring;
 use nvr_core::files::free_path;
@@ -144,14 +144,14 @@ impl Recorder {
         let snapshot = self.shared.ring.lock().unwrap().snapshot();
         let streams = self.streams.clone();
         let dir = self.output_dir.join(folder_name(game));
-        let colors = self.shared.input_overlay.lock().unwrap().map_or(Colors::STANDARD, |overlay| overlay.colors);
+        let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
                 .and_then(|()| {
                     let path = clip_path(&dir);
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                    let inputs = track::encode(&snapshot, streams.video.fps, streams.video.height, colors).and_then(|track| {
+                    let inputs = track::encode(&snapshot, streams.video.fps, streams.video.height, &layout, colors).and_then(|track| {
                         // The clip is worth more than this track.
                         track.inspect_err(|error| eprintln!("nvr: the clip has no input track: {error}")).ok()
                     });

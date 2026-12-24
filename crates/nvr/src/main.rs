@@ -29,7 +29,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -38,12 +38,13 @@ use std::time::{Duration, Instant};
 
 use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
+use nvr_core::inputs::layout::Layout;
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
@@ -53,7 +54,9 @@ const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr 
   overlay    open the settings panel, or close it when it is open
   reload     apply the config file to the running daemon
   compress   make a copy of each video that fits into 10, 50 or 500 MB, by
-             default compress_size_mb of the config. Needs no daemon";
+             default compress_size_mb of the config. Needs no daemon
+  layout     print the keys of the input overlay as a layout file to edit:
+             the usual ones, or those of a layout or NohBoard file";
 
 /// Folder for clips saved while no game runs, when recording all the time.
 const DESKTOP_FOLDER: &str = "Desktop";
@@ -606,6 +609,17 @@ fn compress_command(args: &[OsString]) -> Result<(), String> {
     })
 }
 
+/// Prints a layout of the input overlay as a file to edit.
+fn layout_command(args: &[OsString]) -> Result<(), String> {
+    let layout = match args {
+        [] => Layout::built_in(),
+        [file] => Layout::read(Path::new(file))?,
+        _ => return Err("more than one file given".to_string()),
+    };
+    print!("{}", layout.to_file());
+    Ok(())
+}
+
 /// What `nvr compress` has to do, and the flag that a signal sets to end it.
 fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Arc<AtomicBool>), String> {
     let config = Config::load()?;
@@ -637,6 +651,9 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|command| command == "compress") {
         return finish(compress_command(&args[1..]));
+    }
+    if args.first().is_some_and(|command| command == "layout") {
+        return finish(layout_command(&args[1..]));
     }
     let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

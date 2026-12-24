@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use nvr_input_helper::{Message, NOT_ALLOWED, NOT_NVR};
+use nvr_input_helper::{GREETING, KEYS_FLAG, Message, NOT_ALLOWED, NOT_NVR, list};
 
 use crate::kms::helper_path;
 use nvr_core::inputs::State;
@@ -29,9 +29,10 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn start() -> Result<Self, String> {
+    /// Has the helper report the inputs in `wanted`.
+    pub fn start(wanted: u128) -> Result<Self, String> {
         let path = helper_path(HELPER);
-        let mut child = Command::new(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|error| match error.kind() {
+        let mut child = Command::new(&path).args([KEYS_FLAG, &list(wanted)]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => "nvr-input-helper is not installed".to_string(),
             _ => format!("cannot start {}: {error}", path.display()),
         })?;
@@ -53,8 +54,15 @@ impl nvr_core::inputs::Reader for Reader {
 
 /// Takes the helper's messages until it exits.
 fn listen(mut child: Child, state: &Mutex<State>) {
-    let mut message = [0u8; Message::SIZE];
+    let (mut greeting, mut message) = ([0u8; GREETING.len()], [0u8; Message::SIZE]);
     if let Some(mut out) = child.stdout.take() {
+        if out.read_exact(&mut greeting).is_ok() && greeting != GREETING {
+            // It would go on until its next message.
+            let _ = child.kill();
+            let _ = child.wait();
+            *state.lock().unwrap() = State::failed("nvr-input-helper is from another version than nvr, both have to be updated".to_string());
+            return;
+        }
         while out.read_exact(&mut message).is_ok() {
             state.lock().unwrap().queue(Message::decode(message), Instant::now());
         }

@@ -1,40 +1,26 @@
-//! What the input overlay looks like: the left half of a keyboard and a
-//! mouse, with the held inputs filled in.
+//! What the input overlay looks like: the keys of a layout and a mouse, with
+//! the held inputs filled in.
+
+use std::sync::Arc;
 
 use nvr_input_helper::{WHEEL_DOWN, WHEEL_UP, bit};
 
+use super::Shown;
+use super::layout::{Key, Layout};
 use crate::config::Colors;
 use crate::overlay::canvas::{BLACK, Canvas, Color, Face, Fonts, Rect};
 
-/// Size of the overlay in its own units. One unit is one pixel of a video
-/// that is 1080 pixels high.
-pub const WIDTH: f32 = 440.0;
-pub const HEIGHT: f32 = 220.0;
 /// The height of the video that the units are made for.
 pub const FRAME_HEIGHT: f32 = 1080.0;
 
-/// From one key to the next, and the space between two keys.
-const PITCH: f32 = 45.0;
-const GAP: f32 = 5.0;
 const CORNER: f32 = 8.0;
 /// How much of the game an input that is not held covers, of 255.
 pub const COVER: u32 = 158;
 
-/// The kernel's code, the text, and the left edge and width in key widths,
-/// by row. The keys sit where they do on a keyboard.
-#[rustfmt::skip]
-const ROWS: [&[(u16, &str, f32, f32)]; 5] = [
-    &[(2, "1", 1.0, 1.0), (3, "2", 2.0, 1.0), (4, "3", 3.0, 1.0), (5, "4", 4.0, 1.0)],
-    &[(15, "Tab", 0.0, 1.5), (16, "Q", 1.5, 1.0), (17, "W", 2.5, 1.0), (18, "E", 3.5, 1.0), (19, "R", 4.5, 1.0), (20, "T", 5.5, 1.0)],
-    &[(30, "A", 1.75, 1.0), (31, "S", 2.75, 1.0), (32, "D", 3.75, 1.0), (33, "F", 4.75, 1.0), (34, "G", 5.75, 1.0)],
-    &[(42, "Shift", 0.0, 2.25), (44, "Z", 2.25, 1.0), (45, "X", 3.25, 1.0), (46, "C", 4.25, 1.0), (47, "V", 5.25, 1.0)],
-    &[(29, "Ctrl", 0.0, 1.5), (56, "Alt", 1.5, 1.5), (57, "Space", 3.0, 3.75)],
-];
-
-/// The mouse is drawn in units of its own, 100 wide and 170 high: where its
-/// top left corner goes, and the size of one of its units.
-const MOUSE: (f32, f32) = (328.0, 14.0);
-const MOUSE_SCALE: f32 = 1.12;
+/// The mouse, drawn in units of its own, 100 wide and 170 high: where its top
+/// left corner goes, and the size of one of its units.
+#[derive(Clone, Copy)]
+struct Mouse(f32, f32, f32);
 
 /// The parts of the mouse. The right button mirrors the left one.
 const LEFT_BUTTON: [(f32, f32); 6] = [(17.0, 0.0), (47.5, 0.0), (47.5, 22.0), (38.0, 30.0), (38.0, 72.0), (0.0, 72.0)];
@@ -49,18 +35,25 @@ const REACH: f32 = 32.0;
 /// The value of a movement that gives a line of full length.
 pub const FULL: f32 = 64.0;
 
-/// A point of the mouse in units of the overlay.
-fn on_mouse((x, y): (f32, f32)) -> (f32, f32) {
-    (MOUSE.0 + x * MOUSE_SCALE, MOUSE.1 + y * MOUSE_SCALE)
-}
-
 /// The kernel's code for a press on the wheel.
 const WHEEL_PRESS: u16 = 0x112;
 
-/// The wheel, which a step or a press lights up.
-fn wheel() -> Rect {
-    let (x, y) = on_mouse((43.0, 30.0));
-    Rect::new(x, y, 14.0 * MOUSE_SCALE, 38.0 * MOUSE_SCALE)
+impl Mouse {
+    /// The one of `layout`, if it has one.
+    fn of(layout: &Layout) -> Option<Self> {
+        layout.mouse.map(|(x, y, scale)| Self(x, y, scale))
+    }
+
+    /// A point of the mouse in units of the overlay.
+    fn at(self, (x, y): (f32, f32)) -> (f32, f32) {
+        (self.0 + x * self.2, self.1 + y * self.2)
+    }
+
+    /// The wheel, which a step or a press lights up.
+    fn wheel(self) -> Rect {
+        let (x, y) = self.at((43.0, 30.0));
+        Rect::new(x, y, 14.0 * self.2, 38.0 * self.2)
+    }
 }
 
 enum Shape {
@@ -81,75 +74,85 @@ impl Shape {
 }
 
 /// Whether the input with the kernel's `code` is held in `state`.
-fn held(state: u32, code: u16) -> bool {
+fn held(state: u128, code: u16) -> bool {
     bit(code).is_some_and(|bit| state & bit != 0)
 }
 
 /// Every shape and whether it is held in `state`.
-fn shapes(state: u32) -> Vec<(Shape, bool)> {
-    let held = |code| held(state, code);
-    let mut shapes = Vec::new();
-    for (row, keys) in ROWS.iter().enumerate() {
-        for (code, _, left, width) in *keys {
-            shapes.push((Shape::Key(key_rect(row, *left, *width)), held(*code)));
-        }
+fn shapes(layout: &Layout, state: u128) -> Vec<(Shape, bool)> {
+    let mut shapes: Vec<_> = layout.keys.iter().map(|key| (Shape::Key(key.rect), state & key.input != 0)).collect();
+    if let Some(mouse) = Mouse::of(layout) {
+        let held = |code| held(state, code);
+        let part = |corners: &[(f32, f32)], radius: f32| Shape::Part(corners.iter().map(|corner| mouse.at(*corner)).collect(), radius * mouse.2);
+        shapes.extend([
+            (part(&LEFT_BUTTON, 8.0), held(0x110)),
+            (part(&LEFT_BUTTON.map(|(x, y)| (100.0 - x, y)), 8.0), held(0x111)),
+            (part(&FORWARD, 3.6), held(0x114)),
+            (part(&BACK, 3.6), held(0x113)),
+            (part(&PALM, 8.0), false),
+        ]);
     }
-    let part = |corners: &[(f32, f32)], radius: f32| Shape::Part(corners.iter().copied().map(on_mouse).collect(), radius);
-    shapes.extend([
-        (part(&LEFT_BUTTON, 9.0), held(0x110)),
-        (part(&LEFT_BUTTON.map(|(x, y)| (100.0 - x, y)), 9.0), held(0x111)),
-        (part(&FORWARD, 4.0), held(0x114)),
-        (part(&BACK, 4.0), held(0x113)),
-        (part(&PALM, 9.0), false),
-    ]);
     shapes
 }
 
-fn key_rect(row: usize, left: f32, width: f32) -> Rect {
-    Rect::new(left * PITCH, row as f32 * PITCH, width * PITCH - GAP, PITCH - GAP)
-}
-
 /// Pixels of the overlay in a video of `frame_height` pixels.
-pub fn size(frame_height: u32) -> (usize, usize) {
+pub fn size(layout: &Layout, frame_height: u32) -> (usize, usize) {
     let scale = frame_height as f32 / FRAME_HEIGHT;
-    ((WIDTH * scale).ceil() as usize, (HEIGHT * scale).ceil() as usize)
+    ((layout.width * scale).ceil() as usize, (layout.height * scale).ceil() as usize)
 }
 
 /// The overlay in a video of `frame_height` pixels, without the mouse's
 /// movement. `paint` takes milliseconds, and it would run on the video thread
-/// for every key. The shapes do not overlap, so an input changes the same
-/// pixels whatever else is held. Those are painted once and then copied.
+/// for every key. An input changes the same pixels whatever else is held, as
+/// long as the keys of a layout do not overlap. Those are painted once and
+/// then copied.
 pub struct Still {
     frame_height: u32,
+    layout: Arc<Layout>,
     fonts: Fonts,
     colors: Colors,
     /// The picture while nothing is held.
     rest: Vec<u32>,
     /// The pixels that each input changes when it is held, by its bit, with
     /// their place in the picture. Filled in when the input is first held.
-    changes: [Option<Vec<(u32, u32)>>; u32::BITS as usize],
+    changes: Vec<Option<Vec<(u32, u32)>>>,
 }
 
 impl Still {
-    pub fn new(frame_height: u32, colors: Colors) -> Self {
-        let mut still = Self { frame_height, fonts: Fonts::new(), colors, rest: Vec::new(), changes: Default::default() };
-        still.rest = still.painted(0);
+    pub fn new(layout: Arc<Layout>, frame_height: u32, colors: Colors) -> Self {
+        let mut still = Self { frame_height, layout, fonts: Fonts::new(), colors, rest: Vec::new(), changes: Vec::new() };
+        still.forget();
         still
     }
 
-    fn painted(&mut self, state: u32) -> Vec<u32> {
-        let (width, height) = size(self.frame_height);
+    /// Starts over, for new colors.
+    fn forget(&mut self) {
+        self.rest = self.painted(0);
+        self.changes = vec![None; u128::BITS as usize];
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        size(&self.layout, self.frame_height)
+    }
+
+    fn painted(&mut self, state: u128) -> Vec<u32> {
+        let (width, height) = self.size();
         let mut pixels = vec![0; width * height];
-        paint(&mut pixels, self.frame_height, state, self.colors, &mut self.fonts);
+        paint(&mut pixels, &self.layout, self.frame_height, state, self.colors, &mut self.fonts);
         pixels
     }
 
+    /// Makes `pixels` the whole overlay with what `shown` says.
+    pub fn picture(&mut self, pixels: &mut Vec<u32>, shown: Shown, colors: Colors) {
+        self.show(pixels, shown.inputs, colors);
+        paint_motion(pixels, &self.layout, self.frame_height, shown.motion, colors);
+    }
+
     /// Makes `pixels` what `paint` draws for `state` and `colors`.
-    pub fn show(&mut self, pixels: &mut Vec<u32>, state: u32, colors: Colors) {
+    fn show(&mut self, pixels: &mut Vec<u32>, state: u128, colors: Colors) {
         if colors != self.colors {
             self.colors = colors;
-            self.rest = self.painted(0);
-            self.changes = Default::default();
+            self.forget();
         }
         // The wheel shows one of its three states at a time.
         let hidden = match state {
@@ -158,7 +161,7 @@ impl Still {
             _ => 0,
         };
         pixels.clone_from(&self.rest);
-        for index in (0..u32::BITS).filter(|index| (state & !hidden) >> index & 1 != 0) {
+        for index in (0..u128::BITS).filter(|index| (state & !hidden) >> index & 1 != 0) {
             if self.changes[index as usize].is_none() {
                 let painted = self.painted(1 << index);
                 let changes = painted.into_iter().zip(&self.rest).enumerate().filter(|(_, (new, rest))| new != *rest);
@@ -172,11 +175,11 @@ impl Still {
 }
 
 /// Draws the overlay in `colors` with the inputs in `state` held. `pixels` holds
-/// `size(frame_height)` pixels, premultiplied, blue in the lowest byte.
-fn paint(pixels: &mut [u32], frame_height: u32, state: u32, colors: Colors, fonts: &mut Fonts) {
-    let (width, height) = size(frame_height);
+/// `size(layout, frame_height)` pixels, premultiplied, blue in the lowest byte.
+fn paint(pixels: &mut [u32], layout: &Layout, frame_height: u32, state: u128, colors: Colors, fonts: &mut Fonts) {
+    let (width, height) = size(layout, frame_height);
     let scale = frame_height as f32 / FRAME_HEIGHT;
-    let shapes = shapes(state);
+    let shapes = shapes(layout, state);
 
     pixels.fill(0);
     let mut canvas = Canvas::new(pixels, width, height);
@@ -200,42 +203,47 @@ fn paint(pixels: &mut [u32], frame_height: u32, state: u32, colors: Colors, font
         }
     }
 
-    let wheel = wheel();
-    let round = wheel.w / 2.0;
-    canvas.pill(wheel, round, colors.wheel);
-    let part = Rect::new(wheel.x, wheel.y, wheel.w, wheel.h / 2.0);
-    if held(state, WHEEL_PRESS) {
-        canvas.pill(wheel, round, colors.mouse);
-    } else if state & WHEEL_UP != 0 {
-        canvas.pill(part, round, colors.mouse);
-    } else if state & WHEEL_DOWN != 0 {
-        canvas.pill(Rect::new(part.x, part.bottom(), part.w, part.h), round, colors.mouse);
-    }
-    canvas.ring(wheel, round, 1.5, colors.idle);
-
-    for (row, keys) in ROWS.iter().enumerate() {
-        for (code, text, left, width) in *keys {
-            let rect = key_rect(row, *left, *width);
-            let size = if text.len() == 1 { 18.0 } else { 14.0 };
-            let ink: Color = if held(state, *code) { colors.held_letter } else { colors.letter };
-            let x = rect.x + (rect.w - fonts.width(Face::SemiBold, size, text)) / 2.0;
-            let baseline = rect.middle() + fonts.cap_height(Face::SemiBold, size) / 2.0;
-            canvas.text(fonts, Face::SemiBold, size, x, baseline, ink, text);
+    if let Some(mouse) = Mouse::of(layout) {
+        let wheel = mouse.wheel();
+        let round = wheel.w / 2.0;
+        canvas.pill(wheel, round, colors.wheel);
+        let part = Rect::new(wheel.x, wheel.y, wheel.w, wheel.h / 2.0);
+        if held(state, WHEEL_PRESS) {
+            canvas.pill(wheel, round, colors.mouse);
+        } else if state & WHEEL_UP != 0 {
+            canvas.pill(part, round, colors.mouse);
+        } else if state & WHEEL_DOWN != 0 {
+            canvas.pill(Rect::new(part.x, part.bottom(), part.w, part.h), round, colors.mouse);
         }
+        canvas.ring(wheel, round, 1.5, colors.idle);
+    }
+
+    for key in &layout.keys {
+        let Key { input, text, rect, .. } = key;
+        // The font lacks some signs, such as the arrow on Shift.
+        let text = if fonts.has(Face::SemiBold, text) { text } else { key.usual_text() };
+        // As large as the key allows, down to letters that can still be read.
+        let size = (rect.h * 0.45).min(if text.chars().count() <= 1 { 18.0 } else { 14.0 });
+        let size = (size * ((rect.w - 4.0) / fonts.width(Face::SemiBold, size, text)).min(1.0)).max(6.0);
+        let ink: Color = if state & input != 0 { colors.held_letter } else { colors.letter };
+        let x = rect.x + (rect.w - fonts.width(Face::SemiBold, size, text)) / 2.0;
+        let baseline = rect.middle() + fonts.cap_height(Face::SemiBold, size) / 2.0;
+        canvas.text(fonts, Face::SemiBold, size, x, baseline, ink, text);
     }
 }
 
 /// Adds the line that shows where the mouse is going to a picture that
 /// `paint` made. `motion` goes right and down, up to `FULL` in length.
-pub fn paint_motion(pixels: &mut [u32], frame_height: u32, motion: [i8; 2], colors: Colors) {
-    let (width, height) = size(frame_height);
+fn paint_motion(pixels: &mut [u32], layout: &Layout, frame_height: u32, motion: [i8; 2], colors: Colors) {
+    let Some(mouse) = Mouse::of(layout) else { return };
+    let (width, height) = size(layout, frame_height);
     let mut canvas = Canvas::new(pixels, width, height);
     canvas.place(frame_height as f32 / FRAME_HEIGHT, (0.0, 0.0));
-    let centre = on_mouse(CENTRE);
-    canvas.line(centre, centre, 7.0, colors.idle);
+    let (centre, wide) = (mouse.at(CENTRE), mouse.2 / 1.12);
+    canvas.line(centre, centre, 7.0 * wide, colors.idle);
     if motion != [0, 0] {
         let tip = motion.map(|steps| steps as f32 / FULL * REACH);
-        canvas.line(centre, on_mouse((CENTRE.0 + tip[0], CENTRE.1 + tip[1])), 5.0, colors.mouse);
+        canvas.line(centre, mouse.at((CENTRE.0 + tip[0], CENTRE.1 + tip[1])), 5.0 * wide, colors.mouse);
     }
 }
 
@@ -245,19 +253,24 @@ mod tests {
     use crate::overlay::canvas::{GREY, LINE, PINK, WHITE};
 
     const ALL: [Colors; 2] = [Colors::STANDARD, Colors { held: PINK, held_letter: BLACK, idle: GREY, letter: WHITE, mouse: PINK, wheel: LINE }];
-    use nvr_input_helper::INPUTS;
+    /// All that the built-in keyboard shows.
+    const INPUTS: [u16; 28] = [2, 3, 4, 5, 15, 16, 17, 18, 19, 20, 29, 30, 31, 32, 33, 34, 42, 44, 45, 46, 47, 56, 57, 0x110, 0x111, 0x112, 0x113, 0x114];
 
-    fn painted(frame_height: u32, state: u32, colors: Colors) -> Vec<u32> {
-        let (width, height) = size(frame_height);
+    fn built_in_size(frame_height: u32) -> (usize, usize) {
+        size(&Layout::built_in(), frame_height)
+    }
+
+    fn painted(frame_height: u32, state: u128, colors: Colors) -> Vec<u32> {
+        let (width, height) = built_in_size(frame_height);
         let mut pixels = vec![0; width * height];
-        paint(&mut pixels, frame_height, state, colors, &mut Fonts::new());
-        paint_motion(&mut pixels, frame_height, if state == 0 { [0, 0] } else { [-40, 34] }, colors);
+        paint(&mut pixels, &Layout::built_in(), frame_height, state, colors, &mut Fonts::new());
+        paint_motion(&mut pixels, &Layout::built_in(), frame_height, if state == 0 { [0, 0] } else { [-40, 34] }, colors);
         pixels
     }
 
     /// The pixels that a fill of `shape` touches.
     fn filled(shape: &Shape) -> Vec<bool> {
-        let (width, height) = size(1080);
+        let (width, height) = built_in_size(1080);
         let mut pixels = vec![0; width * height];
         shape.draw(&mut Canvas::new(&mut pixels, width, height), None, WHITE);
         pixels.iter().map(|pixel| *pixel != 0).collect()
@@ -265,14 +278,15 @@ mod tests {
 
     #[test]
     fn every_shape_is_inside_the_overlay_and_apart_from_the_others() {
-        let mut taken = vec![false; (WIDTH * HEIGHT) as usize];
-        let shapes = shapes(0).into_iter().map(|(shape, _)| shape).chain([Shape::Key(wheel())]);
+        let (width, height) = built_in_size(1080);
+        let mut taken = vec![false; width * height];
+        let shapes = shapes(&Layout::built_in(), 0).into_iter().map(|(shape, _)| shape).chain([Shape::Key(Mouse::of(&Layout::built_in()).unwrap().wheel())]);
         for (index, shape) in shapes.enumerate() {
             let corners = match &shape {
                 Shape::Key(rect) => vec![(rect.x, rect.y), (rect.right(), rect.bottom())],
                 Shape::Part(corners, _) => corners.clone(),
             };
-            assert!(corners.iter().all(|(x, y)| (0.0..=WIDTH).contains(x) && (0.0..=HEIGHT).contains(y)), "shape {index} leaves the overlay");
+            assert!(corners.iter().all(|(x, y)| (0.0..=width as f32).contains(x) && (0.0..=height as f32).contains(y)), "shape {index} leaves the overlay");
             for (taken, filled) in taken.iter_mut().zip(filled(&shape)) {
                 assert!(!(*taken && filled), "shape {index} overlaps another one");
                 *taken |= filled;
@@ -282,20 +296,20 @@ mod tests {
 
     #[test]
     fn the_line_follows_the_mouse_and_stays_on_the_palm() {
-        let palm = shapes(0).into_iter().map(|(shape, _)| shape).nth_back(0).map(|shape| filled(&shape)).unwrap();
-        let (width, _) = size(1080);
+        let palm = shapes(&Layout::built_in(), 0).into_iter().map(|(shape, _)| shape).nth_back(0).map(|shape| filled(&shape)).unwrap();
+        let (width, _) = built_in_size(1080);
         let still = {
             let mut pixels = vec![0; palm.len()];
-            paint_motion(&mut pixels, 1080, [0, 0], Colors::STANDARD);
+            paint_motion(&mut pixels, &Layout::built_in(), 1080, [0, 0], Colors::STANDARD);
             pixels
         };
         for (x, y) in [(64, 0), (-64, 0), (0, 64), (0, -64), (45, 45), (-45, 45), (-45, -45), (45, -45)] {
             let mut pixels = vec![0; palm.len()];
-            paint_motion(&mut pixels, 1080, [x, y], Colors::STANDARD);
+            paint_motion(&mut pixels, &Layout::built_in(), 1080, [x, y], Colors::STANDARD);
             let changed: Vec<usize> = (0..pixels.len()).filter(|at| pixels[*at] != still[*at]).collect();
             assert!(changed.iter().all(|at| palm[*at]), "the line leaves the palm at {x}, {y}");
             // Its middle lies on the side that the mouse moves to.
-            let centre = on_mouse(CENTRE);
+            let centre = Mouse::of(&Layout::built_in()).unwrap().at(CENTRE);
             let mean = |axis: &dyn Fn(usize) -> usize| changed.iter().map(|at| axis(*at) as f32 + 0.5).sum::<f32>() / changed.len() as f32;
             let off = (mean(&|at| at % width) - centre.0, mean(&|at| at / width) - centre.1);
             for (off, went) in [(off.0, x), (off.1, y)] {
@@ -319,17 +333,17 @@ mod tests {
     #[test]
     fn the_copied_picture_is_the_painted_one() {
         for frame_height in [720, 1080] {
-            let mut still = Still::new(frame_height, Colors::STANDARD);
+            let mut still = Still::new(Arc::new(Layout::built_in()), frame_height, Colors::STANDARD);
             let mut pixels = Vec::new();
             for colors in ALL {
-                let mut state = 0x9e37_79b9_u32;
+                let mut state = 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835_u128;
                 for state in std::iter::repeat_with(|| {
-                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    state.rotate_left(16)
-                }).take(6).chain([0, u32::MAX, WHEEL_UP, WHEEL_DOWN, WHEEL_UP | WHEEL_DOWN]) {
-                    let (width, height) = size(frame_height);
+                    state = state.wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645).wrapping_add(1_013_904_223);
+                    state.rotate_left(64)
+                }).take(6).chain([0, u128::MAX, WHEEL_UP, WHEEL_DOWN, WHEEL_UP | WHEEL_DOWN]) {
+                    let (width, height) = built_in_size(frame_height);
                     let mut painted = vec![0; width * height];
-                    paint(&mut painted, frame_height, state, colors, &mut still.fonts);
+                    paint(&mut painted, &Layout::built_in(), frame_height, state, colors, &mut still.fonts);
                     still.show(&mut pixels, state, colors);
                     assert!(pixels == painted, "state {state:#x} in {colors:?} at {frame_height}");
                 }
@@ -339,7 +353,7 @@ mod tests {
 
     #[test]
     fn the_standard_theme_has_no_colour_in_it() {
-        let state = INPUTS.iter().fold(WHEEL_UP, |all, code| all | bit(*code).unwrap() & 0x5555_5555);
+        let state = INPUTS.iter().fold(WHEEL_UP, |all, code| all | bit(*code).unwrap() & (u128::MAX / 3));
         for pixel in painted(1080, state, Colors::STANDARD) {
             let [blue, green, red, _] = pixel.to_le_bytes();
             assert!(red.abs_diff(green) <= 2 && green.abs_diff(blue) <= 2, "{pixel:#x}");
@@ -348,8 +362,8 @@ mod tests {
 
     #[test]
     fn the_overlay_grows_with_the_video() {
-        assert_eq!(size(1080), (440, 220));
-        assert_eq!(size(2160), (880, 440));
+        assert_eq!(built_in_size(1080), (440, 220));
+        assert_eq!(built_in_size(2160), (880, 440));
         assert_eq!(painted(1440, 1, Colors::STANDARD).len(), 587 * 294);
     }
 
@@ -357,8 +371,8 @@ mod tests {
     #[test]
     fn write_a_picture_to_look_at() {
         let Ok(path) = std::env::var("NVR_OVERLAY_PICTURE") else { return };
-        let state = [17, 42, 57, 0x110, 0x113].iter().map(|code| bit(*code).unwrap()).sum::<u32>() | WHEEL_UP;
-        let (width, height) = size(2160);
+        let state = [17, 42, 57, 0x110, 0x113].iter().map(|code| bit(*code).unwrap()).sum::<u128>() | WHEEL_UP;
+        let (width, height) = built_in_size(2160);
         let mut out = format!("P6 {width} {} 255\n", height * 3).into_bytes();
         for (state, colors) in [(0, Colors::STANDARD), (state, Colors::STANDARD), (state, ALL[1])] {
             for pixel in painted(2160, state, colors) {
