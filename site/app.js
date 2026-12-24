@@ -87,20 +87,18 @@ for (const button of document.querySelectorAll(".copy")) {
 
 // --- Newest release ---------------------------------------------------------
 // The page ships with the version it was written for. When GitHub answers, the
-// download button and the commands follow the newest release instead.
+// version numbers and the commands follow the newest release instead.
 
 fetch("https://api.github.com/repos/zParik/Renver/releases?per_page=1", { headers: { Accept: "application/vnd.github+json" } })
   .then((response) => (response.ok ? response.json() : Promise.reject(new Error(response.statusText))))
   .then(([release]) => {
-    const archive = release?.assets.find((asset) => asset.name.endsWith(".tar.gz"));
-    if (!archive) {
+    if (!release?.assets.some((asset) => asset.name.endsWith(".tar.gz"))) {
       return;
     }
     const version = release.tag_name.replace(/^v/, "");
     for (const element of document.querySelectorAll("[data-version]")) {
       element.textContent = version;
     }
-    document.getElementById("download").href = archive.browser_download_url;
   })
   .catch(() => {});
 
