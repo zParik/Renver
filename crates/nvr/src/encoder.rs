@@ -2,20 +2,27 @@
 //! on NVIDIA, and with VA-API on AMD and Intel. The picture never leaves the
 //! card's memory.
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_void};
 use std::ptr;
+use std::time::Duration;
 
 use crate::card::Card;
 use crate::config::Config;
 use crate::cuda::Cuda;
 use crate::ffi::{self, check};
-use crate::gl::{Compositor, GL_TEXTURE_2D, Memory};
+use crate::gl::{Compositor, Fence, GL_TEXTURE_2D, Memory};
 use crate::mux::CodecParams;
 
 /// Seconds between keyframes. A clip can be up to this much longer than asked.
 const KEYFRAME_INTERVAL_SECS: u32 = 2;
+/// Pictures that may wait for the graphics card to draw them. In a game that
+/// keeps the card busy, each waits behind a few of the game's own.
+const WAITING: usize = 6;
 /// Pictures that VA-API gets memory for. The encoder works on two at a time.
-const SURFACES: i32 = 6;
+const SURFACES: i32 = WAITING as i32 + 4;
+/// A card that needs longer for one picture hangs.
+const DRAWN_WITHIN: Duration = Duration::from_secs(5);
 
 /// How the picture gets to the encoder.
 enum Way {
@@ -31,6 +38,8 @@ pub struct Encoder {
     frames: *mut ffi::AVBufferRef,
     device: *mut ffi::AVBufferRef,
     packet: *mut ffi::AVPacket,
+    /// Pictures of VA-API that are being drawn, the oldest first.
+    waiting: VecDeque<(*mut ffi::AVFrame, Fence)>,
     way: Way,
 }
 
@@ -90,7 +99,7 @@ impl Encoder {
     }
 
     fn empty() -> Self {
-        Self { context: ptr::null_mut(), frames: ptr::null_mut(), device: ptr::null_mut(), packet: ptr::null_mut(), way: Way::Vaapi }
+        Self { context: ptr::null_mut(), frames: ptr::null_mut(), device: ptr::null_mut(), packet: ptr::null_mut(), waiting: VecDeque::new(), way: Way::Vaapi }
     }
 
     /// Gets memory for `count` pictures on the card, or as it goes for 0.
@@ -167,14 +176,16 @@ impl Encoder {
     }
 
     /// Encodes what `compositor` holds as frame number `pts` and hands every
-    /// finished packet to `sink`.
+    /// finished packet to `sink`. That can be packets of earlier frames.
     pub fn encode(&mut self, compositor: &mut Compositor, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
         // SAFETY: the frame comes from this encoder's own pool, so its buffer
-        // has the size the copy assumes. Packets are only read while valid.
+        // has the size the copy assumes. Packets are only read while valid, and
+        // a frame is freed once, by `send` or here.
         unsafe {
             let mut frame = ffi::av_frame_alloc();
-            let result: Result<(), String> = (|| {
+            let drawn = (|| {
                 check(ffi::av_hwframe_get_buffer(self.frames, frame, 0), "cannot get a GPU frame")?;
+                (*frame).pts = pts;
                 match &self.way {
                     Way::Cuda { cuda, context, texture } => cuda.copy_texture(
                         *context,
@@ -183,18 +194,47 @@ impl Encoder {
                         (*frame).linesize[0] as usize,
                         (*self.context).width as usize * 4,
                         (*self.context).height as usize,
-                    )?,
+                    ).map(|()| None),
                     // VA-API keeps the number of the surface in place of a
                     // pointer.
-                    Way::Vaapi => compositor.convert((*frame).data[3] as usize, |import| with_memory(frame, import))?,
+                    Way::Vaapi => compositor.convert((*frame).data[3] as usize, |import| with_memory(frame, import)).map(Some),
                 }
-                (*frame).pts = pts;
-                check(ffi::avcodec_send_frame(self.context, frame), "encoder rejected a frame")?;
-                Ok(())
             })();
-            ffi::av_frame_free(&mut frame);
-            result?;
+            match drawn {
+                Ok(None) => return self.send(frame, &mut sink),
+                Ok(Some(fence)) => self.waiting.push_back((frame, fence)),
+                Err(error) => {
+                    ffi::av_frame_free(&mut frame);
+                    return Err(error);
+                }
+            }
+            // The encoder may only start on a frame once all of it is drawn.
+            while let Some((_, fence)) = self.waiting.front() {
+                let full = self.waiting.len() > WAITING;
+                if !fence.passed(if full { DRAWN_WITHIN } else { Duration::ZERO }) {
+                    if full {
+                        return Err("the graphics card does not finish a picture".to_string());
+                    }
+                    break;
+                }
+                if let Some((frame, _)) = self.waiting.pop_front() {
+                    self.send(frame, &mut sink)?;
+                }
+            }
+            Ok(())
+        }
+    }
 
+    /// Encodes `frame`, frees it, and hands every finished packet to `sink`.
+    ///
+    /// # Safety
+    /// `frame` is one of this encoder's frames, and nothing uses it afterwards.
+    unsafe fn send(&mut self, mut frame: *mut ffi::AVFrame, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        // SAFETY: the encoder is open and takes a reference of its own.
+        unsafe {
+            let sent = check(ffi::avcodec_send_frame(self.context, frame), "encoder rejected a frame");
+            ffi::av_frame_free(&mut frame);
+            sent?;
             ffi::drain(self.context, self.packet, "encoder failed", |packet, data| sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data))
         }
     }
@@ -237,6 +277,9 @@ impl Drop for Encoder {
         }
         // SAFETY: each pointer is either null or owned by this struct.
         unsafe {
+            for (mut frame, _) in self.waiting.drain(..) {
+                ffi::av_frame_free(&mut frame);
+            }
             ffi::av_packet_free(&mut self.packet);
             ffi::avcodec_free_context(&mut self.context);
             ffi::av_buffer_unref(&mut self.frames);

@@ -9,6 +9,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
+use std::time::Duration;
 
 use nvr_kms_helper::{Plane, PlaneMeta, MODIFIER_INVALID};
 
@@ -36,6 +37,9 @@ const EGL_DMA_BUF_PLANE: [[isize; 5]; 4] = [
     [0x3440, 0x3441, 0x3442, 0x3449, 0x344A],
 ];
 
+const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
+const GL_ALREADY_SIGNALED: u32 = 0x911A;
+const GL_CONDITION_SATISFIED: u32 = 0x911C;
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
 /// `R8  ` and `GR88`: one byte, and two bytes, for each pixel.
 const NV12_PLANES: [u32; 2] = [u32::from_le_bytes(*b"R8  "), u32::from_le_bytes(*b"GR88")];
@@ -96,7 +100,9 @@ unsafe extern "C" {
     fn glDisable(cap: u32);
     fn glBlendFunc(src: u32, dst: u32);
     fn glFlush();
-    fn glFinish();
+    fn glFenceSync(condition: u32, flags: u32) -> *const c_void;
+    fn glClientWaitSync(sync: *const c_void, flags: u32, nanoseconds: u64) -> u32;
+    fn glDeleteSync(sync: *const c_void);
     fn glCreateShader(kind: u32) -> u32;
     fn glShaderSource(shader: u32, count: i32, strings: *const *const c_char, lengths: *const i32);
     fn glCompileShader(shader: u32);
@@ -219,6 +225,27 @@ struct Target {
     images: [EglImage; 2],
     textures: [u32; 2],
     framebuffers: [u32; 2],
+}
+
+/// A mark in the work of the graphics card. Has to be used and dropped on the
+/// thread of the compositor that made it, and before that compositor goes.
+pub struct Fence(*const c_void);
+
+impl Fence {
+    /// True once the card has done all work before the mark. Waits for that no
+    /// longer than `time`.
+    pub fn passed(&self, time: Duration) -> bool {
+        // SAFETY: the fence exists until it is dropped.
+        let answer = unsafe { glClientWaitSync(self.0, 0, time.as_nanos() as u64) };
+        answer == GL_ALREADY_SIGNALED || answer == GL_CONDITION_SATISFIED
+    }
+}
+
+impl Drop for Fence {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the fence after this.
+        unsafe { glDeleteSync(self.0) };
+    }
 }
 
 /// True when the DRM format carries an alpha channel (`AR24`, `AB30`, `RA24`...).
@@ -414,8 +441,9 @@ impl Compositor {
     }
 
     /// Writes the picture into the encoder's picture `id`. When that is new,
-    /// `find` is asked to call its argument with the memory it is in.
-    pub fn convert(&mut self, id: usize, find: impl FnOnce(&mut dyn FnMut([Memory; 2]) -> Result<(), String>) -> Result<(), String>) -> Result<(), String> {
+    /// `find` is asked to call its argument with the memory it is in. All of it
+    /// is written once the fence is passed.
+    pub fn convert(&mut self, id: usize, find: impl FnOnce(&mut dyn FnMut([Memory; 2]) -> Result<(), String>) -> Result<(), String>) -> Result<Fence, String> {
         if !self.targets.iter().any(|target| target.id == id) {
             find(&mut |memory| {
                 let target = self.target(id, memory)?;
@@ -451,10 +479,10 @@ impl Compositor {
             glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
             glViewport(0, 0, self.size.0 as i32, self.size.1 as i32);
             glUseProgram(self.program);
-            // The encoder may only start once all of it is written.
-            glFinish();
+            let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            glFlush();
+            if fence.is_null() { Err("OpenGL cannot tell when a picture is drawn".to_string()) } else { Ok(Fence(fence)) }
         }
-        Ok(())
     }
 
     /// Makes the encoder's picture in `memory` something to draw into.
