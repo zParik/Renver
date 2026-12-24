@@ -59,6 +59,8 @@ pub enum Control {
     Close,
     /// Index into `RECORD_MODES`.
     Record(usize),
+    /// Index into `Info::displays`.
+    Display(usize),
     /// The buffer length slider.
     Length,
     Fps(u32),
@@ -99,6 +101,7 @@ pub enum Control {
 pub enum Stop {
     Cancel,
     Record,
+    Display,
     Length,
     Fps,
     Bitrate,
@@ -124,9 +127,10 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 26] = [
+const STOPS: [Stop; 27] = [
     Stop::Cancel,
     Stop::Record,
+    Stop::Display,
     Stop::Capture,
     Stop::Next,
     Stop::Length,
@@ -213,6 +217,15 @@ pub enum Effect {
     Close,
 }
 
+/// A display that can be recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Display {
+    /// The name in the config file.
+    pub name: String,
+    /// The name for people.
+    pub label: String,
+}
+
 /// What the daemon said when asked for `info`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Info {
@@ -233,6 +246,11 @@ pub struct Info {
     pub record: Option<String>,
     /// The daemon was started with `--always`, which overrides `record`.
     pub always: bool,
+    /// The display that the daemon's config names.
+    pub monitor: Option<String>,
+    /// The lit displays, first the one that is recorded while the config
+    /// names none. A daemon from before the choice lists none.
+    pub displays: Vec<Display>,
     /// Seconds in the replay buffer, while there is one.
     pub buffered: Option<u32>,
     /// What a running recording holds: a name that `hint` knows.
@@ -276,6 +294,8 @@ impl Info {
                 Some(("known_tracks", value)) => info.known_tracks = Some(value.split(',').filter_map(Track::from_key).collect()),
                 Some(("record", value)) => info.record = RECORD_MODES.contains(&value).then(|| value.to_string()),
                 Some(("always", value)) => info.always = value == "true",
+                Some(("monitor", value)) => info.monitor = Some(value.to_string()).filter(|name| !name.is_empty()),
+                Some(("display", value)) => info.displays.extend(value.split_once(' ').map(|(name, label)| Display { name: name.to_string(), label: label.to_string() })),
                 Some(("buffered", value)) => info.buffered = value.parse().ok(),
                 Some(("source", value)) => info.source = Some(value.to_string()),
                 Some(("input_overlay", value)) => info.inputs = Some(value != "missing"),
@@ -645,6 +665,9 @@ impl Panel {
             (applied.fps, applied.bitrate_mbps) = (info.fps.unwrap_or(applied.fps), info.bitrate_mbps.unwrap_or(applied.bitrate_mbps));
             (applied.codec, applied.audio_tracks) = (info.codec.clone().unwrap_or(applied.codec.clone()), info.audio_tracks.clone().unwrap_or(applied.audio_tracks.clone()));
             applied.record = info.record.clone().unwrap_or(applied.record.clone());
+            if !info.displays.is_empty() {
+                applied.monitor = info.monitor.clone();
+            }
         }
         self.daemon = daemon;
         if !waits || self.lock().is_some() {
@@ -659,7 +682,7 @@ impl Panel {
         // The control that had the focus may be gone now.
         if let Some(stop) = self.focus.filter(|stop| !self.shown(*stop)) {
             self.focus = Some(match stop {
-                Stop::Record => Stop::Length,
+                Stop::Record | Stop::Display => Stop::Length,
                 Stop::Cancel => Stop::Close,
                 _ => Stop::Key(Action::Save),
             });
@@ -680,6 +703,21 @@ impl Panel {
     /// The mode in the panel is not the one the daemon runs with.
     fn mode_differs(&self) -> bool {
         self.config.record != self.applied.record
+    }
+
+    /// The displays to choose from: none while there is no choice, or while
+    /// only windows are recorded.
+    fn displays(&self) -> &[Display] {
+        match &self.daemon {
+            Daemon::Running(info) if info.displays.len() > 1 && (info.always || self.config.always() || info.capture == Some(false)) => &info.displays,
+            _ => &[],
+        }
+    }
+
+    /// The place in `displays` of the one that `config` names, or of the one
+    /// that is recorded when it names none.
+    fn display_of(displays: &[Display], config: &Config) -> Option<usize> {
+        config.monitor.as_ref().map_or((!displays.is_empty()).then_some(0), |name| displays.iter().position(|display| display.name == *name))
     }
 
     /// Why the mode is not the panel's to change, when it is not, and
@@ -1094,6 +1132,34 @@ impl Panel {
             y += 18.0 + 16.0;
         }
 
+        let displays = self.displays();
+        if !displays.is_empty() {
+            sketch.label(y, "Display");
+            let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, running));
+            let mut lines: Vec<(f32, Vec<(Control, String, Mark)>)> = Vec::new();
+            for (index, display) in displays.iter().enumerate() {
+                let label = fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - LABELS - 28.0, 1).into_iter().next().unwrap_or_default();
+                let width = fonts.width(Face::SemiBold, 14.0, &label) + 28.0 + 4.0;
+                let choice = (Control::Display(index), label, Mark::of(chosen == Some(index), runs == Some(index)));
+                match lines.last_mut() {
+                    Some((taken, line)) if *taken + width - 4.0 <= SIDE - LABELS => {
+                        *taken += width;
+                        line.push(choice);
+                    }
+                    _ => lines.push((width, vec![choice])),
+                }
+            }
+            let (first, count) = (y, lines.len() as f32);
+            for (_, line) in lines {
+                sketch.choices(y, Stop::Display, line);
+                y += CONTROL + 6.0;
+            }
+            // One place for the focus, however many lines there are.
+            sketch.scene.stops.retain(|(stop, _)| *stop != Stop::Display);
+            sketch.scene.stops.push((Stop::Display, Rect::new(COLUMN, first, SIDE - LABELS, count * (CONTROL + 6.0) - 6.0)));
+            y += ROW - CONTROL - 6.0;
+        }
+
         let (offer, text) = self.capture_offer();
         if let Some(offer) = offer {
             // The two buttons fill the row, so the name goes below the label.
@@ -1448,6 +1514,13 @@ impl Panel {
                     self.changed_mode(effects);
                 }
             }
+            Control::Display(index) => {
+                let displays = self.displays();
+                if Self::display_of(displays, &self.config) != Some(index) {
+                    self.config.monitor = displays.get(index).map(|display| display.name.clone());
+                    self.changed_recording(false, effects);
+                }
+            }
             Control::Length => {
                 self.drag = Some(control);
                 apply_soon_if(self.set_length_at(x), effects);
@@ -1511,6 +1584,11 @@ impl Panel {
                 }
                 return;
             }
+            Some(Stop::Display) => {
+                let displays = self.displays();
+                let next = Self::display_of(displays, &self.config).map_or(0, |at| (at as i32 + by).clamp(0, displays.len() as i32 - 1) as usize);
+                Some(Control::Display(next))
+            }
             // The arrows can pass several values on the way to the one that
             // is wanted, so unlike a click they do not apply each at once.
             Some(Stop::Bitrate) => {
@@ -1563,6 +1641,7 @@ impl Panel {
             Stop::Record => self.lock().is_none(),
             #[cfg(windows)]
             Stop::Record => false,
+            Stop::Display => !self.displays().is_empty(),
             Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
@@ -1750,6 +1829,64 @@ mod tests {
         chord(key, Mods::default(), "")
     }
 
+    /// A panel over a daemon that records all the time, on `monitor`.
+    fn panel_with_displays(monitor: &str, displays: &[&str]) -> Panel {
+        let mut panel = Panel::new(Config { record: "always".to_string(), monitor: Some(monitor.to_string()).filter(|name| !name.is_empty()), ..Config::default() });
+        panel.resize(1920.0, 1080.0);
+        let lines: String = displays.iter().map(|display| format!("\ndisplay={display}")).collect();
+        panel.set_daemon(Daemon::Running(Info::parse(&format!("state=recording\nstatus=recording\nrecord=always\nbuffered=42\nfps=60\nbitrate_mbps=20\ncodec=h264\nmonitor={monitor}{lines}"))));
+        panel
+    }
+
+    const TWO: [&str; 2] = ["HDMI-A-3 LC27G5xT", "eDP-1 Built-in screen"];
+
+    #[test]
+    fn the_display_is_chosen_only_where_the_whole_screen_is_recorded() {
+        assert!(panel_with_displays("", &TWO).shown(Stop::Display));
+        assert!(!panel_with_displays("", &TWO[..1]).shown(Stop::Display), "one display is no choice");
+        assert!(!panel_with_displays("", &[]).shown(Stop::Display), "a daemon from before the choice");
+        let mut panel = panel();
+        let games = |more: &str| Daemon::Running(Info::parse(&format!("state=idle\nrecord=games\ndisplay={}\ndisplay={}{more}", TWO[0], TWO[1])));
+        panel.set_daemon(games("\ncapture=known"));
+        assert!(!panel.shown(Stop::Display));
+        panel.set_daemon(games("\ncapture=missing"));
+        assert!(panel.shown(Stop::Display), "this desktop records the whole screen during games too");
+    }
+
+    #[test]
+    fn another_display_waits_for_apply_like_the_codec() {
+        let mut panel = panel_with_displays("", &TWO);
+        assert!(click(&mut panel, Control::Display(0)).is_empty(), "the largest one is recorded already");
+        assert_eq!(panel.config.monitor, None);
+        click(&mut panel, Control::Display(1));
+        assert_eq!(panel.config.monitor.as_deref(), Some("eDP-1"));
+        assert!(panel.staged);
+        assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
+        assert!(panel.to_write(Scope::All).merged_into("", Scope::All).unwrap().contains("monitor = \"eDP-1\""));
+        click(&mut panel, Control::Discard);
+        assert_eq!(panel.config.monitor, None);
+    }
+
+    #[test]
+    fn the_arrows_reach_a_display_from_one_that_is_gone() {
+        let mut panel = panel_with_displays("DP-9", &TWO);
+        assert_eq!(Panel::display_of(panel.displays(), &panel.config), None);
+        panel.focus = Some(Stop::Display);
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.monitor.as_deref(), Some("HDMI-A-3"));
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.monitor.as_deref(), Some("eDP-1"));
+    }
+
+    #[test]
+    fn many_displays_take_several_lines_and_stay_on_their_side() {
+        let panel = panel_with_displays("", &["DP-1 A display with quite a long name", "DP-2 Another one with a long name", "DP-3 C", "DP-4 D"]);
+        for index in 0..4 {
+            let rect = panel.scene.hits.iter().find(|(control, _)| *control == Control::Display(index)).unwrap().1;
+            assert!(rect.x >= COLUMN && rect.right() <= PAD + SIDE, "{index}: {rect:?}");
+        }
+    }
+
     fn chord(key: Key, mods: Mods, name: &str) -> Input {
         Input::Key(KeyPress { key, mods, name: name.to_string() })
     }
@@ -1776,7 +1913,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel);
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }

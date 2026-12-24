@@ -29,6 +29,7 @@ impl ControlDevice for Card {}
 
 /// An output that is currently lit.
 struct Output {
+    connector: connector::Handle,
     name: String,
     crtc: crtc::Handle,
     width: u32,
@@ -64,11 +65,15 @@ fn open_card(index: u32) -> Option<(Card, String)> {
 }
 
 fn property_value(card: &Card, handle: impl drm::control::ResourceHandle, name: &str) -> Option<u64> {
+    property_named(card, handle, name).map(|(_, value)| value)
+}
+
+fn property_named(card: &Card, handle: impl drm::control::ResourceHandle, name: &str) -> Option<(property::Handle, u64)> {
     let props = card.get_properties(handle).ok()?;
     for (prop, value) in props.iter() {
         let info = card.get_property(*prop).ok()?;
         if info.name().to_bytes() == name.as_bytes() {
-            return Some(*value);
+            return Some((*prop, *value));
         }
     }
     None
@@ -104,6 +109,7 @@ fn outputs(card: &Card) -> Vec<Output> {
         };
         let (width, height) = mode.size();
         found.push(Output {
+            connector: *handle,
             name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
             crtc,
             width: width as u32,
@@ -168,24 +174,51 @@ fn plane_props(card: &Card, handle: plane::Handle) -> PlaneProps {
 
 struct Grabber {
     card: Card,
+    connector: connector::Handle,
+    /// The property that says which CRTC feeds the connector. Older drivers
+    /// lack it.
+    fed_by: Option<property::Handle>,
     crtc: crtc::Handle,
     planes: Vec<(plane::Handle, PlaneProps)>,
 }
 
 impl Grabber {
-    fn new(card: Card, crtc: crtc::Handle) -> Result<Self, String> {
+    fn new(card: Card, connector: connector::Handle, crtc: crtc::Handle) -> Result<Self, String> {
+        let planes = Self::planes_for(&card, crtc)?;
+        let fed_by = property_named(&card, connector, "CRTC_ID").map(|(property, _)| property);
+        Ok(Self { card, connector, fed_by, crtc, planes })
+    }
+
+    fn planes_for(card: &Card, crtc: crtc::Handle) -> Result<Vec<(plane::Handle, PlaneProps)>, String> {
         let handles = card.plane_handles().map_err(|e| format!("cannot list planes: {e}"))?;
         let resources = card.resource_handles().map_err(|e| format!("cannot list outputs: {e}"))?;
         // A card has planes for each of its outputs, and `grab` asks about
         // every plane kept here on every frame. Those that can never show on
         // this output are left out.
         let fits = |plane: &plane::Handle| card.get_plane(*plane).map_or(true, |info| resources.filter_crtcs(info.possible_crtcs()).contains(&crtc));
-        let planes = handles.into_iter().filter(fits).map(|h| (h, plane_props(&card, h))).collect();
-        Ok(Self { card, crtc, planes })
+        Ok(handles.into_iter().filter(fits).map(|h| (h, plane_props(card, h))).collect())
+    }
+
+    /// Stays with the connector. When a monitor is unplugged, its CRTC can be
+    /// given to another monitor, which nobody asked to record. False while
+    /// nothing feeds the connector.
+    fn follow(&mut self) -> Result<bool, String> {
+        let Some(fed_by) = self.fed_by else { return Ok(true) };
+        let set = self.card.get_properties(self.connector).map_err(|e| format!("cannot read the output: {e}"))?;
+        let now = set.iter().find(|(property, _)| **property == fed_by).and_then(|(_, value)| from_u32::<crtc::Handle>(*value as u32));
+        let Some(crtc) = now else { return Ok(false) };
+        if crtc != self.crtc {
+            self.planes = Self::planes_for(&self.card, crtc)?;
+            self.crtc = crtc;
+        }
+        Ok(true)
     }
 
     /// Exports every plane that is visible on the output, bottom plane first.
-    fn grab(&self) -> Result<Vec<(PlaneMeta, Vec<OwnedFd>)>, String> {
+    fn grab(&mut self) -> Result<Vec<(PlaneMeta, Vec<OwnedFd>)>, String> {
+        if !self.follow()? {
+            return Ok(Vec::new());
+        }
         let mut grabbed: Vec<(u64, PlaneMeta, Vec<OwnedFd>)> = Vec::new();
         for (handle, props) in &self.planes {
             let Ok(info) = self.card.get_plane(*handle) else {
@@ -289,7 +322,7 @@ fn dump() -> ExitCode {
         println!("{path}");
         for output in outputs(&card) {
             println!("  output {} {}x{}@{}", output.name, output.width, output.height, output.refresh);
-            let grabber = match Grabber::new(card_clone(index), output.crtc) {
+            let mut grabber = match Grabber::new(card_clone(index), output.connector, output.crtc) {
                 Ok(g) => g,
                 Err(e) => {
                     println!("    {e}");
@@ -337,7 +370,7 @@ fn prepare(wanted: Option<&str>) -> Result<(Grabber, Hello), String> {
         Some(name) => format!("no active output named {name}"),
         None => "no active output found".to_string(),
     })?;
-    let grabber = Grabber::new(card, output.crtc)?;
+    let mut grabber = Grabber::new(card, output.connector, output.crtc)?;
     grabber.grab()?;
     let hello = Hello {
         card: path,
@@ -362,7 +395,7 @@ fn serve(wanted: Option<&str>) -> Result<(), String> {
         Err(reason) => (Err(reason), None),
     };
     let sent = send(socket, &encode_start(&start), &[]);
-    let (Some(grabber), Ok(_)) = (grabber, &start) else {
+    let (Some(mut grabber), Ok(_)) = (grabber, &start) else {
         return Err(start.err().unwrap_or_default());
     };
     sent.map_err(|e| format!("stdin is not the daemon socket: {e}"))?;

@@ -108,6 +108,11 @@ impl Recorder {
         self.shared.input_problem.lock().unwrap().clone()
     }
 
+    /// The connector of the monitor whose size the frame has.
+    pub fn output(&self) -> &str {
+        &self.streams.video.output
+    }
+
     /// What is recorded at the moment.
     pub fn source(&self) -> Source {
         self.shared.source.lock().unwrap().clone()

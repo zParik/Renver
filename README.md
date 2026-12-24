@@ -289,7 +289,7 @@ line per hotkey.
 | Mode | Picture |
 |------|---------|
 | `record = "games"` | On Hyprland, the game's window and nothing else. On other compositors, the whole monitor. |
-| `record = "always"`, or `nvr daemon --always` | The whole monitor: every window, bar and notification on it. |
+| `record = "always"`, or `nvr daemon --always` | One whole monitor: every window, bar and notification on it. |
 
 In "games" mode the daemon asks Hyprland for its window list and takes the
 window of a process that a game launcher started. Among several such
@@ -297,9 +297,13 @@ windows it takes a fullscreen one first, then the focused one, then the
 largest. A window of any other program is never taken, also not when it
 covers the screen.
 
-The frame has the resolution of one monitor: the one set as `monitor`, else
-the one that holds the game's window when recording starts, else the
-largest. A fullscreen game fills the frame. A window of another size is
+Where a whole monitor is recorded, it is the one set as `monitor`, else the
+largest. "Display" in the settings panel sets it. While that monitor is off
+or unplugged, the daemon does not record another one in its place: it says so
+in `nvr status` and starts again when the monitor is back.
+
+Where only the game's window is recorded, the frame has the resolution of the
+monitor that holds the window when recording starts. A fullscreen game fills the frame. A window of another size is
 scaled to fit and centred on black. The pointer is in the picture while it
 is over the window.
 
@@ -413,6 +417,7 @@ closes it, and so does Esc.
 | Setting       | What the panel offers                                     |
 |---------------|-----------------------------------------------------------|
 | Record        | During games, or all the time                             |
+| Display       | Which display is recorded, where the whole display is     |
 | This window   | Capture the window below the panel, now or the next time  |
 | Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds             |
 | Frame rate    | 30, 60, 120, 144 or 240                                   |
@@ -427,6 +432,10 @@ closes it, and so does Esc.
 The panel also shows whether the daemon is recording and for which game, and
 has a "Save clip" button that does what `nvr save` does. "Report a bug" opens
 the issue page on GitHub in your browser.
+
+"Display" is there when a whole display is recorded and the computer has more
+than one: with "All the time", and on desktops where Renver cannot record a
+single window. It lists the displays by the names their makers gave them.
 
 "Capture until it closes" is for a game that Renver does not detect, and works
 for any other window too, such as a browser. Open the panel while you are in
@@ -455,7 +464,7 @@ Buffer length, the input overlay, the small copies and the two hotkeys apply
 at once. A change is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
 adjustment, and recording goes on. A shorter buffer drops its oldest part.
 
-Frame rate, bitrate, codec and audio tracks need a new recording, and a new
+Display, frame rate, bitrate, codec and audio tracks need a new recording, and a new
 recording starts with an empty buffer. While a recording runs, changing one
 of them writes nothing. The panel marks the new choice with a pink outline,
 keeps the running one filled in deep pink, and shows a warning with two
@@ -510,8 +519,8 @@ chips with the line "Restart the daemon to record Discord on its own track"
 under them, and the panel writes no `discord` to `config.toml`. While no
 daemon runs, the chip is there.
 
-Comments in `config.toml`, and the keys the panel does not edit
-(`output_dir` and `monitor`), stay as they are.
+Comments in `config.toml`, and `output_dir`, which the panel does not edit,
+stay as they are.
 
 If the panel cannot open, `nvr overlay` sends the reason as a desktop
 notification.
@@ -722,7 +731,7 @@ compress = false          # make a small copy of every clip
 compress_size_mb = 10     # largest size of that copy: 10, 50 or 500
 compress_encoder = "cpu"  # cpu looks better, gpu is faster
 keep_original = true      # false deletes the clip once its copy is ready
-# monitor = "HDMI-A-1"    # default: the largest active monitor
+# monitor = "HDMI-A-1"    # the display to record; default: the largest active one
 ```
 
 The buffer lives in RAM. Its size in megabytes is

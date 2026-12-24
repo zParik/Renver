@@ -113,7 +113,8 @@ pub struct Config {
     /// Folder that holds the clips, one subfolder per game. A leading `~/`
     /// means the home folder.
     pub output_dir: String,
-    /// Monitor to record, for example `HDMI-A-1`. Largest active one when unset.
+    /// Display to record when the whole screen is recorded, for example
+    /// `HDMI-A-1`. Largest active one when unset or empty.
     pub monitor: Option<String>,
     /// Audio tracks of a clip, in this order. Any of `game`, `background`,
     /// `mic` and `discord`. Empty for clips without sound.
@@ -286,7 +287,8 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        config.monitor = config.monitor.filter(|name| !name.is_empty());
         if !RECORD_MODES.contains(&config.record.as_str()) {
             return Err(format!("record must be games or always, not {}", config.record));
         }
@@ -359,13 +361,14 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 15] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 16] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
             ("fps", Value::from(self.fps as i64), Scope::All),
             ("bitrate_mbps", Value::from(self.bitrate_mbps as i64), Scope::All),
             ("codec", Value::from(self.codec.as_str()), Scope::All),
+            ("monitor", Value::from(self.monitor.as_deref().unwrap_or_default()), Scope::All),
             ("audio_tracks", Value::Array(self.audio_tracks.iter().map(|track| track.key()).collect()), Scope::All),
             ("save_key", Value::from(self.save_key.as_str()), Scope::InPlace),
             ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
@@ -412,7 +415,7 @@ impl Config {
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
-            (expected.codec, expected.audio_tracks) = (self.codec.clone(), self.audio_tracks.clone());
+            (expected.codec, expected.monitor, expected.audio_tracks) = (self.codec.clone(), self.monitor.clone(), self.audio_tracks.clone());
         }
         match Self::parse(&merged) {
             Ok(written) if written == expected => Ok(merged),

@@ -30,6 +30,8 @@ pub struct VideoInfo {
     pub params: CodecParams,
     pub fps: u32,
     pub description: String,
+    /// The connector of the monitor whose size the frame has.
+    pub output: String,
 }
 
 /// Where the picture of the whole screen comes from.
@@ -204,13 +206,14 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             // and empty the buffer.
             let aim = *shared.aim.lock().unwrap();
             let on = match &mut desktop {
-                Some(desktop) if config.monitor.is_none() && aim.one_window => {
+                // `monitor` is about the whole screen.
+                Some(desktop) if aim.one_window => {
                     desktop.windows().ok().and_then(|windows| desktop.monitor(window::target(&windows, aim.picked)?))
                 }
                 _ => None,
             };
             let capture = match on {
-                Some(monitor) => Capture::start(Some(&monitor)).or_else(|_| Capture::start(None))?,
+                Some(monitor) => Capture::start(Some(&monitor)).or_else(|_| Capture::start(config.monitor.as_deref()))?,
                 None => Capture::start(config.monitor.as_deref())?,
             };
             let hello = capture.hello.clone();
@@ -233,6 +236,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     let info = VideoInfo {
         params: encoder.params()?,
         fps,
+        output: name.clone(),
         description: format!("{name} {width}x{height} at {fps} fps, {}", config.codec),
     };
     if let Some(ready) = ready.take() {

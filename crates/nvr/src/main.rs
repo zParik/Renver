@@ -12,6 +12,7 @@ mod cuda;
 mod detect;
 mod gbm;
 mod gl;
+mod displays;
 mod hotkeys;
 mod inputs;
 mod ipc;
@@ -442,6 +443,18 @@ impl Daemon {
                 // helper it needs is installed. The panel does not write the
                 // setting for a daemon that would reject it.
                 info += &format!("\ninput_overlay={}", if inputs::installed() { "known" } else { "missing" });
+                // `monitor` is the display that the config names, and each
+                // `display` line one that it could name.
+                info += &format!("\nmonitor={}", self.config.monitor.as_deref().unwrap_or_default());
+                let mut displays = displays::list();
+                // The first is the one that is recorded while none is named,
+                // and a running recording knows that better than their sizes.
+                if let Some(recorder) = self.recorder.as_ref().filter(|_| self.config.monitor.is_none() && !self.aim().one_window) {
+                    displays.sort_by_key(|display| display.name != recorder.output());
+                }
+                for display in displays {
+                    info += &format!("\ndisplay={} {}", display.name, display.label);
+                }
                 // Says that this daemon knows the settings for small copies.
                 info += &format!("\ncompress=known\ncopies={}", self.compressor.count());
                 if let Some(recorder) = &self.recorder {
