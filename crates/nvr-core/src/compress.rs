@@ -367,7 +367,9 @@ impl Plan {
         match encoder {
             Encoder::Cpu => {
                 let before = format!("-threads {threads}");
-                let pass = |number: u32| format!("-filter_threads 1 -vf {fps}scale=-2:{height} -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {kbps}k -threads {threads} -pass {number} -passlogfile pass");
+                // Both passes need the same frames. FFmpeg before 7 may repeat one
+                // in the second, which has the sound, and x264 then gives up.
+                let pass = |number: u32| format!("-filter_threads 1 -vf {fps}scale=-2:{height} -fps_mode passthrough -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {kbps}k -threads {threads} -pass {number} -passlogfile pass");
                 let mut first = run(&before, &pass(1), false);
                 first.extend(["-f", "null", system::NOTHING].map(OsString::from));
                 vec![first, to_file(run(&before, &pass(2), true))]
