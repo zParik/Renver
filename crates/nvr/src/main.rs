@@ -8,8 +8,10 @@
 //! file to the running daemon. `nvr compress` makes small copies of videos.
 
 mod audio;
+mod card;
 mod cuda;
 mod detect;
+mod encoder;
 mod gbm;
 mod gl;
 mod displays;

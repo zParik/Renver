@@ -1,8 +1,6 @@
 //! The video thread: grab the game's window or the screen, composite it,
-//! encode it with NVENC and push the packets into the replay buffer.
+//! encode it and push the packets into the replay buffer.
 
-use std::ffi::{c_void, CString};
-use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -10,20 +8,17 @@ use std::time::Duration;
 
 use nvr_kms_helper::{Plane, PlaneMeta};
 
+use crate::card::Card;
 use crate::config::Config;
-use crate::cuda::Cuda;
-use crate::ffi::{self, check};
+use crate::encoder::Encoder;
 use crate::gbm::Buffer;
-use crate::gl::{Compositor, GL_TEXTURE_2D};
+use crate::gl::Compositor;
 use crate::inputs;
 use crate::kms::Capture;
 use crate::mux::CodecParams;
 use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::window::{self, Tracker, Watcher};
-
-/// Seconds between keyframes. A clip can be up to this much longer than asked.
-const KEYFRAME_INTERVAL_SECS: u32 = 2;
 
 /// What the video thread reports once it is recording.
 pub struct VideoInfo {
@@ -33,6 +28,19 @@ pub struct VideoInfo {
     /// The connector of the monitor whose size the frame has.
     pub output: String,
     pub height: u32,
+}
+
+/// The height of a video from graphics that are a part of the processor, at
+/// most. More takes too much from the game.
+const INTEGRATED_HEIGHT: u32 = 1080;
+
+/// The size of the video for a screen of `width` by `height` pixels. The colors
+/// of a video come in blocks of two by two.
+fn video_size((width, height): (u32, u32), integrated: bool) -> (u32, u32) {
+    if !integrated || height <= INTEGRATED_HEIGHT {
+        return (width, height);
+    }
+    ((width as f64 * INTEGRATED_HEIGHT as f64 / height as f64 / 2.0).round() as u32 * 2, INTEGRATED_HEIGHT)
 }
 
 /// Where the picture of the whole screen comes from.
@@ -64,123 +72,6 @@ fn plane(buffer: &Buffer, width: u32, height: u32) -> Result<Plane, String> {
     };
     let fd = buffer.fd().try_clone().map_err(|e| format!("cannot share the window's buffer: {e}"))?;
     Ok(Plane { meta, fds: vec![fd] })
-}
-
-struct Encoder {
-    context: *mut ffi::AVCodecContext,
-    frames: *mut ffi::AVBufferRef,
-    device: *mut ffi::AVBufferRef,
-    packet: *mut ffi::AVPacket,
-    cuda_context: *mut c_void,
-}
-
-impl Encoder {
-    fn new(config: &Config, width: u32, height: u32, fps: u32) -> Result<Self, String> {
-        let mut encoder = Self {
-            context: ptr::null_mut(),
-            frames: ptr::null_mut(),
-            device: ptr::null_mut(),
-            packet: ptr::null_mut(),
-            cuda_context: ptr::null_mut(),
-        };
-        // SAFETY: FFmpeg objects are created, configured and checked in the
-        // order its API requires. `encoder` frees whatever exists on error.
-        unsafe {
-            check(
-                ffi::av_hwdevice_ctx_create(&mut encoder.device, ffi::AV_HWDEVICE_TYPE_CUDA, ptr::null(), ptr::null_mut(), 0),
-                "cannot open the NVIDIA GPU for encoding",
-            )?;
-            let device = (*encoder.device).data as *mut ffi::AVHWDeviceContext;
-            encoder.cuda_context = (*((*device).hwctx as *mut ffi::AVCUDADeviceContext)).cuda_ctx;
-
-            encoder.frames = ffi::av_hwframe_ctx_alloc(encoder.device);
-            if encoder.frames.is_null() {
-                return Err("out of memory".to_string());
-            }
-            let frames = (*encoder.frames).data as *mut ffi::AVHWFramesContext;
-            (*frames).format = ffi::AV_PIX_FMT_CUDA;
-            // Same byte order as the GL_RGBA8 capture texture. NVENC converts
-            // it to YUV on the GPU.
-            (*frames).sw_format = ffi::AV_PIX_FMT_RGB0;
-            (*frames).width = width as i32;
-            (*frames).height = height as i32;
-            check(ffi::av_hwframe_ctx_init(encoder.frames), "cannot allocate GPU frames")?;
-
-            let name = CString::new(format!("{}_nvenc", config.codec)).unwrap();
-            let codec = ffi::avcodec_find_encoder_by_name(name.as_ptr());
-            if codec.is_null() {
-                return Err(format!("this FFmpeg build has no {} encoder", name.to_string_lossy()));
-            }
-            encoder.context = ffi::avcodec_alloc_context3(codec);
-            let context = encoder.context;
-            let bit_rate = config.bitrate_mbps as i64 * 1_000_000;
-            (*context).width = width as i32;
-            (*context).height = height as i32;
-            (*context).time_base = ffi::AVRational { num: 1, den: fps as i32 };
-            (*context).framerate = ffi::AVRational { num: fps as i32, den: 1 };
-            (*context).pix_fmt = ffi::AV_PIX_FMT_CUDA;
-            (*context).hw_frames_ctx = ffi::av_buffer_ref(encoder.frames);
-            (*context).gop_size = (fps * KEYFRAME_INTERVAL_SECS) as i32;
-            (*context).max_b_frames = 0;
-            (*context).bit_rate = bit_rate;
-            (*context).rc_max_rate = bit_rate * 3 / 2;
-            (*context).rc_buffer_size = (bit_rate * 2).min(i32::MAX as i64) as i32;
-            // MP4 needs the stream headers up front, not inside the packets.
-            (*context).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-            for (key, value) in [(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr")] {
-                check(ffi::av_opt_set((*context).priv_data, key.as_ptr(), value.as_ptr(), 0), "cannot configure encoder")?;
-            }
-            check(ffi::avcodec_open2(context, codec, ptr::null_mut()), "cannot start the NVENC encoder")?;
-
-            encoder.packet = ffi::av_packet_alloc();
-        }
-        Ok(encoder)
-    }
-
-    fn params(&self) -> Result<CodecParams, String> {
-        // SAFETY: `context` was opened in `new` and lives as long as `self`.
-        unsafe { CodecParams::from_context(self.context) }
-    }
-
-    /// Encodes the registered texture as frame number `pts` and hands every
-    /// finished packet to `sink`.
-    fn encode(&mut self, cuda: &Cuda, resource: *mut c_void, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
-        // SAFETY: the frame comes from this encoder's own pool, so its buffer
-        // has the size the copy assumes. Packets are only read while valid.
-        unsafe {
-            let mut frame = ffi::av_frame_alloc();
-            let result: Result<(), String> = (|| {
-                check(ffi::av_hwframe_get_buffer(self.frames, frame, 0), "cannot get a GPU frame")?;
-                cuda.copy_texture(
-                    self.cuda_context,
-                    resource,
-                    (*frame).data[0] as u64,
-                    (*frame).linesize[0] as usize,
-                    (*self.context).width as usize * 4,
-                    (*self.context).height as usize,
-                )?;
-                (*frame).pts = pts;
-                check(ffi::avcodec_send_frame(self.context, frame), "encoder rejected a frame")?;
-                Ok(())
-            })();
-            ffi::av_frame_free(&mut frame);
-            result?;
-
-            ffi::drain(self.context, self.packet, "encoder failed", |packet, data| sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data))
-        }
-    }
-}
-
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        // SAFETY: each pointer is either null or owned by this struct.
-        unsafe {
-            ffi::av_packet_free(&mut self.packet);
-            ffi::avcodec_free_context(&mut self.context);
-            ffi::av_buffer_unref(&mut self.frames);
-            ffi::av_buffer_unref(&mut self.device);
-        }
-    }
 }
 
 /// Parses the `NVR_TEST_PATTERN` developer setting: `<drm card>:<width>x<height>`.
@@ -227,19 +118,18 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     });
     let fps = config.fps.min(refresh.max(1));
 
-    // Field order matters: the texture registration must go before the
-    // OpenGL context does.
-    let mut compositor = Compositor::new(&card, width, height)?;
-    let cuda = Cuda::load()?;
-    let mut encoder = Encoder::new(config, width, height, fps)?;
-    let resource = cuda.register_texture(encoder.cuda_context, compositor.texture(), GL_TEXTURE_2D)?;
+    let known = Card::new(&card);
+    let size = video_size((width, height), known.is_integrated());
+    // The order matters: the encoder goes before the OpenGL context does.
+    let mut compositor = Compositor::new(&card, (width, height), size)?;
+    let mut encoder = Encoder::new(config, &known, &compositor, fps)?;
 
     let info = VideoInfo {
         params: encoder.params()?,
         fps,
         output: name.clone(),
-        height,
-        description: format!("{name} {width}x{height} at {fps} fps, {}", config.codec),
+        height: size.1,
+        description: format!("{name} {}x{} at {fps} fps, {}", size.0, size.1, config.codec),
     };
     if let Some(ready) = ready.take() {
         let _ = ready.send(Ok(info));
@@ -250,7 +140,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     // What the frame before this one held. `Shared::source` starts the same.
     let mut recorded = window::Source::Screen;
     let mut last_tick = -1i64;
-    let mut inputs = nvr_core::inputs::Overlay::new(width, height);
+    let mut inputs = nvr_core::inputs::Overlay::new(size.0, size.1);
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -336,7 +226,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 *shared.source.lock().unwrap() = source.clone();
                 recorded = source;
             }
-            encoder.encode(&cuda, resource, tick, |pts, key, data| {
+            encoder.encode(&mut compositor, tick, |pts, key, data| {
                 let packet = Packet { time_us: pts * 1_000_000 / fps as i64, pts, duration: 1, key, data: Arc::from(data) };
                 shared.ring.lock().unwrap().push_video(packet);
             })
@@ -345,6 +235,19 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             break;
         }
     }
-    cuda.unregister_texture(encoder.cuda_context, resource);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::video_size;
+
+    #[test]
+    fn integrated_graphics_record_no_more_than_1080_lines() {
+        assert_eq!(video_size((2560, 1440), false), (2560, 1440));
+        assert_eq!(video_size((2560, 1440), true), (1920, 1080));
+        assert_eq!(video_size((3440, 1440), true), (2580, 1080));
+        assert_eq!(video_size((2560, 1600), true), (1728, 1080));
+        assert_eq!(video_size((1366, 768), true), (1366, 768));
+    }
 }

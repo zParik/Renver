@@ -1,0 +1,246 @@
+//! Turns the composited picture into video on the graphics card: with NVENC
+//! on NVIDIA, and with VA-API on AMD and Intel. The picture never leaves the
+//! card's memory.
+
+use std::ffi::{CStr, CString, c_void};
+use std::ptr;
+
+use crate::card::Card;
+use crate::config::Config;
+use crate::cuda::Cuda;
+use crate::ffi::{self, check};
+use crate::gl::{Compositor, GL_TEXTURE_2D, Memory};
+use crate::mux::CodecParams;
+
+/// Seconds between keyframes. A clip can be up to this much longer than asked.
+const KEYFRAME_INTERVAL_SECS: u32 = 2;
+/// Pictures that VA-API gets memory for. The encoder works on two at a time.
+const SURFACES: i32 = 6;
+
+/// How the picture gets to the encoder.
+enum Way {
+    /// CUDA copies the OpenGL texture into a frame of NVENC.
+    Cuda { cuda: Cuda, context: *mut c_void, texture: *mut c_void },
+    /// OpenGL draws into the frame of VA-API itself.
+    Vaapi,
+}
+
+/// Has to be dropped before the compositor whose picture it encodes.
+pub struct Encoder {
+    context: *mut ffi::AVCodecContext,
+    frames: *mut ffi::AVBufferRef,
+    device: *mut ffi::AVBufferRef,
+    packet: *mut ffi::AVPacket,
+    way: Way,
+}
+
+impl Encoder {
+    /// An encoder for the pictures of `compositor`, which runs on `card`.
+    pub fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+        if card.uses_nvenc() {
+            return Self::nvenc(config, compositor, fps);
+        }
+        // The small encoder of Intel's graphics leaves nearly all of them to
+        // the game. Not every one has it.
+        let options: &[(&CStr, &CStr)] = &[(c"low_power", c"1")];
+        match Self::vaapi(config, card, compositor, fps, if card.is_intel() { options } else { &[] }) {
+            Err(_) if card.is_intel() => Self::vaapi(config, card, compositor, fps, &[]),
+            result => result,
+        }
+    }
+
+    fn nvenc(config: &Config, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+        let cuda = Cuda::load()?;
+        let mut encoder = Self::empty();
+        // SAFETY: FFmpeg objects are created, configured and checked in the
+        // order its API requires. `encoder` frees whatever exists on error.
+        unsafe {
+            check(
+                ffi::av_hwdevice_ctx_create(&mut encoder.device, ffi::AV_HWDEVICE_TYPE_CUDA, ptr::null(), ptr::null_mut(), 0),
+                "cannot open the NVIDIA GPU for encoding",
+            )?;
+            let device = (*encoder.device).data as *mut ffi::AVHWDeviceContext;
+            let context = (*((*device).hwctx as *mut ffi::AVCUDADeviceContext)).cuda_ctx;
+            // Same byte order as the GL_RGBA8 capture texture. NVENC converts
+            // it to YUV on the GPU.
+            encoder.make_frames(ffi::AV_PIX_FMT_CUDA, ffi::AV_PIX_FMT_RGB0, compositor.size(), 0)?;
+            encoder.open("nvenc", config, compositor.size(), fps, &[(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr")])?;
+            let texture = cuda.register_texture(context, compositor.texture(), GL_TEXTURE_2D)?;
+            encoder.way = Way::Cuda { cuda, context, texture };
+        }
+        Ok(encoder)
+    }
+
+    fn vaapi(config: &Config, card: &Card, compositor: &Compositor, fps: u32, options: &[(&CStr, &CStr)]) -> Result<Self, String> {
+        let node = card.render_node().ok_or("the graphics card has no node for encoding in /dev/dri")?;
+        let node = CString::new(node.into_os_string().into_encoded_bytes()).map_err(|_| "the graphics card's node has a strange name")?;
+        let mut encoder = Self::empty();
+        // SAFETY: as in `nvenc`.
+        unsafe {
+            check(
+                ffi::av_hwdevice_ctx_create(&mut encoder.device, ffi::AV_HWDEVICE_TYPE_VAAPI, node.as_ptr(), ptr::null_mut(), 0),
+                "cannot open the graphics card for encoding, its VA-API driver may be missing",
+            )?;
+            encoder.make_frames(ffi::AV_PIX_FMT_VAAPI, ffi::AV_PIX_FMT_NV12, compositor.size(), SURFACES)?;
+            encoder.open("vaapi", config, compositor.size(), fps, &[&[(c"rc_mode", c"VBR")], options].concat()).map_err(|error| {
+                format!("this graphics card cannot record {} video, try another codec ({error})", config.codec)
+            })?;
+        }
+        Ok(encoder)
+    }
+
+    fn empty() -> Self {
+        Self { context: ptr::null_mut(), frames: ptr::null_mut(), device: ptr::null_mut(), packet: ptr::null_mut(), way: Way::Vaapi }
+    }
+
+    /// Gets memory for `count` pictures on the card, or as it goes for 0.
+    ///
+    /// # Safety
+    /// `device` is open and there are no frames yet.
+    unsafe fn make_frames(&mut self, format: ffi::AVPixelFormat, inside: ffi::AVPixelFormat, size: (u32, u32), count: i32) -> Result<(), String> {
+        // SAFETY: the caller vouches for the device, and the result is checked
+        // before it is used.
+        unsafe {
+            self.frames = ffi::av_hwframe_ctx_alloc(self.device);
+            if self.frames.is_null() {
+                return Err("out of memory".to_string());
+            }
+            let frames = (*self.frames).data as *mut ffi::AVHWFramesContext;
+            (*frames).format = format;
+            (*frames).sw_format = inside;
+            (*frames).width = size.0 as i32;
+            (*frames).height = size.1 as i32;
+            (*frames).initial_pool_size = count;
+            check(ffi::av_hwframe_ctx_init(self.frames), "cannot allocate GPU frames")?;
+        }
+        Ok(())
+    }
+
+    /// Opens the encoder of the configured codec that `family` has.
+    ///
+    /// # Safety
+    /// `frames` are there and the encoder is not open yet.
+    unsafe fn open(&mut self, family: &str, config: &Config, size: (u32, u32), fps: u32, options: &[(&CStr, &CStr)]) -> Result<(), String> {
+        let name = CString::new(format!("{}_{family}", config.codec)).unwrap();
+        // SAFETY: the caller vouches for the frames, and FFmpeg's objects are
+        // configured and checked in the order its API requires.
+        unsafe {
+            let codec = ffi::avcodec_find_encoder_by_name(name.as_ptr());
+            if codec.is_null() {
+                return Err(format!("this FFmpeg build has no {} encoder", name.to_string_lossy()));
+            }
+            self.context = ffi::avcodec_alloc_context3(codec);
+            let context = self.context;
+            let bit_rate = config.bitrate_mbps as i64 * 1_000_000;
+            (*context).width = size.0 as i32;
+            (*context).height = size.1 as i32;
+            (*context).time_base = ffi::AVRational { num: 1, den: fps as i32 };
+            (*context).framerate = ffi::AVRational { num: fps as i32, den: 1 };
+            (*context).pix_fmt = (*((*self.frames).data as *mut ffi::AVHWFramesContext)).format;
+            (*context).hw_frames_ctx = ffi::av_buffer_ref(self.frames);
+            (*context).gop_size = (fps * KEYFRAME_INTERVAL_SECS) as i32;
+            (*context).max_b_frames = 0;
+            (*context).bit_rate = bit_rate;
+            (*context).rc_max_rate = bit_rate * 3 / 2;
+            (*context).rc_buffer_size = (bit_rate * 2).min(i32::MAX as i64) as i32;
+            // MP4 needs the stream headers up front, not inside the packets.
+            (*context).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+            if (*context).pix_fmt == ffi::AV_PIX_FMT_VAAPI {
+                // What `Compositor::convert` writes.
+                (*context).color_range = ffi::AVCOL_RANGE_MPEG;
+                (*context).colorspace = ffi::AVCOL_SPC_BT709;
+                (*context).color_primaries = ffi::AVCOL_PRI_BT709;
+                (*context).color_trc = ffi::AVCOL_TRC_BT709;
+            }
+            for (key, value) in options {
+                check(ffi::av_opt_set((*context).priv_data, key.as_ptr(), value.as_ptr(), 0), "cannot configure encoder")?;
+            }
+            check(ffi::avcodec_open2(context, codec, ptr::null_mut()), &format!("cannot start the encoder {}", name.to_string_lossy()))?;
+            self.packet = ffi::av_packet_alloc();
+        }
+        Ok(())
+    }
+
+    pub fn params(&self) -> Result<CodecParams, String> {
+        // SAFETY: `context` was opened in `new` and lives as long as `self`.
+        unsafe { CodecParams::from_context(self.context) }
+    }
+
+    /// Encodes what `compositor` holds as frame number `pts` and hands every
+    /// finished packet to `sink`.
+    pub fn encode(&mut self, compositor: &mut Compositor, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        // SAFETY: the frame comes from this encoder's own pool, so its buffer
+        // has the size the copy assumes. Packets are only read while valid.
+        unsafe {
+            let mut frame = ffi::av_frame_alloc();
+            let result: Result<(), String> = (|| {
+                check(ffi::av_hwframe_get_buffer(self.frames, frame, 0), "cannot get a GPU frame")?;
+                match &self.way {
+                    Way::Cuda { cuda, context, texture } => cuda.copy_texture(
+                        *context,
+                        *texture,
+                        (*frame).data[0] as u64,
+                        (*frame).linesize[0] as usize,
+                        (*self.context).width as usize * 4,
+                        (*self.context).height as usize,
+                    )?,
+                    // VA-API keeps the number of the surface in place of a
+                    // pointer.
+                    Way::Vaapi => compositor.convert((*frame).data[3] as usize, |import| with_memory(frame, import))?,
+                }
+                (*frame).pts = pts;
+                check(ffi::avcodec_send_frame(self.context, frame), "encoder rejected a frame")?;
+                Ok(())
+            })();
+            ffi::av_frame_free(&mut frame);
+            result?;
+
+            ffi::drain(self.context, self.packet, "encoder failed", |packet, data| sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data))
+        }
+    }
+}
+
+/// Tells `import` where the brightness and the colors of the VA-API picture
+/// `frame` are. The descriptors in it are open only during the call.
+///
+/// # Safety
+/// `frame` holds a surface of VA-API.
+unsafe fn with_memory<T>(frame: *const ffi::AVFrame, import: impl FnOnce([Memory; 2]) -> Result<T, String>) -> Result<T, String> {
+    // SAFETY: the caller vouches for the frame. The description belongs to
+    // `mapped` and is only read while that lives.
+    unsafe {
+        let mut mapped = ffi::av_frame_alloc();
+        let result = (|| {
+            (*mapped).format = ffi::AV_PIX_FMT_DRM_PRIME as i32;
+            let access = ffi::AV_HWFRAME_MAP_READ | ffi::AV_HWFRAME_MAP_WRITE | ffi::AV_HWFRAME_MAP_DIRECT;
+            check(ffi::av_hwframe_map(mapped, frame, access as i32), "the graphics driver does not share its pictures")?;
+            let picture = &*((*mapped).data[0] as *const ffi::AVDRMFrameDescriptor);
+            let layers = &picture.layers[..picture.nb_layers as usize];
+            let mut planes = layers.iter().flat_map(|layer| &layer.planes[..layer.nb_planes as usize]).map(|plane| {
+                let object = &picture.objects[plane.object_index as usize];
+                Memory { fd: object.fd, offset: plane.offset, pitch: plane.pitch, modifier: object.format_modifier }
+            });
+            match (planes.next(), planes.next(), planes.next()) {
+                (Some(brightness), Some(colors), None) => import([brightness, colors]),
+                _ => Err("the graphics driver keeps its pictures in an unknown way".to_string()),
+            }
+        })();
+        ffi::av_frame_free(&mut mapped);
+        result
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        if let Way::Cuda { cuda, context, texture } = &self.way {
+            cuda.unregister_texture(*context, *texture);
+        }
+        // SAFETY: each pointer is either null or owned by this struct.
+        unsafe {
+            ffi::av_packet_free(&mut self.packet);
+            ffi::avcodec_free_context(&mut self.context);
+            ffi::av_buffer_unref(&mut self.frames);
+            ffi::av_buffer_unref(&mut self.device);
+        }
+    }
+}

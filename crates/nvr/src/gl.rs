@@ -3,6 +3,8 @@
 //!
 //! The texture keeps the top row of the screen in its first memory row, so the
 //! encoder can read it without a flip.
+//! The encoders of AMD and Intel want brightness and colors apart, and get them
+//! drawn into their own memory.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -35,6 +37,9 @@ const EGL_DMA_BUF_PLANE: [[isize; 5]; 4] = [
 ];
 
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+/// `R8  ` and `GR88`: one byte, and two bytes, for each pixel.
+const NV12_PLANES: [u32; 2] = [u32::from_le_bytes(*b"R8  "), u32::from_le_bytes(*b"GR88")];
+
 const GL_RGBA8: i32 = 0x8058;
 const GL_BGRA: u32 = 0x80E1;
 const GL_RGBA: u32 = 0x1908;
@@ -91,6 +96,7 @@ unsafe extern "C" {
     fn glDisable(cap: u32);
     fn glBlendFunc(src: u32, dst: u32);
     fn glFlush();
+    fn glFinish();
     fn glCreateShader(kind: u32) -> u32;
     fn glShaderSource(shader: u32, count: i32, strings: *const *const c_char, lengths: *const i32);
     fn glCompileShader(shader: u32);
@@ -130,6 +136,21 @@ void main() {
 }
 ";
 
+/// Writes the brightness of a pixel, or its two color values, the way HD video
+/// has them (BT.709, 16 to 235 and 16 to 240).
+const CONVERT_SHADER: &str = "#version 330 core
+uniform sampler2D tex;
+uniform float colors;
+in vec2 uv;
+out vec4 result;
+void main() {
+    vec3 texel = texture(tex, uv).rgb;
+    float bright = dot(texel, vec3(0.2126, 0.7152, 0.0722));
+    vec2 rest = vec2(texel.b - bright, texel.r - bright) / vec2(1.8556, 1.5748);
+    result = colors > 0.5 ? vec4((128.0 + 224.0 * rest) / 255.0, 0.0, 1.0) : vec4((16.0 + 219.0 * bright) / 255.0, 0.0, 0.0, 1.0);
+}
+";
+
 /// Looks up an EGL or GL extension function.
 ///
 /// # Safety
@@ -160,6 +181,44 @@ fn compile(kind: u32, source: &str) -> Result<u32, String> {
         }
         Ok(shader)
     }
+}
+
+/// Makes a program from the vertex shader and `fragment`.
+///
+/// # Safety
+/// An OpenGL context is current.
+unsafe fn link(fragment: &str) -> Result<u32, String> {
+    // SAFETY: the caller vouches for the context.
+    unsafe {
+        let program = glCreateProgram();
+        glAttachShader(program, compile(GL_VERTEX_SHADER, VERTEX_SHADER)?);
+        glAttachShader(program, compile(GL_FRAGMENT_SHADER, fragment)?);
+        glLinkProgram(program);
+        let mut ok = 0;
+        glGetProgramiv(program, GL_LINK_STATUS, &mut ok);
+        if ok == 0 {
+            return Err("shader link failed".to_string());
+        }
+        Ok(program)
+    }
+}
+
+/// Where one part of an encoder's picture is in the card's memory.
+pub struct Memory {
+    pub fd: i32,
+    pub offset: isize,
+    pub pitch: isize,
+    pub modifier: u64,
+}
+
+/// A picture of the encoder that OpenGL can draw into: its brightness, and its
+/// colors at half the size.
+struct Target {
+    /// The encoder's number for it.
+    id: usize,
+    images: [EglImage; 2],
+    textures: [u32; 2],
+    framebuffers: [u32; 2],
 }
 
 /// True when the DRM format carries an alpha channel (`AR24`, `AB30`, `RA24`...).
@@ -218,7 +277,7 @@ unsafe fn smooth_texture() {
     }
 }
 
-/// Draws the planes of one output into a texture that CUDA can read.
+/// Draws the planes of one output into a texture, for the encoder.
 pub struct Compositor {
     display: EglDisplay,
     context: EglContext,
@@ -230,17 +289,24 @@ pub struct Compositor {
     dst: i32,
     src: i32,
     opaque: i32,
-    width: u32,
-    height: u32,
+    program: u32,
+    /// Size of the screen that the planes are on.
+    space: (u32, u32),
+    /// Size of the texture, and so of the video.
+    size: (u32, u32),
+    /// The program that `convert` draws with, once it was needed.
+    converter: Option<(u32, i32)>,
+    targets: Vec<Target>,
     imports: Vec<Import>,
     frame: u64,
 }
 
 impl Compositor {
     /// Creates a context on the GPU that owns DRM node `card` and makes it
-    /// current on the calling thread. All later calls must come from that
+    /// current on the calling thread. A screen of `space` pixels becomes a
+    /// picture of `size` pixels. All later calls must come from that
     /// thread.
-    pub fn new(card: &str, width: u32, height: u32) -> Result<Self, String> {
+    pub fn new(card: &str, space: (u32, u32), size: (u32, u32)) -> Result<Self, String> {
         // SAFETY: every pointer handed to EGL and GL below is valid for the
         // duration of the call, and the extension function types match the
         // EGL_EXT_device_base and GL_OES_EGL_image specifications.
@@ -299,12 +365,16 @@ impl Compositor {
                 dst: 0,
                 src: 0,
                 opaque: 0,
-                width,
-                height,
+                program: 0,
+                space,
+                size,
+                converter: None,
+                targets: Vec::new(),
                 imports: Vec::new(),
                 frame: 0,
             };
 
+            let (width, height) = size;
             glGenTextures(1, &mut compositor.texture);
             glBindTexture(GL_TEXTURE_2D, compositor.texture);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width as i32, height as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
@@ -318,15 +388,8 @@ impl Compositor {
             }
             glViewport(0, 0, width as i32, height as i32);
 
-            let program = glCreateProgram();
-            glAttachShader(program, compile(GL_VERTEX_SHADER, VERTEX_SHADER)?);
-            glAttachShader(program, compile(GL_FRAGMENT_SHADER, FRAGMENT_SHADER)?);
-            glLinkProgram(program);
-            let mut ok = 0;
-            glGetProgramiv(program, GL_LINK_STATUS, &mut ok);
-            if ok == 0 {
-                return Err("shader link failed".to_string());
-            }
+            let program = link(FRAGMENT_SHADER)?;
+            compositor.program = program;
             glUseProgram(program);
             compositor.dst = glGetUniformLocation(program, c"dst".as_ptr());
             compositor.src = glGetUniformLocation(program, c"src".as_ptr());
@@ -343,6 +406,105 @@ impl Compositor {
     /// OpenGL name of the composited texture.
     pub fn texture(&self) -> u32 {
         self.texture
+    }
+
+    /// Size of that texture.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Writes the picture into the encoder's picture `id`. When that is new,
+    /// `find` is asked to call its argument with the memory it is in.
+    pub fn convert(&mut self, id: usize, find: impl FnOnce(&mut dyn FnMut([Memory; 2]) -> Result<(), String>) -> Result<(), String>) -> Result<(), String> {
+        if !self.targets.iter().any(|target| target.id == id) {
+            find(&mut |memory| {
+                let target = self.target(id, memory)?;
+                self.targets.push(target);
+                Ok(())
+            })?;
+        }
+        let framebuffers = self.targets.iter().find(|target| target.id == id).map(|target| target.framebuffers).ok_or("the encoder's picture is not there")?;
+        // SAFETY: the context made current in `new` is still current on this
+        // thread, and everything drawn with belongs to it.
+        unsafe {
+            let (program, colors) = match self.converter {
+                Some(converter) => converter,
+                None => {
+                    let program = link(CONVERT_SHADER)?;
+                    glUseProgram(program);
+                    // All of the picture, over all of the target.
+                    glUniform4f(glGetUniformLocation(program, c"dst".as_ptr()), -1.0, -1.0, 1.0, 1.0);
+                    glUniform4f(glGetUniformLocation(program, c"src".as_ptr()), 0.0, 0.0, 1.0, 1.0);
+                    *self.converter.insert((program, glGetUniformLocation(program, c"colors".as_ptr())))
+                }
+            };
+            glUseProgram(program);
+            glBindTexture(GL_TEXTURE_2D, self.texture);
+            glDisable(GL_BLEND);
+            for (index, framebuffer) in framebuffers.into_iter().enumerate() {
+                let half = 1 << index;
+                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                glViewport(0, 0, self.size.0.div_ceil(half) as i32, self.size.1.div_ceil(half) as i32);
+                glUniform1f(colors, index as f32);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+            glViewport(0, 0, self.size.0 as i32, self.size.1 as i32);
+            glUseProgram(self.program);
+            // The encoder may only start once all of it is written.
+            glFinish();
+        }
+        Ok(())
+    }
+
+    /// Makes the encoder's picture in `memory` something to draw into.
+    fn target(&self, id: usize, memory: [Memory; 2]) -> Result<Target, String> {
+        let mut target = Target { id, images: [ptr::null_mut(); 2], textures: [0; 2], framebuffers: [0; 2] };
+        for (index, Memory { fd, offset, pitch, modifier }) in memory.into_iter().enumerate() {
+            let half = 1 << index;
+            let [fd_name, offset_name, pitch_name, modifier_lo, modifier_hi] = EGL_DMA_BUF_PLANE[0];
+            let mut attribs = vec![EGL_WIDTH, self.size.0.div_ceil(half) as isize, EGL_HEIGHT, self.size.1.div_ceil(half) as isize];
+            attribs.extend([EGL_LINUX_DRM_FOURCC_EXT, NV12_PLANES[index] as isize, fd_name, fd as isize, offset_name, offset, pitch_name, pitch]);
+            if modifier != MODIFIER_INVALID {
+                attribs.extend([modifier_lo, (modifier & 0xffff_ffff) as isize, modifier_hi, (modifier >> 32) as isize]);
+            }
+            attribs.push(EGL_NONE);
+            // SAFETY: the context is current, the attribute list is EGL_NONE
+            // terminated, and EGL keeps the memory without the descriptor.
+            let error = unsafe {
+                target.images[index] = eglCreateImage(self.display, ptr::null_mut(), EGL_LINUX_DMA_BUF_EXT, ptr::null_mut(), attribs.as_ptr());
+                if target.images[index].is_null() {
+                    Some(format!("EGL error {:#x}", eglGetError()))
+                } else {
+                    glGenTextures(1, &mut target.textures[index]);
+                    glBindTexture(GL_TEXTURE_2D, target.textures[index]);
+                    (self.image_target)(GL_TEXTURE_2D, target.images[index]);
+                    glGenFramebuffers(1, &mut target.framebuffers[index]);
+                    glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffers[index]);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.textures[index], 0);
+                    let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+                    glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+                    (status != GL_FRAMEBUFFER_COMPLETE).then(|| format!("GL status {status:#x}"))
+                }
+            };
+            if let Some(error) = error {
+                self.free(&target);
+                return Err(format!("cannot draw into the encoder's picture ({error})"));
+            }
+        }
+        Ok(target)
+    }
+
+    fn free(&self, target: &Target) {
+        // SAFETY: the handles belong to the target and are released once. A
+        // name of 0 is ignored.
+        unsafe {
+            glDeleteFramebuffers(2, target.framebuffers.as_ptr());
+            glDeleteTextures(2, target.textures.as_ptr());
+            for image in target.images.into_iter().filter(|image| !image.is_null()) {
+                eglDestroyImage(self.display, image);
+            }
+        }
     }
 
     /// Returns the texture for the buffer of `plane`, importing the buffer
@@ -392,12 +554,13 @@ impl Compositor {
         }
     }
 
-    /// Makes the next picture cover `size` pixels of the frame from `at` on.
+    /// Makes the next picture cover `size` pixels from `at` on, where the whole
+    /// frame has `whole` pixels.
     ///
     /// # Safety
     /// The context made in `new` is current on this thread.
-    unsafe fn place(&self, at: (f32, f32), size: (f32, f32)) {
-        let (width, height) = (self.width as f32, self.height as f32);
+    unsafe fn place(&self, whole: (u32, u32), at: (f32, f32), size: (f32, f32)) {
+        let (width, height) = (whole.0 as f32, whole.1 as f32);
         // SAFETY: the caller vouches for the context.
         unsafe {
             glUniform4f(
@@ -427,7 +590,7 @@ impl Compositor {
             // SAFETY: as above, and `texture` is a live texture of this context.
             unsafe {
                 glBindTexture(GL_TEXTURE_2D, texture);
-                self.place((meta.crtc_x as f32, meta.crtc_y as f32), (meta.crtc_w as f32, meta.crtc_h as f32));
+                self.place(self.space, (meta.crtc_x as f32, meta.crtc_y as f32), (meta.crtc_w as f32, meta.crtc_h as f32));
                 glUniform4f(
                     self.src,
                     meta.src_x as f32 / fb_width,
@@ -466,15 +629,16 @@ impl Compositor {
     /// Draws a moving test pattern instead of the screen. Used to check the
     /// encode path on machines where screen capture is not set up yet.
     pub fn draw_test_pattern(&mut self, frame: u64) {
-        let bar_width = (self.width / 8).max(1);
-        let x = (frame * 8 % (self.width - bar_width).max(1) as u64) as i32;
+        let (width, height) = self.size;
+        let bar_width = (width / 8).max(1);
+        let x = (frame * 8 % (width - bar_width).max(1) as u64) as i32;
         // SAFETY: the context made current in `new` is still current.
         unsafe {
             glClearColor(0.1, 0.2, 0.4, 1.0);
             glClear(GL_COLOR_BUFFER_BIT);
             glEnable(GL_SCISSOR_TEST);
             // Scissor row 0 is the first memory row, which is the top of the video.
-            glScissor(x, 0, bar_width as i32, (self.height / 4) as i32);
+            glScissor(x, 0, bar_width as i32, (height / 4) as i32);
             glClearColor(1.0, 0.8, 0.0, 1.0);
             glClear(GL_COLOR_BUFFER_BIT);
             glDisable(GL_SCISSOR_TEST);
@@ -501,7 +665,7 @@ impl nvr_core::inputs::Compositor for Compositor {
                 assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.0, size.1, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels.as_ptr().cast());
             }
-            self.place((at.0 as f32, at.1 as f32), (size.0 as f32, size.1 as f32));
+            self.place(self.size, (at.0 as f32, at.1 as f32), (size.0 as f32, size.1 as f32));
             glUniform4f(self.src, 0.0, 0.0, 1.0, 1.0);
             glUniform1f(self.opaque, 0.0);
             glEnable(GL_BLEND);
@@ -518,6 +682,9 @@ impl Drop for Compositor {
             for import in &self.imports {
                 glDeleteTextures(1, &import.texture);
                 eglDestroyImage(self.display, import.image);
+            }
+            for target in &self.targets {
+                self.free(target);
             }
             glDeleteFramebuffers(1, &self.framebuffer);
             glDeleteTextures(1, &self.texture);
