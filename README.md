@@ -84,9 +84,9 @@ Not tried yet:
 ## Windows (early test)
 
 Renver for Windows 10 (version 2004 or newer) and Windows 11 is new. It is
-tested on Windows 11 with an NVIDIA card. AMD and Intel graphics and Windows 10
-are not tested yet. Graphics that are part of the processor record 1080p at
-most. In PowerShell, without administrator rights:
+tested on Windows 11 with an NVIDIA card, and briefly with Intel graphics. AMD
+graphics and Windows 10 are not tested yet. Graphics that are part of the
+processor record 1080p at most. In PowerShell, without administrator rights:
 
 ```powershell
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex

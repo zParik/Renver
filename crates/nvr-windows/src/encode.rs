@@ -472,6 +472,8 @@ fn fill(frame: &Frame, size: (u32, u32), planes: [&[u8]; 2]) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     };
@@ -606,6 +608,107 @@ mod tests {
         assert_eq!(packets, 1);
     }
 
+    /// A texture as the capture hands one out.
+    fn picture(gpu: &Gpu, size: (u32, u32), pixels: &[u8]) -> ID3D11Texture2D {
+        assert_eq!(pixels.len(), (size.0 * size.1 * 4) as usize);
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: size.0 * 4, SysMemSlicePitch: 0 };
+        let mut texture = None;
+        // SAFETY: the data covers the whole texture as described.
+        unsafe { gpu.device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }.unwrap();
+        texture.unwrap()
+    }
+
+    /// Every frame has a grey of its own, so one that was drawn over before it
+    /// was encoded has the grey of another.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_graphics_card_encodes_every_frame_as_it_was_drawn() {
+        const SIZE: (u32, u32) = (1920, 1080);
+        const FRAMES: i64 = 150;
+        let grey = |pts: i64| (pts * 37 % 200 + 28) as u8;
+        let gpu = Gpu::open().unwrap();
+        println!("{:?} {}, driver {}, integrated: {}", gpu.kind, gpu.name, gpu.driver, gpu.integrated);
+        let mut scaler = Scaler::new(&gpu, SIZE).unwrap();
+        for codec in ["h264", "hevc"] {
+            let config = Config { codec: codec.to_string(), ..Config::default() };
+            let mut encoder = Encoder::new(&gpu, &config, SIZE, FPS).unwrap();
+            let (mut packets, mut slowest, mut all) = (Vec::new(), Duration::ZERO, Duration::ZERO);
+            for pts in 0..FRAMES {
+                let source = picture(&gpu, (64, 36), &[grey(pts), grey(pts), grey(pts), 255].repeat(64 * 36));
+                let start = Instant::now();
+                encoder
+                    .encode(pts, |target| scaler.draw(Some(&source), (64, 36), target), |pts, key, data| packets.push((pts, key, data.to_vec())))
+                    .unwrap();
+                // The first one waits for the encoder to start.
+                if pts > 0 {
+                    slowest = slowest.max(start.elapsed());
+                    all += start.elapsed();
+                }
+                std::thread::sleep(Duration::from_micros(16_000).saturating_sub(start.elapsed()));
+            }
+            let held = FRAMES as usize - packets.len();
+            println!("{codec}: {:?} a frame, {slowest:?} at most, {held} held back, {} bytes", all / (FRAMES as u32 - 1), packets.iter().map(|packet| packet.2.len()).sum::<usize>());
+            assert!(held < 10);
+            assert!(packets.iter().map(|packet| packet.0).eq(0..packets.len() as i64), "the numbers are not in order");
+            let keys: Vec<i64> = packets.iter().filter(|packet| packet.1).map(|packet| packet.0).collect();
+            assert_eq!(keys, [0, 120]);
+
+            let stream: Vec<Vec<u8>> = packets.into_iter().map(|packet| packet.2).collect();
+            let shades = shades(&encoder.params().unwrap(), &stream, SIZE);
+            assert_eq!(shades.len(), stream.len());
+            for (pts, shade) in shades.into_iter().enumerate() {
+                let wanted = 16 + i32::from(grey(pts as i64)) * 219 / 255;
+                for found in shade {
+                    assert!((found - wanted).abs() <= 4, "{codec} frame {pts}: {found} instead of {wanted}");
+                }
+            }
+        }
+    }
+
+    /// The brightness near the top, in the middle and near the bottom of every
+    /// frame of a video.
+    fn shades(params: &CodecParams, stream: &[Vec<u8>], size: (u32, u32)) -> Vec<[i32; 3]> {
+        let mut shades = Vec::new();
+        // SAFETY: as in `decode`. A decoded frame has a row for each of the
+        // lines that are looked at.
+        unsafe {
+            let codec = ffi::avcodec_find_decoder((*params.as_ptr()).codec_id);
+            let context = Context(ffi::avcodec_alloc_context3(codec));
+            check(ffi::avcodec_parameters_to_context(context.0, params.as_ptr()), "parameters").unwrap();
+            check(ffi::avcodec_open2(context.0, codec, ptr::null_mut()), "open").unwrap();
+            for data in stream.iter().map(Some).chain([None]) {
+                let packet = Packet(ffi::av_packet_alloc());
+                if let Some(data) = data {
+                    check(ffi::av_new_packet(packet.0, data.len() as i32), "packet").unwrap();
+                    ptr::copy_nonoverlapping(data.as_ptr(), (*packet.0).data, data.len());
+                }
+                check(ffi::avcodec_send_packet(context.0, packet.0), "send").unwrap();
+                loop {
+                    let frame = Frame::new().unwrap();
+                    if ffi::avcodec_receive_frame(context.0, frame.0) < 0 {
+                        break;
+                    }
+                    let frame = &*frame.0;
+                    assert_eq!((frame.width as u32, frame.height as u32), size);
+                    let at = |y: u32| i32::from(*frame.data[0].add(y as usize * frame.linesize[0] as usize + size.0 as usize / 2));
+                    shades.push([at(4), at(size.1 / 2), at(size.1 - 4)]);
+                }
+            }
+        }
+        shades
+    }
+
     /// A width that FFmpeg pads: a mistake with its line sizes shears the
     /// picture.
     #[test]
@@ -617,25 +720,11 @@ mod tests {
         let pixels: Vec<u8> = (0..SIZE.0 * SIZE.1)
             .flat_map(|i| if left(i % SIZE.0) { [255; 4] } else { [0, 0, 255, 255] })
             .collect();
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: SIZE.0,
-            Height: SIZE.1,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            ..Default::default()
-        };
-        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: SIZE.0 * 4, SysMemSlicePitch: 0 };
-        let mut source = None;
-        // SAFETY: the data covers the whole texture as described.
-        unsafe { gpu.device.CreateTexture2D(&desc, Some(&data), Some(&mut source)) }.unwrap();
+        let source = picture(&gpu, SIZE, &pixels);
 
         let mut stream = Vec::new();
         encoder
-            .encode(0, |target| scaler.draw(source.as_ref(), SIZE, target), |_, _, data| stream.extend_from_slice(data))
+            .encode(0, |target| scaler.draw(Some(&source), SIZE, target), |_, _, data| stream.extend_from_slice(data))
             .unwrap();
 
         let frame = decode(&encoder.params().unwrap(), &stream);
