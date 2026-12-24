@@ -404,7 +404,7 @@ impl Scene {
         self.hits.iter().find(|(_, rect)| rect.contains(x, y)).map(|(control, _)| *control)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     fn hit_of(&self, control: Control) -> Option<Rect> {
         self.hits.iter().find(|(other, _)| *other == control).map(|(_, rect)| *rect)
     }

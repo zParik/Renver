@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use nvr_windows::processes;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
 use windows::core::Owned;
 
@@ -142,6 +143,9 @@ pub fn bring_to_front(window: HWND) -> bool {
     unsafe {
         let (own, front) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
         let joined = front != 0 && front != own && AttachThreadInput(own, front, true).as_bool();
+        // Windows lets only the program that made the last input change the
+        // window in front. This input moves nothing.
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
         let _ = SetForegroundWindow(window);
         if joined {
             let _ = AttachThreadInput(own, front, false);

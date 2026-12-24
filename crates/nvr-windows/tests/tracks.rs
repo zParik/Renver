@@ -134,7 +134,10 @@ fn a_game_whose_parent_is_gone_is_not_in_the_track_of_its_launcher() {
     let game = loop {
         let processes = processes::list();
         let find = |name: &str| processes.iter().find(|process| process.exe.contains(folder.0.file_name().unwrap().to_str().unwrap()) && process.exe.ends_with(name));
-        if let (Some(game), None) = (find("game.exe"), find("stub.exe"))
+        // Windows tells only the name of a program that is just ending, not its
+        // folder.
+        let stub = processes.iter().any(|process| process.exe.ends_with("stub.exe"));
+        if let Some(game) = find("game.exe").filter(|_| !stub)
             && processes::windows().iter().any(|window| window.pid == game.pid)
         {
             let tree = Tree::new(&processes);

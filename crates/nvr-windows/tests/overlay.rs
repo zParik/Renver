@@ -3,6 +3,9 @@
 
 #![cfg(windows)]
 
+#[allow(dead_code)]
+mod common;
+
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -69,11 +72,9 @@ fn the_panel_covers_the_monitor_and_gives_the_keyboard_back() {
     // window is of this thread.
     let below = unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let below = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Below the panel"), WS_POPUP | WS_VISIBLE, 50, 50, 640, 360, None, None, None, None).unwrap();
-        let _ = SetForegroundWindow(below);
-        below
+        CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Below the panel"), WS_POPUP | WS_VISIBLE, 50, 50, 640, 360, None, None, None, None).unwrap()
     };
-    wait("the window of the test is in front", || in_front() == below);
+    wait("the window of the test is in front", || common::bring_to_front(below));
 
     let (panel, window) = open(below);
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
