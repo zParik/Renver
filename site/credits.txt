@@ -41,10 +41,37 @@ amp.png
   Licence:  CC0
   Source:   https://commons.wikimedia.org/wiki/File:Monochrome_amp_(Unsplash).jpg
 
+mic.png
+  Original: Microphone in Saarbrücken (Unsplash).jpg
+  Author:   Jens Kreuter jenskreuter
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Microphone_in_Saarbr%C3%BCcken_(Unsplash).jpg
+
+keys.png
+  Original: Piano time (Unsplash).jpg
+  Author:   Tadas Mikuckis tadasmikuckis
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Piano_time_(Unsplash).jpg
+
+The mark, icon.svg and icon.png
+===============================
+
+The outline of the horse is traced from a photograph of a bronze, and the
+lines inside it and the flying hair are drawn by hand.
+
+  Original: Galloping Horse MET DP-229-001.jpg
+  Bronze:   Francesco Fanelli (1590-1653)
+  Photo:    The Metropolitan Museum of Art
+  Licence:  CC0
+  Source:   https://commons.wikimedia.org/wiki/File:Galloping_Horse_MET_DP-229-001.jpg
+
 Video in site/media
 ===================
 
 The reel is cut from gameplay recorded by the project's author.
+
+panel.png, keys-standard.png and keys-custom.png are drawn by Renver's own
+code, the same that draws the settings panel and the input overlay.
 
 Typeface
 ========

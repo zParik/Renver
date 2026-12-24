@@ -220,6 +220,15 @@ kbd {
   margin: 1.75rem 0 1rem;
 }
 
+/* The systems it runs on, under the hero buttons. */
+.fits {
+  max-width: 36rem;
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.95rem;
+  text-wrap: balance;
+}
+
 /* Hero */
 
 /* The stage holds everything you read. The picture sits behind it. The
@@ -497,6 +506,19 @@ kbd {
   letter-spacing: -0.03em;
   line-height: 1;
   text-decoration: none;
+}
+
+/* The mark beside the name: a horse's head, black on pink. */
+.top .wordmark,
+.foot .wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.wordmark img {
+  width: 1.4em;
+  height: 1.4em;
 }
 
 .hero__copy {
@@ -942,6 +964,78 @@ input[type="range"]::-moz-range-thumb {
   color: var(--black);
 }
 
+/* Pictures that the program drew itself: the settings panel and the two
+   themes of the input overlay. They are shown as they are, on the black. */
+
+.shot {
+  margin-top: 2.25rem;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.shot img {
+  display: block;
+  width: min(100%, 67.25rem);
+  height: auto;
+}
+
+.themes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.25rem;
+  margin: 1.5rem 0;
+}
+
+.themes img {
+  flex: 1 1 15rem;
+  min-width: 0;
+  max-width: 27.5rem;
+  height: auto;
+}
+
+/* System picker. With the script, one system's steps show at a time. The
+   chosen pill is filled like the running choice in the settings panel. */
+
+.js .pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1.75rem 0 1.5rem;
+}
+
+.pick__tab {
+  padding: 0.5em 1.1em;
+  border: 1px solid var(--dim);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--white);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
+}
+
+.pick__tab:hover {
+  border-color: var(--white);
+}
+
+.pick__tab[aria-selected="true"] {
+  border-color: var(--pink-deep);
+  background: var(--pink-deep);
+}
+
+/* The pill names the system, so the heading is kept for screen readers only. */
+.js .pick__panel > h3 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .plain {
   max-width: var(--measure);
   margin: 0 0 1rem;
@@ -1003,6 +1097,17 @@ input[type="range"]::-moz-range-thumb {
     margin-left: 0;
   }
 
+  /* The panel stays large enough to read and scrolls sideways. */
+  .shot {
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
+  }
+
+  .shot img {
+    width: 46rem;
+    max-width: none;
+  }
+
   .hero__copy {
     padding-top: 2rem;
   }
@@ -1055,7 +1160,8 @@ input[type="range"]::-moz-range-thumb {
 /* Fingers need a larger target than a pointer does. */
 @media (pointer: coarse) {
   .btn--small,
-  .copy {
+  .copy,
+  .pick__tab {
     min-height: 2.75rem;
   }
 }

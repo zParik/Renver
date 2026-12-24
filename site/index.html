@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="6oEq_tf1xUqrzgPqAeHx71kW3eQKscvp-yzKYCR2a14" />
 <title>Renver: ShadowPlay-style instant replay for Linux gamers</title>
-<meta name="description" content="Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs and Hyprland.">
+<meta name="description" content="Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs on Arch, Debian, Ubuntu and Mint.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
 <meta property="og:title" content="Renver: ShadowPlay-style instant replay for Linux gamers">
@@ -25,7 +25,7 @@
   "@type": "SoftwareApplication",
   "name": "Renver",
   "alternateName": "nvr",
-  "description": "Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs and Hyprland.",
+  "description": "Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA GPUs on Arch, Debian, Ubuntu and Mint.",
   "url": "https://zparik.github.io/Renver/",
   "image": "https://zparik.github.io/Renver/social.png",
   "applicationCategory": "MultimediaApplication",
@@ -54,8 +54,11 @@
     "H.264, HEVC and AV1 encoding with NVENC",
     "Separate audio tracks for the game, Discord, the microphone and everything else",
     "Records the game's window only on Hyprland",
+    "Captures any window you pick on Hyprland",
+    "Registers its own hotkeys on Hyprland, KDE Plasma and GNOME",
     "Optional keyboard and mouse overlay in the clips",
-    "Optional small copies of clips for the upload limit of Discord"
+    "Optional small copies of clips for the upload limit of Discord",
+    "Packages for Arch Linux, Debian, Ubuntu and Linux Mint"
   ]
 }
 </script>
@@ -74,7 +77,7 @@
 
   <div class="hero__stage">
     <nav class="top" aria-label="Site">
-      <a class="wordmark" href="#top">Renver</a>
+      <a class="wordmark" href="#top"><img src="icon.svg" alt="" width="40" height="40">Renver</a>
       <ul>
         <li><a href="#install">Install</a></li>
         <li><a href="#how">How it works</a></li>
@@ -93,6 +96,7 @@
         <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases">Download <span data-version>0.1.9-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
+      <p class="fits">For Arch Linux, Debian, Ubuntu and Linux Mint with an NVIDIA card. Windows is an early test.</p>
     </div>
 
     <video class="reel-inline" id="reel-inline" muted loop playsinline preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
@@ -146,6 +150,13 @@
         <p>That stretch is written to an MP4, and a notification shows where it went. Recording stops about 10 seconds after the game closes.</p>
       </li>
     </ol>
+
+    <h3>Which games it picks up</h3>
+    <p>So far: War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and World War Z. Wallpaper Engine, SteamVR, Lossless Scaling, OBS Studio, Blender and 15 other tools that Steam lists as games do not start a recording.</p>
+
+    <h3>Any other window</h3>
+    <p>For a game started another way, or a browser, open the settings panel over that window and press "Capture until it closes". The clips then hold that window only. "Detect next time" has Renver capture it whenever it opens. Both need Hyprland.</p>
+    <p>On other desktops, set Record to All the time in the settings panel. That records the whole monitor.</p>
   </div>
 </section>
 
@@ -179,7 +190,22 @@
 
     <h3>Input overlay</h3>
     <p>Renver can draw the keys and mouse buttons you hold into the video, with a line that shows which way the mouse moves. It covers the left half of a keyboard and a mouse with five buttons and a wheel. Your screen does not show it.</p>
-    <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme. It is part of the picture, so it cannot be taken out of a saved clip. It needs the optional <a href="#key-reader">key reader</a>.</p>
+    <div class="themes">
+      <img src="media/keys-standard.png" alt="The input overlay in the Standard theme: W, Shift, Space and the left mouse button are held and shown in white." width="880" height="440" loading="lazy">
+      <img src="media/keys-custom.png" alt="The same overlay in the Custom theme, with the held inputs in pink." width="880" height="440" loading="lazy">
+    </div>
+    <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme: Standard, which is black and white, or Custom, which is pink on black. It is part of the picture, so it cannot be taken out of a saved clip. It needs the optional <a href="#key-reader">key reader</a>.</p>
+  </div>
+</section>
+
+<section class="band" id="panel">
+  <div class="band__text">
+    <h2>The settings panel</h2>
+    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay, small copies and both keys.</p>
+    <p>Buffer length, the input overlay, small copies and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
+  </div>
+  <div class="shot">
+    <img src="media/panel.png" alt="The settings panel while a game is recorded. Left column: Record, This window, Buffer length, Frame rate, Bitrate, Codec, Audio tracks and both keys. Right column: Input overlay with its place and theme, and Auto-compress with size, encoder and what happens to the original." width="2153" height="1689" loading="lazy">
   </div>
 </section>
 
@@ -193,21 +219,14 @@
 │   ├── Replay_2026-12-22_11-54-54.mp4
 │   └── Replay_2026-12-22_11-55-05.mp4
 ├── <b>Celeste</b>
-│   └── Replay_2026-12-23_20-41-17.mp4
+│   ├── Replay_2026-12-23_20-41-17.mp4
+│   └── Replay_2026-12-23_20-41-17_10MB.mp4
 └── <b>Desktop</b>
     └── Replay_2026-12-24_09-02-33.mp4</pre>
     <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Minecraft uses the name of its Prism Launcher instance. Clips saved while no game runs go to <code>Desktop</code>.</p>
-  </div>
-</section>
 
-<section class="band" id="compress">
-  <div class="band__text">
-    <h2>Clips that fit on Discord</h2>
-    <p>Turn on Auto-compress in the settings panel, and every clip that is too large gets a small copy that fits into 10, 50 or 500 MB. The copy goes next to the clip:</p>
-<pre class="tree">~/Videos/clips
-└── <b>Celeste</b>
-    ├── Replay_2026-12-23_20-41-17.mp4
-    └── Replay_2026-12-23_20-41-17_10MB.mp4</pre>
+    <h3 id="compress">Clips that fit on Discord</h3>
+    <p>Turn on Auto-compress in the settings panel, and every clip that is too large gets a small copy that fits into 10, 50 or 500 MB. The copy goes next to the clip, like the <code>_10MB</code> file in the Celeste folder above.</p>
     <ul class="plain">
       <li>Copies are made after you close the game.</li>
       <li>You choose whether the CPU or the GPU makes them, and whether the original is kept.</li>
@@ -222,10 +241,16 @@
   <img class="band__art" src="art/guitar-wire.png" alt="" width="1600" height="1067" loading="lazy">
   <div class="band__text">
     <h2>Install</h2>
-    <p>On Debian 12 and 13, Ubuntu 23.04 and newer, and Linux Mint 22, download <code>renver_<span data-version>0.1.9-alpha</span>_amd64.deb</code> from the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a> and install it with <code>sudo apt install ./renver_*_amd64.deb</code>. Recording on GNOME and KDE Plasma has not been tried yet.</p>
-    <p>For Fedora, openSUSE and others, take <code>renver-<span data-version>0.1.9-alpha</span>-x86_64-linux.tar.gz</code> and follow <a href="https://github.com/zParik/Renver#other-distributions">the README</a>.</p>
+    <div class="pick js-only" id="pick" role="tablist" aria-label="Your system">
+      <button type="button" class="pick__tab" role="tab" id="tab-arch" aria-controls="install-arch" aria-selected="true">Arch Linux</button>
+      <button type="button" class="pick__tab" role="tab" id="tab-debian" aria-controls="install-debian" aria-selected="false" tabindex="-1">Debian, Ubuntu, Mint</button>
+      <button type="button" class="pick__tab" role="tab" id="tab-windows" aria-controls="install-windows" aria-selected="false" tabindex="-1">Windows</button>
+      <button type="button" class="pick__tab" role="tab" id="tab-other" aria-controls="install-other" aria-selected="false" tabindex="-1">Other Linux</button>
+    </div>
 
-    <p>On Arch Linux, add the package repository once. Updates then come with <code>pacman -Syu</code>. <code>renver-setup</code> asks how you want it set up.</p>
+    <div class="pick__panel" id="install-arch">
+    <h3>Arch Linux</h3>
+    <p>Add the package repository once. Updates then come with <code>pacman -Syu</code>. <code>renver-setup</code> asks how you want it set up.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>pacman</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>curl -fsSLO https://zparik.github.io/Renver/renver.asc
@@ -236,12 +261,12 @@ sudo pacman -Syu renver
 renver-setup</code></pre>
     </div>
 
-    <p>Or without the repository: on Arch Linux with Hyprland, one command does every step below. It asks before it writes to your Hyprland config. It also asks whether to install the key reader for the input overlay, and the default answer is no.</p>
+    <p>Or without the repository: on Arch Linux with Hyprland, one command does every step below. It checks the SHA-256 of the download and asks before it writes to your Hyprland config. It also asks whether to install the key reader for the input overlay, and the default answer is no.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Installer</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>curl -fsSL https://zparik.github.io/Renver/install.sh | bash</code></pre>
     </div>
-    <p>Read <a href="install.sh">the script</a> first if you like. The same line with <code>uninstall.sh</code> removes Renver again. Or do the steps by hand:</p>
+    <p>Read <a href="install.sh">the script</a> first if you like. If GitHub's program <code>gh</code> is installed, the script also checks that GitHub built the download from this repository. The same line with <code>uninstall.sh</code> removes Renver again. Or do the steps by hand:</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
@@ -252,8 +277,49 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
 sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
     </div>
+    </div>
 
-    <h3>Run it</h3>
+    <div class="pick__panel" id="install-debian">
+    <h3>Debian, Ubuntu and Linux Mint</h3>
+    <p>One package is for Debian 12 and 13, Ubuntu 23.04 and newer, and Linux Mint 22. It needs an NVIDIA card with NVIDIA's own driver. Download <code>renver_<span data-version>0.1.9-alpha</span>_amd64.deb</code> from the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>, then run this in the folder you saved it to:</p>
+    <div class="cmd">
+      <div class="cmd__bar"><span>apt</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>sudo apt install ./renver_*_amd64.deb</code></pre>
+    </div>
+    <p>Renver starts when you log in the next time, or at once with <code>nvr daemon</code>. For the input overlay, also install the <code>renver-input-helper</code> package from the same release. It holds the <a href="#key-reader">key reader</a>.</p>
+    <p><code>sudo apt remove renver</code> uninstalls it. Your clips and settings stay. Recording on GNOME and KDE Plasma has not been tried yet.</p>
+    </div>
+
+    <div class="pick__panel" id="install-windows">
+    <h3>Windows</h3>
+    <p>Renver for Windows 10 (version 2004 or newer) and Windows 11 is an early test. It is tested on Windows 11 with an NVIDIA card. AMD cards and Windows 10 are not tested yet. Run this in PowerShell, without administrator rights:</p>
+    <div class="cmd">
+      <div class="cmd__bar"><span>PowerShell</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex</code></pre>
+    </div>
+    <p>The same line updates it. <kbd>Ctrl</kbd>+<kbd>F10</kbd> saves a clip and <kbd>Ctrl</kbd>+<kbd>F9</kbd> opens the settings over the game. Uninstall it under Settings &gt; Apps. Your clips and settings stay.</p>
+    <p>Read <a href="https://github.com/zParik/Renver/blob/main/packaging/windows/install.ps1">the script</a> first if you like. It checks the download against the SHA-256 published with the release.</p>
+    </div>
+
+    <div class="pick__panel" id="install-other">
+    <h3>Other distributions</h3>
+    <p>For Fedora, openSUSE and others there is one archive, <code>renver-<span data-version>0.1.9-alpha</span>-x86_64-linux.tar.gz</code>, in the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>. It needs an NVIDIA card, glibc 2.36 or newer and PipeWire 0.3.65 or newer. Run this in the folder you saved it to:</p>
+    <div class="cmd">
+      <div class="cmd__bar"><span>Any distribution</span><button type="button" class="copy js-only">Copy</button></div>
+<pre><code>tar -xzf renver-<span data-version>0.1.9-alpha</span>-x86_64-linux.tar.gz
+cd renver-<span data-version>0.1.9-alpha</span>-x86_64-linux
+sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
+    </div>
+    <p>The programs were started on Fedora and openSUSE Tumbleweed. Recording has only been done on Arch Linux. Small copies need <code>ffmpeg</code> with x264, and <a href="https://github.com/zParik/Renver#other-distributions">the README</a> says where Fedora and openSUSE get it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band band--art-right" id="run">
+  <img class="band__art" src="art/mic.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__text">
+    <h2>Run it on Linux</h2>
     <p>Start the daemon with your session. On Hyprland it registers two keys while it runs: <kbd>Alt</kbd>+<kbd>F10</kbd> saves a clip and <kbd>Alt</kbd>+<kbd>Z</kbd> opens the settings panel. KDE Plasma and GNOME get the same keys, except that the save key on GNOME is <kbd>Ctrl</kbd>+<kbd>F10</kbd>.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>hyprland.conf</span><button type="button" class="copy js-only">Copy</button></div>
@@ -261,11 +327,13 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
     </div>
     <p>On other compositors, bind <code>nvr save</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
 
-    <h3>The settings panel</h3>
-    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay, small copies and both keys.</p>
-    <p>Buffer length, the input overlay, small copies and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
+  </div>
+</section>
 
-    <h3>What it needs</h3>
+<section class="band band--art-left" id="needs">
+  <img class="band__art" src="art/keys.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__text">
+    <h2>What the Linux version needs</h2>
     <ul class="plain">
       <li>An NVIDIA GPU with the proprietary driver.</li>
       <li>A Wayland compositor that drives the display through KMS.</li>
@@ -285,12 +353,14 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
   <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
   <div class="band__text">
     <h2>Status</h2>
-    <p>Version <span data-version>0.1.9-alpha</span>. It has run on one machine: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <p>Version <span data-version>0.1.9-alpha</span>. The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
     <ul class="plain">
-      <li>NVIDIA only. AMD and Intel support is planned and not written.</li>
+      <li>The settings panel and the hotkeys have also run on KDE Plasma 5.27 and 6.8 and on GNOME 46. Recording has not been tried there.</li>
+      <li>The Windows version is tested on Windows 11 with an NVIDIA card. AMD cards and Windows 10 are not tested yet.</li>
+      <li>The Linux version needs an NVIDIA card. AMD and Intel support is planned and not written.</li>
+      <li>Recording one window works on Hyprland only. Other desktops record the whole monitor.</li>
       <li>No drop in frame rate has been noticed in games. It has not been benchmarked.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
-      <li>Games started outside Steam, Heroic, Lutris and Prism Launcher are not detected. Open the settings panel in such a game and press "Capture until it closes", or "Detect next time" to have it captured whenever it opens (both Hyprland only), or set Record to All the time in the settings panel or run <code>nvr daemon --always</code>.</li>
     </ul>
     <p class="actions">
       <a class="btn" href="https://github.com/zParik/Renver/issues">Report a problem</a>
@@ -302,7 +372,7 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
 </main>
 
 <footer class="foot">
-  <a class="wordmark" href="#top">Renver</a>
+  <a class="wordmark" href="#top"><img src="icon.svg" alt="" width="40" height="40">Renver</a>
   <p>Free software under the GPL, version 3 or later. Set in Archivo. Photographs are CC0, from Wikimedia Commons.</p>
   <ul>
     <li><a href="https://github.com/zParik/Renver">Source</a></li>

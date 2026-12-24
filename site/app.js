@@ -1,4 +1,4 @@
-// Renver site: the replay buffer demo, copy buttons, and the newest release.
+// Renver site: the replay buffer demo, the system picker, copy buttons, and the newest release.
 
 document.documentElement.classList.add("js");
 
@@ -83,6 +83,59 @@ for (const button of document.querySelectorAll(".copy")) {
       button.classList.remove("is-done");
     }, 1600);
   });
+}
+
+// --- System picker ----------------------------------------------------------
+// Without the script every system's steps show, one under the other. With it,
+// the pills choose one. The first choice follows the visitor's system where the
+// browser names it, and a link such as #install-windows opens that one.
+
+const tabs = [...document.querySelectorAll(".pick__tab")];
+const panelOf = (tab) => document.getElementById(tab.getAttribute("aria-controls"));
+
+function choose(chosen, focus) {
+  for (const tab of tabs) {
+    const on = tab === chosen;
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+    panelOf(tab).hidden = !on;
+  }
+  if (focus) {
+    chosen.focus();
+  }
+}
+
+if (tabs.length) {
+  for (const [index, tab] of tabs.entries()) {
+    const panel = panelOf(tab);
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    tab.addEventListener("click", () => choose(tab));
+    tab.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      const to = step ? (index + step + tabs.length) % tabs.length : { Home: 0, End: tabs.length - 1 }[event.key];
+      if (to !== undefined) {
+        event.preventDefault();
+        choose(tabs[to], true);
+      }
+    });
+  }
+  const linked = () => tabs.find((tab) => `#${tab.getAttribute("aria-controls")}` === location.hash);
+  const agent = navigator.userAgent;
+  const guess = /Windows/.test(agent) ? "tab-windows" : /Ubuntu|Debian|Mint/.test(agent) ? "tab-debian" : "tab-arch";
+  // A hidden panel is no scroll target, so the page goes to the pills instead.
+  const follow = () => {
+    const tab = linked();
+    if (tab) {
+      choose(tab);
+      document.getElementById("pick").scrollIntoView();
+    }
+    return tab;
+  };
+  if (!follow()) {
+    choose(document.getElementById(guess));
+  }
+  addEventListener("hashchange", follow);
 }
 
 // --- Newest release ---------------------------------------------------------
