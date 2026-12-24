@@ -6,6 +6,7 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Value};
 
 use crate::keys::Combo;
+use crate::overlay::canvas::{BLACK, Color, GREY, LINE, PINK, WHITE};
 
 /// One audio track of a clip.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -58,7 +59,7 @@ impl Track {
 pub enum Theme {
     /// Black and white.
     Standard,
-    /// Pink on black, like the settings panel.
+    /// The colours of the config file, pink like the settings panel at first.
     Custom,
 }
 
@@ -72,6 +73,25 @@ impl Theme {
             Theme::Custom => "custom",
         }
     }
+}
+
+/// What the input overlay is painted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colors {
+    /// A key that is held, and its letter.
+    pub held: Color,
+    pub held_letter: Color,
+    /// The outline of a key that is not held, and its letter.
+    pub idle: Color,
+    pub letter: Color,
+    /// What is held on the mouse, and where the mouse goes.
+    pub mouse: Color,
+    /// The wheel at rest.
+    pub wheel: Color,
+}
+
+impl Colors {
+    pub const STANDARD: Self = Self { held: WHITE, held_letter: BLACK, idle: WHITE, letter: WHITE, mouse: WHITE, wheel: BLACK };
 }
 
 /// What makes the small copy of a clip.
@@ -131,6 +151,12 @@ pub struct Config {
     pub input_overlay_position: [u8; 2],
     /// Its colours: `standard` or `custom`.
     pub input_overlay_theme: Theme,
+    /// The colours of `custom`, as [`Colors`] explains them.
+    pub input_overlay_color_held: Color,
+    pub input_overlay_color_held_letter: Color,
+    pub input_overlay_color_idle: Color,
+    pub input_overlay_color_letter: Color,
+    pub input_overlay_color_mouse: Color,
     /// Make a small copy of every saved clip.
     pub compress: bool,
     /// Largest size of that copy in megabytes: one of `COMPRESS_SIZES`.
@@ -223,6 +249,11 @@ impl Default for Config {
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_theme: Theme::Standard,
+            input_overlay_color_held: PINK,
+            input_overlay_color_held_letter: BLACK,
+            input_overlay_color_idle: GREY,
+            input_overlay_color_letter: WHITE,
+            input_overlay_color_mouse: PINK,
             compress: false,
             compress_size_mb: 10,
             compress_encoder: Encoder::Cpu,
@@ -334,8 +365,23 @@ impl Config {
     }
 
     /// Where the input overlay goes and its colours, if it is on.
-    pub fn input_overlay(&self) -> Option<([u8; 2], Theme)> {
-        self.input_overlay.then_some((self.input_overlay_position, self.input_overlay_theme))
+    pub fn input_overlay(&self) -> Option<([u8; 2], Colors)> {
+        self.input_overlay.then_some((self.input_overlay_position, self.colors()))
+    }
+
+    /// The colours of the chosen theme.
+    pub fn colors(&self) -> Colors {
+        match self.input_overlay_theme {
+            Theme::Standard => Colors::STANDARD,
+            Theme::Custom => Colors {
+                held: self.input_overlay_color_held,
+                held_letter: self.input_overlay_color_held_letter,
+                idle: self.input_overlay_color_idle,
+                letter: self.input_overlay_color_letter,
+                mouse: self.input_overlay_color_mouse,
+                wheel: LINE,
+            },
+        }
     }
 
     /// True when `record` asks for recording all the time.
@@ -361,7 +407,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 16] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 21] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -375,6 +421,11 @@ impl Config {
             ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
             ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
             ("input_overlay_theme", Value::from(self.input_overlay_theme.key()), Scope::InPlace),
+            ("input_overlay_color_held", Value::from(self.input_overlay_color_held.to_string()), Scope::InPlace),
+            ("input_overlay_color_held_letter", Value::from(self.input_overlay_color_held_letter.to_string()), Scope::InPlace),
+            ("input_overlay_color_idle", Value::from(self.input_overlay_color_idle.to_string()), Scope::InPlace),
+            ("input_overlay_color_letter", Value::from(self.input_overlay_color_letter.to_string()), Scope::InPlace),
+            ("input_overlay_color_mouse", Value::from(self.input_overlay_color_mouse.to_string()), Scope::InPlace),
             ("compress", Value::from(self.compress), Scope::InPlace),
             ("compress_size_mb", Value::from(self.compress_size_mb as i64), Scope::InPlace),
             ("compress_encoder", Value::from(self.compress_encoder.key()), Scope::InPlace),
@@ -410,6 +461,9 @@ impl Config {
         if scope != Scope::Mode {
             (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
             (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
+            (expected.input_overlay_color_held, expected.input_overlay_color_held_letter) = (self.input_overlay_color_held, self.input_overlay_color_held_letter);
+            (expected.input_overlay_color_idle, expected.input_overlay_color_letter) = (self.input_overlay_color_idle, self.input_overlay_color_letter);
+            expected.input_overlay_color_mouse = self.input_overlay_color_mouse;
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
             (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
         }
@@ -548,7 +602,7 @@ mod tests {
     fn the_input_overlay_is_off_until_asked_for_and_changes_in_place() {
         let config = Config::default();
         assert_eq!(config.input_overlay(), None);
-        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(([2, 97], Theme::Standard)));
+        assert_eq!(Config::parse("input_overlay = true").unwrap().input_overlay(), Some(([2, 97], Colors::STANDARD)));
         assert!(Config::parse("input_overlay_theme = \"neon\"").is_err());
         assert!(Config::parse("input_overlay_position = [0, 101]").unwrap_err().starts_with("input_overlay_position"));
         let on = Config { input_overlay: true, input_overlay_position: [50, 0], input_overlay_theme: Theme::Custom, ..config.clone() };
@@ -557,6 +611,20 @@ mod tests {
         assert_eq!(written, "# mine\nfps = 30\ninput_overlay = true\ninput_overlay_position = [50, 0]\ninput_overlay_theme = \"custom\"\n");
         // Nothing about it is written while it is off and was never named.
         assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("input_overlay"));
+    }
+
+    #[test]
+    fn the_colours_of_the_input_overlay_are_those_of_the_file() {
+        let config = Config::parse("input_overlay_theme = \"custom\"\ninput_overlay_color_held = \"#00FF7f\" # green").unwrap();
+        assert_eq!((config.colors().held, config.colors().mouse), (Color(0x00ff7f), PINK));
+        assert_eq!(Config { input_overlay_theme: Theme::Standard, ..config.clone() }.colors(), Colors::STANDARD);
+        for wrong in ["green", "#0f0", "#00ff7g", "00ff7f", "#+0ff7f"] {
+            let error = Config::parse(&format!("input_overlay_color_idle = \"{wrong}\"")).unwrap_err();
+            assert!(error.contains("a colour is written like"), "{error}");
+        }
+        let blue = Config { input_overlay_color_held: Color(0x0000ff), ..config };
+        let written = blue.merged_into("input_overlay_theme = \"custom\"\ninput_overlay_color_held = \"#00FF7f\" # mine\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "input_overlay_theme = \"custom\"\ninput_overlay_color_held = \"#0000ff\" # mine\n");
     }
 
     #[test]

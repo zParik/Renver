@@ -306,11 +306,11 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             }
             let overlay = *shared.input_overlay.lock().unwrap();
             let problem = inputs.follow(overlay.is_some(), inputs::Reader::start);
-            if let (Some((position, theme)), true) = (overlay, drawn) {
+            if let (Some((position, colors)), true) = (overlay, drawn) {
                 // The picture of a window is from a moment ago, and the overlay
                 // shows what was held then.
                 let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
-                inputs.draw(&mut compositor, position, theme, taken);
+                inputs.draw(&mut compositor, position, colors, taken);
             }
             let mut told = shared.input_problem.lock().unwrap();
             if *told != problem {

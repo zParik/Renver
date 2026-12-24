@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::audio;
-use crate::config::{Config, Theme, Track};
+use crate::config::{Colors, Config, Track};
 use crate::mux::{self, CodecParams};
 use crate::ring::Ring;
 use nvr_core::files::free_path;
@@ -27,7 +27,7 @@ pub struct Shared {
     pub aim: Mutex<Aim>,
     /// Where the input overlay goes and its colours, as in
     /// `Config::input_overlay`. `None` while it is off.
-    pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
+    pub input_overlay: Mutex<Option<([u8; 2], Colors)>>,
     /// Why the input overlay is missing although it is on.
     pub input_problem: Mutex<Option<String>>,
     /// What the video thread records at the moment.

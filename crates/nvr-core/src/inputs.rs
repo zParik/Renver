@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use nvr_input_helper::{Message, WHEEL_DOWN, WHEEL_UP};
 
-use crate::config::Theme;
+use crate::config::Colors;
 
 /// What reads the inputs on this system, until it is dropped.
 pub trait Reader {
@@ -135,7 +135,7 @@ pub struct Overlay<R> {
     still: Option<picture::Still>,
     pixels: Vec<u32>,
     /// What `pixels` and the compositor's copy of them show.
-    painted: Option<(Shown, Theme)>,
+    painted: Option<(Shown, Colors)>,
 }
 
 impl<R: Reader> Overlay<R> {
@@ -160,16 +160,16 @@ impl<R: Reader> Overlay<R> {
 
     /// Draws the overlay at `position` over the frame that `compositor` holds.
     /// `taken` says when the picture in it was taken, if that was not now.
-    pub fn draw(&mut self, compositor: &mut impl Compositor, position: [u8; 2], theme: Theme, taken: Option<Instant>) {
+    pub fn draw(&mut self, compositor: &mut impl Compositor, position: [u8; 2], colors: Colors, taken: Option<Instant>) {
         let Some(Ok(reader)) = &self.reader else { return };
         let shown = reader.state().lock().unwrap().frame(moment(taken, Instant::now()));
         let (width, height) = picture::size(self.frame.1);
-        let fresh = self.painted != Some((shown, theme));
+        let fresh = self.painted != Some((shown, colors));
         if fresh {
-            let still = self.still.get_or_insert_with(|| picture::Still::new(self.frame.1, theme));
-            still.show(&mut self.pixels, shown.inputs, theme);
-            picture::paint_motion(&mut self.pixels, self.frame.1, shown.motion, theme);
-            self.painted = Some((shown, theme));
+            let still = self.still.get_or_insert_with(|| picture::Still::new(self.frame.1, colors));
+            still.show(&mut self.pixels, shown.inputs, colors);
+            picture::paint_motion(&mut self.pixels, self.frame.1, shown.motion, colors);
+            self.painted = Some((shown, colors));
         }
         let at = (offset(self.frame.0, width, position[0]), offset(self.frame.1, height, position[1]));
         compositor.draw_over(fresh.then_some(&self.pixels), (width as i32, height as i32), at);

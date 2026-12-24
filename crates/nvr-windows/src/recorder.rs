@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::config::{Config, Theme, Track};
+use crate::config::{Colors, Config, Track};
 use crate::ring::Ring;
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
@@ -39,7 +39,7 @@ pub struct Shared {
     /// Record a whole display, whatever it shows, and not a window.
     pub whole: AtomicBool,
     /// `Config::input_overlay`. `None` while it is off.
-    pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
+    pub input_overlay: Mutex<Option<([u8; 2], Colors)>>,
     /// Why there is no input overlay although it is on.
     pub input_problem: Mutex<Option<String>>,
     /// The window that is captured at the moment, 0 for none.

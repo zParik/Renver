@@ -5,9 +5,26 @@ use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings, Metrics};
 
-/// A colour as 0xRRGGBB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A colour as 0xRRGGBB. The config file has it as `"#rrggbb"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct Color(pub u32);
+
+impl TryFrom<String> for Color {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let value = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
+        value.map(Self).ok_or_else(|| format!("a colour is written like \"#ff2e88\", not \"{text}\""))
+    }
+}
+
+impl std::fmt::Display for Color {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "#{:06x}", self.0)
+    }
+}
 
 pub const BLACK: Color = Color(0x050505);
 pub const PINK: Color = Color(0xff2e88);

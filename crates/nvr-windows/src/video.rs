@@ -422,8 +422,8 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         // Without a picture of the game there is nothing to read keys for.
         let overlay = overlay.filter(|_| picture.is_some());
         let mut problem = inputs.follow(overlay.is_some(), || inputs::Reader::start(shared.target.clone()));
-        if let Some((position, theme)) = overlay {
-            inputs.draw(&mut scaler, position, theme, None);
+        if let Some((position, colors)) = overlay {
+            inputs.draw(&mut scaler, position, colors, None);
             problem = problem.or_else(|| scaler.problem.clone());
         } else {
             scaler.forget_failure();

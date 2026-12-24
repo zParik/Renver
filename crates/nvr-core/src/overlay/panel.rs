@@ -1323,7 +1323,7 @@ impl Panel {
             sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
             let (w, h) = self.small_inputs();
             let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), picture::colors(self.config.input_overlay_theme).0);
+            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors().held);
             sketch.control(Control::Position, screen);
             sketch.scene.stops.push((Stop::Position, screen));
             sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
