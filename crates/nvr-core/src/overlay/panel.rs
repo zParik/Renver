@@ -77,7 +77,7 @@ pub enum Control {
     Position,
     /// The colours of the input overlay.
     Theme(Theme),
-    /// The input overlay on a video track of its own, or in the picture.
+    /// The input overlay in a video file of its own, or in the picture.
     OwnTrack(bool),
     /// One of the colours of the custom theme.
     Color(Shade, Color),
@@ -1553,7 +1553,7 @@ impl Panel {
         sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
         y += ROW;
         sketch.label(y, "Goes into");
-        sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, "The picture"), (true, "A video track of its own")]);
+        sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, "The picture"), (true, "A file of its own")]);
         y += ROW;
         sketch.label(y, "Overlay theme");
         sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);

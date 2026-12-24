@@ -195,11 +195,12 @@ impl Recorder {
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 let path = clip_path(&dir);
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                let inputs = track::encode(&snapshot, video.fps, video.size.1, &layout, colors).and_then(|track| {
-                    // The clip is worth more than this track.
-                    track.inspect_err(|error| log!("the clip has no input track: {error}")).ok()
-                });
-                mux::write(&snapshot, &video.params, video.fps, &audio, inputs.as_ref(), &path).map(|()| path)
+                mux::write(&snapshot, &video.params, video.fps, &audio, &path)?;
+                // The clip is worth more than this file.
+                if let Err(error) = track::save(&snapshot, video.fps, video.size.1, &layout, colors, &path) {
+                    log!("the clip has no file with the keys: {error}");
+                }
+                Ok(path)
             });
             done(result);
         });

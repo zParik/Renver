@@ -151,11 +151,12 @@ impl Recorder {
                 .and_then(|()| {
                     let path = clip_path(&dir);
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
-                    let inputs = track::encode(&snapshot, streams.video.fps, streams.video.height, &layout, colors).and_then(|track| {
-                        // The clip is worth more than this track.
-                        track.inspect_err(|error| eprintln!("nvr: the clip has no input track: {error}")).ok()
-                    });
-                    mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, inputs.as_ref(), &path).map(|()| path)
+                    mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path)?;
+                    // The clip is worth more than this file.
+                    if let Err(error) = track::save(&snapshot, streams.video.fps, streams.video.height, &layout, colors, &path) {
+                        eprintln!("nvr: the clip has no file with the keys: {error}");
+                    }
+                    Ok(path)
                 });
             done(result);
         });

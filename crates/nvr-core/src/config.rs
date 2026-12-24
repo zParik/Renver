@@ -102,7 +102,7 @@ pub struct InputOverlay {
     /// Across and down, as in the config file.
     pub position: [u8; 2],
     pub colors: Colors,
-    /// It goes to a video track of its own and not into the picture.
+    /// It goes to a video file of its own and not into the picture.
     pub own_track: bool,
     /// The keys, or why the file with them cannot be used.
     pub layout: Result<Arc<Layout>, String>,
@@ -172,8 +172,8 @@ pub struct Config {
     /// Where that drawing goes, across and down, from 0 for the left and top
     /// edge to 100 for the right and bottom edge.
     pub input_overlay_position: [u8; 2],
-    /// Put it on a video track of its own in the clip, on green, and leave the
-    /// picture of the game as it is.
+    /// Put it in a video file of its own beside the clip, on green, and leave
+    /// the picture of the game as it is.
     pub input_overlay_own_track: bool,
     /// File with other keys than the usual ones: a layout of Renver, or a
     /// `keyboard.json` of NohBoard. In the folder of the config file unless it

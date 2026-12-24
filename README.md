@@ -32,7 +32,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.2.0-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.2.1-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -220,8 +220,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.0-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.0-alpha-x86_64-archlinux
+tar -xzf renver-0.2.1-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.1-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -260,8 +260,8 @@ openSUSE ship has no x264, so there take `ffmpeg` from RPM Fusion or Packman.
 Then:
 
 ```sh
-tar -xzf renver-0.2.0-alpha-x86_64-linux.tar.gz
-cd renver-0.2.0-alpha-x86_64-linux
+tar -xzf renver-0.2.1-alpha-x86_64-linux.tar.gz
+cd renver-0.2.1-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -702,20 +702,29 @@ mouse with five buttons and a wheel. The labels are those of a US keyboard.
 A line from the middle of the mouse shows which way you move it. It gets
 longer the faster you move. Movement on a touchpad is not shown.
 
-It is part of the picture, so it cannot be taken out of a saved clip. A video
-track of its own, described below, avoids that.
+It is part of the picture, so it cannot be taken out of a saved clip. A file
+of its own, described below, avoids that.
 
 It is off by default. Turn it on in the settings panel, and drag it to its
 place on the small screen there. The theme is Standard, which is black and
 white, or Custom, whose colors you choose. None of this clears the buffer. With the
 keyboard, Enter on the small screen moves it from corner to corner.
 
-"Goes into" under "More options" can put the overlay on a video track of its
-own, for editing. The picture of the game then stays clean, and the clip has a
-second video track called `Inputs` with the keys on green (`#00ff00`), which an
-editor can key out. Players show the game. While you play, Renver only notes
-which keys change. It draws the track when you save, which takes a few seconds
-for a clip of 5 minutes. Small copies leave the track out.
+"Goes into" under "More options" can put the overlay in a video file of its own,
+for editing. The picture of the game then stays clean, and a clip such as
+`Replay_2026-12-24_22-02-30.mp4` gets `Replay_2026-12-24_22-02-30_keys.mp4`
+beside it. That file has the same length, no sound, and the keys on green
+(`#00ff00`). In an editor, put it on the track above the clip, start both at the
+same time and remove the green, in Kdenlive with "Chroma Key: Basic". While you
+play, Renver only notes which keys change. It makes the file when you save, which
+takes a few seconds for a clip of 5 minutes.
+
+Version 0.2.0 put the keys on a second video track inside the clip. This takes
+them out of such a clip:
+
+```sh
+ffmpeg -i CLIP.mp4 -map 0:v:1 -c copy CLIP_keys.mp4
+```
 
 ### Your own keys
 
@@ -830,7 +839,7 @@ save_key = "ALT+F10"      # hotkey for nvr save, "" for none; CTRL+F10 on GNOME
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
-input_overlay_own_track = false    # true: a separate video track in the clip
+input_overlay_own_track = false    # true: a separate video file beside the clip
 input_overlay_layout = ""          # a file with other keys, see "Your own keys"
 input_overlay_theme = "standard"   # standard: black and white, custom: the colors below
 input_overlay_color_held = "#ff2e88"         # a key you hold

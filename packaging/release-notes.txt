@@ -1,21 +1,11 @@
-Renver 0.2.0-alpha records on AMD and Intel graphics, lets you choose the display, and draws your own keyboard into the clips.
+Renver 0.2.1-alpha saves the keys of the input overlay as their own video beside the clip, because Kdenlive could not place the second video track that 0.2.0 made.
 
-## New
+## Changed
 
-- AMD and Intel graphics on Linux, through VA-API. Graphics that are part of the processor record 1080p at most.
-- AMD and Intel graphics on Windows. AMD has not been tried there yet.
-- With "All the time", "Display" in the settings chooses which display is recorded, on Linux and Windows.
-- "More options" in the settings has a color for each part of the input overlay.
-- The input overlay can go on a video track of its own. The game's picture stays clean, and an editor can place the keys. Choose it with "Goes into" under "More options".
-- Your own keyboard for the input overlay: `input_overlay_layout` in the config names a file with keys, places and labels. It also reads keyboards made for NohBoard. `nvr layout` prints the usual keys as a file to start from. See [Your own keys](https://github.com/zParik/Renver#your-own-keys).
+- With "Goes into" set to "A file of its own", a clip `Replay_….mp4` gets a `Replay_…_keys.mp4` beside it: same length, no sound, keys on green. The clip itself holds only the game and its sound.
+- To take the keys out of a clip that 0.2.0 saved: `ffmpeg -i CLIP.mp4 -map 0:v:1 -c copy CLIP_keys.mp4`
 
-## What recording costs
-
-Measured with a program that keeps the graphics as busy as a heavy game does, 1080p at 60 FPS. On Linux a drawn test picture took the place of the screen:
-
-- Radeon 610M: 58.1 FPS without Renver, 56.4 with it.
-- Graphics of a Core i7-14700HX: 3 to 6% fewer FPS.
-- Graphics of a 10th generation Intel laptop on Windows, recording a real test window: 7 to 8% fewer at 47 FPS, 10 to 11% fewer at 130 FPS.
+AMD and Intel graphics, the display picker and your own keyboard layouts came with [0.2.0-alpha](https://github.com/zParik/Renver/releases/tag/v0.2.0-alpha).
 
 ## Limits
 
@@ -27,7 +17,7 @@ Measured with a program that keeps the graphics as busy as a heavy game does, 10
 - "Detect next time" knows a program by its window class. A program that changes its class, as Minecraft does with each version, has to be added again.
 - The sound of a captured window is that of its whole program. With one browser window captured, sound from the other windows of that browser is in the `game` track too.
 - The recording is black for a moment when it changes from one window to another.
-- The input overlay is part of the picture, unless you put it on its own video track.
+- The input overlay is part of the picture, unless you put it in a file of its own.
 - A layout file with all keys of a keyboard shows what you type, passwords too, while a recording runs. NohBoard keyboards are read as US keyboards.
 - The key reader does not know which window you type in. Letters of the overlay light up also when you type them into another window during a recording.
 - No drop in frame rate has been noticed in games on NVIDIA. It has not been benchmarked there.
@@ -48,8 +38,8 @@ By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.0-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.0-alpha-x86_64-archlinux
+tar -xzf renver-0.2.1-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.1-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -62,21 +52,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.0-alpha_amd64.deb` below, then:
+Download `renver_0.2.1-alpha_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.0-alpha_amd64.deb
+sudo apt install ./renver_0.2.1-alpha_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.0-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.1-alpha_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.0-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.1-alpha-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.0-alpha-x86_64-linux.tar.gz
-cd renver-0.2.0-alpha-x86_64-linux
+tar -xzf renver-0.2.1-alpha-x86_64-linux.tar.gz
+cd renver-0.2.1-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```

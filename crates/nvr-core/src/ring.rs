@@ -28,7 +28,7 @@ pub struct Snapshot {
     pub video: Vec<Packet>,
     pub audio: Vec<Vec<Packet>>,
     /// What the input overlay showed from a time on, `None` for nothing, if it
-    /// goes to a track of its own. The first can be from before the video.
+    /// goes to a file of its own. The first can be from before the video.
     pub inputs: Vec<(i64, Option<Shown>)>,
 }
 

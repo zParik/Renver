@@ -1,7 +1,8 @@
-//! The input overlay as a video track of its own, for people who edit their
-//! clips. While something is recorded, only what the overlay shows is noted.
-//! The track is drawn and encoded once, when a clip is saved.
+//! The input overlay as a video file of its own, for people who edit their
+//! clips. Many editors do not find a second video track inside a clip. While something is recorded, only what the overlay shows is noted.
+//! The video is drawn and encoded once, when a clip is saved.
 
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use super::layout::Layout;
 use super::picture::{self, Still};
 use crate::config::Colors;
 use crate::ffi::{self, check, drain};
-use crate::mux::CodecParams;
+use crate::mux::{self, CodecParams};
 use crate::ring::{Packet, Snapshot};
 
 /// The colour behind the keys, which an editor can make see-through. None of
@@ -30,10 +31,26 @@ const ENCODERS: [(&std::ffi::CStr, &[(&std::ffi::CStr, &std::ffi::CStr)]); 3] = 
     (c"mpeg4", &[(c"qscale", c"")]),
 ];
 
+/// The file that holds the keys of `clip`. It stands next to it in a folder.
+fn beside(clip: &Path) -> PathBuf {
+    let mut name = clip.file_stem().unwrap_or_default().to_os_string();
+    name.push("_keys.mp4");
+    clip.with_file_name(name)
+}
+
+/// Writes the video of the keys beside `clip`, which holds `snapshot`. It has
+/// the same length, so that both start together in an editor. Does nothing if
+/// the overlay was never on in the clip.
+pub fn save(snapshot: &Snapshot, fps: u32, frame_height: u32, layout: &Arc<Layout>, colors: Colors, clip: &Path) -> Result<(), String> {
+    let Some(track) = encode(snapshot, fps, frame_height, layout, colors) else { return Ok(()) };
+    let (params, video) = track?;
+    mux::write(&Snapshot { video, audio: Vec::new(), inputs: Vec::new() }, &params, fps, &[], &beside(clip))
+}
+
 /// The track for `snapshot`, a clip of `fps` frames a second that are
 /// `frame_height` pixels high: one frame for each of the clip, with the keys of
 /// `layout`. `None` if the overlay was never on in it.
-pub fn encode(snapshot: &Snapshot, fps: u32, frame_height: u32, layout: &Arc<Layout>, colors: Colors) -> Option<Result<(CodecParams, Vec<Packet>), String>> {
+fn encode(snapshot: &Snapshot, fps: u32, frame_height: u32, layout: &Arc<Layout>, colors: Colors) -> Option<Result<(CodecParams, Vec<Packet>), String>> {
     let (first, last) = (snapshot.video.first()?.time_us, snapshot.video.last()?.time_us);
     let seen = |index: usize| {
         let until = snapshot.inputs.get(index + 1).map_or(i64::MAX, |(time, _)| *time);
@@ -310,26 +327,28 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn a_clip_holds_the_track_beside_the_game() {
-        let clip = snapshot(90, 30);
-        let (params, video) = encode(&clip, 30, 720, &built_in(), Colors::STANDARD).unwrap().unwrap();
-        // Any video will do for that of the game.
-        let game = Snapshot { video, ..clip.clone() };
-        let track = encode(&clip, 30, 1080, &built_in(), Colors::STANDARD).unwrap().unwrap();
-        let path = std::env::temp_dir().join(format!("nvr-input-track-{}.mp4", std::process::id()));
-        crate::mux::write(&game, &params, 30, &[], Some(&track), &path).unwrap();
+    fn the_keys_get_a_file_beside_the_clip() {
+        let mut snapshot = snapshot(90, 30);
+        let folder = std::env::temp_dir().join(format!("nvr-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let clip = folder.join("Replay_1.5.mp4");
+        save(&snapshot, 30, 1080, &built_in(), Colors::STANDARD, &clip).unwrap();
         let output = std::process::Command::new("ffprobe")
-            .args(["-v", "error", "-count_packets", "-show_entries", "stream=height,nb_read_packets,start_time:stream_disposition=default:stream_tags=title,handler_name", "-of", "compact"])
-            .arg(&path)
+            .args(["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,height,nb_read_packets,start_time:stream_disposition=default", "-of", "compact"])
+            .arg(folder.join("Replay_1.5_keys.mp4"))
             .output();
-        std::fs::remove_file(&path).unwrap();
+        let files = std::fs::read_dir(&folder).unwrap().count();
+        // A clip without the overlay gets no such file.
+        snapshot.inputs.clear();
+        save(&snapshot, 30, 1080, &built_in(), Colors::STANDARD, &folder.join("other.mp4")).unwrap();
+        let later = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((files, later), (1, 1));
         let text = String::from_utf8(output.unwrap().stdout).unwrap();
         let streams: Vec<&str> = text.lines().filter(|line| line.starts_with("stream|")).collect();
-        assert_eq!(streams.len(), 2, "{text}");
-        for (stream, height, default, name) in [(streams[0], 148, 1, "VideoHandler"), (streams[1], 220, 0, "Inputs")] {
-            for part in [format!("height={height}|"), "start_time=0.000000|".to_string(), "nb_read_packets=90".to_string(), format!("default={default}"), name.to_string()] {
-                assert!(stream.contains(&part), "{part} is not in {stream}");
-            }
+        assert_eq!(streams.len(), 1, "{text}");
+        for part in ["codec_type=video", "height=220|", "start_time=0.000000|", "nb_read_packets=90", "default=1"] {
+            assert!(streams[0].contains(part), "{part} is not in {text}");
         }
     }
 
