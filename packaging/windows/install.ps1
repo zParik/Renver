@@ -37,8 +37,6 @@ function Invoke-RenverSetup {
     $ProgressPreference = 'SilentlyContinue'
 
     $repo = 'zParik/Renver'
-    # The release to install when GitHub's API does not answer.
-    $fallback = '0.1.8-alpha'
     $programs = Join-Path $env:LOCALAPPDATA 'Programs'
     $folder = Join-Path $programs 'Renver'
     $exe = Join-Path $folder 'renver.exe'
@@ -170,7 +168,15 @@ function Invoke-RenverSetup {
         try {
             $releases = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=30" -Headers @{ 'User-Agent' = 'renver-installer' }
         } catch {
-            return $fallback
+            # The API answers an address only 60 times an hour. This page forwards
+            # to the newest release and has no such limit.
+            $request = [Net.WebRequest]::Create("https://github.com/$repo/releases/latest")
+            $request.AllowAutoRedirect = $false
+            $answer = $request.GetResponse()
+            $to = $answer.Headers['Location']
+            $answer.Close()
+            if ($to -notmatch '/releases/tag/v([^/]+)$') { throw 'GitHub did not name the newest release. Try again, or choose one with -Version.' }
+            return $Matches[1]
         }
         foreach ($release in $releases) {
             foreach ($asset in $release.assets) {

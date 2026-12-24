@@ -22,8 +22,6 @@
 set -euo pipefail
 
 REPO="zParik/Renver"
-# The release to install when GitHub's API does not answer.
-FALLBACK_VERSION="0.1.8-alpha"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
 # What an install puts into the program folder.
 PROGRAMS=(nvr nvr-kms-helper nvr-input-helper)
@@ -384,12 +382,13 @@ fetch() {
 download() {
   local base
   if [[ -z $VERSION ]]; then
-    VERSION=$(curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases?per_page=1" 2>/dev/null |
-      sed -n 's/^ *"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1 || true)
-    if [[ -z $VERSION ]]; then
-      VERSION=$FALLBACK_VERSION
-      note "GitHub did not name the newest release, so this installs $VERSION."
+    # This page forwards to the newest release. GitHub's API would tell it too,
+    # but answers an address only 60 times an hour.
+    VERSION=$(curl -fsS --retry 2 --max-time 10 -o /dev/null -w '%{redirect_url}' "https://github.com/$REPO/releases/latest" 2>/dev/null || true)
+    if [[ $VERSION != */releases/tag/v* ]]; then
+      die "GitHub did not name the newest release. Try again, or choose one with --version."
     fi
+    VERSION=${VERSION##*/tag/}
   fi
   VERSION=${VERSION#v}
   if [[ ! $VERSION =~ ^[0-9A-Za-z.+-]+$ ]]; then die "'$VERSION' is not a version."; fi
