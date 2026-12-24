@@ -14,7 +14,7 @@ release=${3:-1}
 here=$(dirname "$(realpath "$0")")
 : "${PACMAN_KEY:?holds no signing key}"
 
-pacman -Syu --noconfirm --needed cargo clang ffmpeg pipewire libglvnd libxkbcommon pacman-contrib >/dev/null
+pacman -Syu --noconfirm --needed rustup clang ffmpeg pipewire libglvnd libxkbcommon pacman-contrib >/dev/null
 
 # makepkg refuses to run as root.
 id builder >/dev/null 2>&1 || useradd -m builder
@@ -25,6 +25,10 @@ sed -i "s/^_version=.*/_version=$version/; s/^pkgrel=.*/pkgrel=$release/" "$work
 chown -R builder "$work"
 
 as_builder() { (cd "$work" && runuser -u builder -- env HOME=/home/builder PACKAGER='zParik <72788587+zParik@users.noreply.github.com>' "$@"); }
+# As build-arch.sh, which may have run before. rustup keeps Rust in the home of
+# each user.
+as_builder rustup toolchain install stable --profile minimal >/dev/null
+as_builder rustup default stable
 as_builder gpg --batch --quiet --import <<<"$PACMAN_KEY"
 key=$(as_builder gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
 
