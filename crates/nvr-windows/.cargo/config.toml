@@ -1,0 +1,3 @@
+# Tests of the MinGW build run under Wine; see packaging/windows/check.sh.
+[target.x86_64-pc-windows-gnu]
+runner = "wine"

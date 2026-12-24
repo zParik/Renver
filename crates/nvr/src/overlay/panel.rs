@@ -162,6 +162,9 @@ const REPORT: &str = "Report a bug";
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// Shown in place of the switch for small copies while they cannot be made.
+#[cfg(windows)]
+const COMPRESS_MISSING: &str = "ffmpeg.exe or ffprobe.exe is missing";
 /// Shown in place of the input overlay's switch while its helper is missing.
 const INPUTS_MISSING: &str = "The key reader is not installed";
 /// The small screen fits into this many units.
@@ -715,7 +718,10 @@ impl Panel {
     /// before them does not read a config file that names them.
     fn compress_hint(&self) -> Option<&'static str> {
         match &self.daemon {
+            #[cfg(not(windows))]
             Daemon::Running(info) => (!info.compress).then_some(DAEMON_OLD),
+            #[cfg(windows)]
+            Daemon::Running(info) => (!info.compress).then_some(COMPRESS_MISSING),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
@@ -973,7 +979,10 @@ impl Panel {
         match (&info.picked, source) {
             (Some(_), "window") => Some(("Records only the window you picked", false)),
             (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
+            #[cfg(not(windows))]
             _ => crate::window::hint(source),
+            #[cfg(windows)]
+            _ => None,
         }
     }
 
@@ -1033,31 +1042,35 @@ impl Panel {
         let top = y;
         let right = PAD + SIDE;
         let running = &self.applied;
-        sketch.label(y, "Record");
-        match self.lock() {
-            // Nothing to press: what runs, when that is known, and why.
-            Some((always, why)) => {
-                let mut x = COLUMN;
-                if always {
-                    let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
-                    sketch.pill(rect, PINK);
-                    sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
-                    x = rect.right() + 12.0;
+        // The Windows version always records during games.
+        #[cfg(not(windows))]
+        {
+            sketch.label(y, "Record");
+            match self.lock() {
+                // Nothing to press: what runs, when that is known, and why.
+                Some((always, why)) => {
+                    let mut x = COLUMN;
+                    if always {
+                        let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
+                        sketch.pill(rect, PINK);
+                        sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
+                        x = rect.right() + 12.0;
+                    }
+                    sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
                 }
-                sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
+                None => {
+                    let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
+                    sketch.choices(y, Stop::Record, modes.collect());
+                }
             }
-            None => {
-                let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
-                sketch.choices(y, Stop::Record, modes.collect());
+            y += CONTROL + 6.0;
+            // The line is kept free while nothing records, so the controls below
+            // do not move when a recording starts.
+            if let Some((note, problem)) = self.source_note() {
+                sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
             }
+            y += 18.0 + 16.0;
         }
-        y += CONTROL + 6.0;
-        // The line is kept free while nothing records, so the controls below
-        // do not move when a recording starts.
-        if let Some((note, problem)) = self.source_note() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
-        }
-        y += 18.0 + 16.0;
 
         let (offer, text) = self.capture_offer();
         if let Some(offer) = offer {
@@ -1523,7 +1536,10 @@ impl Panel {
         match stop {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
+            #[cfg(not(windows))]
             Stop::Record => self.lock().is_none(),
+            #[cfg(windows)]
+            Stop::Record => false,
             Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
@@ -1657,7 +1673,12 @@ impl Panel {
     }
 }
 
-#[cfg(test)]
+// The rows and texts differ, and with them the tests.
+#[cfg(all(test, windows))]
+#[path = "../../../nvr-windows/src/overlay/panel_tests.rs"]
+mod tests;
+
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 

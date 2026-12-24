@@ -4,19 +4,25 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::config::{self, Config, Encoder, Track};
 use crate::recorder::free_path;
+#[cfg(windows)]
+use crate::child as system;
+#[cfg(not(windows))]
+pub use system::list_path;
+
+#[cfg(not(windows))]
+#[path = "compress/linux.rs"]
+mod system;
 
 /// Part of the size that the streams may fill. The rest is for the container
 /// and for an encoder that lands above its target.
@@ -83,11 +89,6 @@ fn parse_job(line: &str) -> Option<Job> {
     let encoder = Encoder::ALL.into_iter().find(|encoder| encoder.key() == key)?;
     let keep_original = parts.next()?.parse().ok()?;
     Some((PathBuf::from(parts.next()?), Settings { size_mb, encoder, keep_original }))
-}
-
-/// Where the daemon keeps the list of waiting clips.
-pub fn list_path() -> PathBuf {
-    config::xdg_dir("XDG_STATE_HOME", ".local/state").join("nvr/small-copies")
 }
 
 struct Waiting {
@@ -252,7 +253,7 @@ pub fn compress_files(files: &[PathBuf], size_mb: u32, encoder: Encoder, stop: &
         let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
         report(&format!("Compressing {name} to fit into {size_mb} MB"));
         // Nothing waits here, so a game may run.
-        let outcome = compress(file, settings, crate::detect::running_game().is_some(), stop);
+        let outcome = compress(file, settings, system::game_runs(), stop);
         if stop.load(Ordering::Relaxed) && outcome.is_err() {
             return Err("stopped".to_string());
         }
@@ -284,7 +285,7 @@ struct Media {
 impl Media {
     fn read(path: &Path, stop: &AtomicBool) -> Result<Self, String> {
         let bytes = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-        let mut command = Command::new("ffprobe");
+        let mut command = system::tool("ffprobe");
         command.args(["-v", "error", "-of", "default=noprint_wrappers=1", "-show_entries", "stream=codec_type,height,avg_frame_rate:stream_tags=handler_name:format=duration"]).arg(path);
         Self::parse(&run(command, false, stop)?.text, bytes).ok_or_else(|| "it is not a readable video".to_string())
     }
@@ -366,7 +367,7 @@ impl Plan {
                 let before = format!("-threads {threads}");
                 let pass = |number: u32| format!("-filter_threads 1 -vf {fps}scale=-2:{height} -c:v libx264 -preset medium -pix_fmt yuv420p -b:v {kbps}k -threads {threads} -pass {number} -passlogfile pass");
                 let mut first = run(&before, &pass(1), false);
-                first.extend(["-f", "null", "/dev/null"].map(OsString::from));
+                first.extend(["-f", "null", system::NOTHING].map(OsString::from));
                 vec![first, to_file(run(&before, &pass(2), true))]
             }
             Encoder::Gpu => {
@@ -394,33 +395,6 @@ fn audio_args(tracks: usize) -> Vec<OsString> {
     args.into_iter().map(OsString::from).collect()
 }
 
-/// Lists the efficiency cores of a processor that has two kinds of cores.
-const EFFICIENT_CORES: &str = "/sys/devices/cpu_atom/cpus";
-
-/// Reads a list of processors as the kernel writes it, such as `0,2-3`.
-fn processors(list: &str) -> Vec<usize> {
-    let range = |part: &str| {
-        let (first, last) = part.split_once('-').unwrap_or((part, part));
-        Some(first.parse::<usize>().ok()?..=last.parse().ok()?)
-    };
-    list.trim().split(',').filter_map(range).flatten().collect()
-}
-
-/// Puts a program into a group of its own that gets only the processor time
-/// that every other group leaves. A nice value alone does not do that: it
-/// counts only inside a group, and systemd gives the game another one.
-const IDLE_GROUP: [&str; 9] = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--no-ask-password", "--slice=-.slice", "-p", "CPUWeight=idle"];
-
-/// Whether this system can make such a group.
-fn idle_group() -> bool {
-    static WORKS: OnceLock<bool> = OnceLock::new();
-    *WORKS.get_or_init(|| {
-        let mut group = Command::new(IDLE_GROUP[0]);
-        group.args(&IDLE_GROUP[1..]).arg("true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        group.status().is_ok_and(|status| status.success())
-    })
-}
-
 fn processor_count() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get())
 }
@@ -431,53 +405,9 @@ fn half(processors: usize) -> usize {
     (processors / 2).max(1)
 }
 
-/// Reads the memory in KiB that programs can still get from `/proc/meminfo`.
-fn free_memory(text: &str) -> Option<u64> {
-    text.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()
-}
-
 /// How many threads an encode uses, with `memory` KiB free.
 fn thread_count(processors: usize, game: bool, memory: Option<u64>) -> usize {
     if game || memory.is_some_and(|free| free < LITTLE_MEMORY) { (processors / 4).clamp(1, MAX_THREADS) } else { half(processors) }
-}
-
-/// `command` behind everything else that wants the processor, and during a
-/// `game` also off the performance cores, if there are others. It ends with the thread that starts it, even when this process is killed.
-fn low_priority(command: &Command, game: bool) -> Command {
-    let mut nice = if idle_group() {
-        let mut group = Command::new(IDLE_GROUP[0]);
-        group.args(&IDLE_GROUP[1..]).args(["-p", &format!("CPUQuota={}%", half(processor_count()) * 100), "nice"]);
-        group
-    } else {
-        Command::new("nice")
-    };
-    nice.args(["-n", "19"]).arg(command.get_program()).args(command.get_args());
-    if let Some(dir) = command.get_current_dir() {
-        nice.current_dir(dir);
-    }
-    // In a process group of its own, Ctrl+C in a terminal reaches only the
-    // daemon, which then ends the program itself.
-    nice.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    // SAFETY: an all-zero set is an empty one, and `CPU_SET` checks its bounds.
-    let cores = game.then(|| std::fs::read_to_string(EFFICIENT_CORES).ok()).flatten().map(|list| processors(&list)).filter(|cores| !cores.is_empty()).map(|cores| unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        cores.into_iter().filter(|core| *core < libc::CPU_SETSIZE as usize).for_each(|core| libc::CPU_SET(core, &mut set));
-        set
-    });
-    // SAFETY: both calls are async-signal-safe and only read `cores`.
-    unsafe {
-        nice.pre_exec(move || {
-            if let Some(cores) = &cores {
-                // Without it the encode is only less considerate.
-                libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), cores);
-            }
-            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        })
-    };
-    nice
 }
 
 /// What a program printed.
@@ -490,8 +420,8 @@ struct Output {
 
 /// Runs a program at the lowest priority. Ends it when `stop` is set.
 fn run(command: Command, game: bool, stop: &AtomicBool) -> Result<Output, String> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = low_priority(&command, game).spawn().map_err(|e| format!("cannot start {program}: {e}"))?;
+    let program = Path::new(command.get_program()).file_name().unwrap_or(command.get_program()).to_string_lossy().into_owned();
+    let mut child = system::start(&command, &program, game)?;
     let (output, errors) = (collect(child.stdout.take()), collect(child.stderr.take()));
     let status = loop {
         match child.try_wait() {
@@ -531,13 +461,13 @@ struct WorkDir {
     path: PathBuf,
     /// Locked for as long as this process uses the folder. The kernel lets go
     /// of it when the process is killed.
-    _lock: File,
+    lock: Option<File>,
 }
 
 /// Where the work folder for a copy of `clip` is. The name is short and the
 /// same on each try, whatever the clip is called.
 fn work_path(clip: &Path, size_mb: u32) -> Result<PathBuf, String> {
-    let id = std::fs::metadata(clip).map_err(|e| e.to_string())?.ino();
+    let id = system::file_id(clip).map_err(|e| e.to_string())?;
     Ok(clip.with_file_name(format!(".renver-{id}-{size_mb}MB.partial")))
 }
 
@@ -549,23 +479,17 @@ impl WorkDir {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(failed(e)),
             _ => {}
         }
-        let lock = File::open(&path).map_err(failed)?;
-        let busy = || "a copy of it is being made already".to_string();
-        lock.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => busy(),
-            TryLockError::Error(e) => failed(e),
-        })?;
-        // The process that had the lock may have removed the folder since.
-        let opened = lock.metadata().map_err(failed)?.ino();
-        if std::fs::symlink_metadata(&path).map_or(true, |now| now.ino() != opened) {
-            return Err(busy());
-        }
-        Ok(Self { path, _lock: lock })
+        let lock = system::lock(&path).map_err(failed)?.ok_or("a copy of it is being made already")?;
+        Ok(Self { path, lock: Some(lock) })
     }
 }
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
+        // Windows does not remove what is still open.
+        if cfg!(windows) {
+            self.lock = None;
+        }
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -597,6 +521,8 @@ fn copy_path(clip: &Path, size_mb: u32) -> PathBuf {
 /// settings ask for it, the finished copy is in place, and all of the clip
 /// could be read.
 fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let settings = Settings { encoder: system::encoder(settings.encoder), ..settings };
     let limit = settings.limit();
     // The encoder runs in another folder.
     let clip = std::path::absolute(clip).map_err(|e| e.to_string())?;
@@ -609,8 +535,7 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     }
     let work = WorkDir::create(work_path(&clip, settings.size_mb)?)?;
     let copy = work.path.join(COPY);
-    let memory = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| free_memory(&text));
-    let pace = Pace { game, threads: thread_count(processor_count(), game, memory) };
+    let pace = Pace { game, threads: thread_count(processor_count(), game, system::memory()) };
 
     let plan = Plan::new(&source, limit);
     let fit = |encoder: Encoder| {
@@ -633,8 +558,8 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
 
     // On the disk before the original can go.
     let target = copy_path(&clip, settings.size_mb);
-    File::open(&copy).and_then(|file| file.sync_all()).and_then(|()| std::fs::rename(&copy, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-    let mut done = format!("Small copy saved: {} ({:.1} MB)", target.display(), made.bytes as f64 / (1024.0 * 1024.0));
+    system::sync(&copy).and_then(|()| std::fs::rename(&copy, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    let mut done = format!("{SAVED}: {} ({:.1} MB)", target.display(), made.bytes as f64 / (1024.0 * 1024.0));
     if !settings.keep_original && damaged {
         done += ". The original is kept, because parts of it could not be read.";
     } else if !settings.keep_original {
@@ -645,6 +570,10 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     }
     Ok(Some(done))
 }
+
+/// How the message about a finished copy starts. Windows tells by it that the
+/// message is not a problem.
+pub const SAVED: &str = "Small copy saved";
 
 /// How much of the processor an encode may use.
 #[derive(Clone, Copy)]
@@ -666,7 +595,7 @@ struct Encoded {
 fn encode(clip: &Path, source: &Media, plan: Plan, encoder: Encoder, pace: Pace, work: &WorkDir, stop: &AtomicBool) -> Result<Encoded, String> {
     let mut damaged = false;
     for args in plan.runs(clip, source.audio_tracks, encoder, pace.threads) {
-        let mut command = Command::new("ffmpeg");
+        let mut command = system::tool("ffmpeg");
         command.args(args).current_dir(&work.path);
         damaged |= run(command, pace.game, stop)?.complained;
     }
@@ -684,6 +613,8 @@ fn encode(clip: &Path, source: &Media, plan: Plan, encoder: Encoder, pace: Pace,
 mod tests {
     use std::sync::mpsc;
 
+    #[cfg(not(windows))]
+    use super::system::{EFFICIENT_CORES, free_memory, idle_group, low_priority, processors};
     use super::*;
 
     static NEVER: AtomicBool = AtomicBool::new(false);
@@ -739,6 +670,7 @@ mod tests {
         assert_eq!(Media::parse("codec_type=video\nheight=1440\navg_frame_rate=60/1\nduration=N/A\n", 7), None);
     }
 
+    #[cfg(not(windows))]
     #[test]
     #[expect(clippy::zombie_processes, reason = "the kernel ends it, which is the test")]
     fn a_program_does_not_outlive_the_thread_that_waits_for_it() {
@@ -762,11 +694,11 @@ mod tests {
     /// A folder with a clip of about 3 MB and 3 s, with one sine per
     /// frequency as its audio tracks. `None` where `ffmpeg` is missing.
     fn folder(name: &str, tones: &[u32]) -> Option<(PathBuf, PathBuf)> {
-        Command::new("ffmpeg").arg("-version").output().ok()?;
+        system::tool("ffmpeg").arg("-version").output().ok()?;
         let dir = std::env::temp_dir().join(format!("nvr-compress-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("Replay 1.mp4");
-        let mut command = Command::new("ffmpeg");
+        let mut command = system::tool("ffmpeg");
         command.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=120:d=3,noise=alls=40:allf=t"]);
         for tone in tones {
             command.args(["-f", "lavfi", "-i", &format!("sine=f={tone}:d=3")]);
@@ -791,7 +723,7 @@ mod tests {
 
     /// Mean loudness of `path` around a frequency, in decibels.
     fn loudness(path: &Path, tone: u32) -> f64 {
-        let output = Command::new("ffmpeg").arg("-i").arg(path).args(["-vn", "-af", &format!("bandpass=f={tone}:width_type=h:w=50,volumedetect"), "-f", "null", "-"]).output().unwrap();
+        let output = system::tool("ffmpeg").arg("-i").arg(path).args(["-vn", "-af", &format!("bandpass=f={tone}:width_type=h:w=50,volumedetect"), "-f", "null", "-"]).output().unwrap();
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
         text.split("mean_volume: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
     }
@@ -840,7 +772,7 @@ mod tests {
         let Some((dir, clip)) = folder("menu", &[400]) else { return };
         // A kind of video that no GPU decodes, with a name like an option.
         let other = dir.join("-old [1] 100%.mkv");
-        let output = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "ffv1", "-c:a", "copy"]).arg(&other).output().unwrap();
+        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "ffv1", "-c:a", "copy"]).arg(&other).output().unwrap();
         assert!(output.status.success());
         let said = std::cell::RefCell::new(Vec::new());
         let files = [clip.clone(), dir.join("missing.mp4"), other];
@@ -869,7 +801,7 @@ mod tests {
     fn only_the_first_track_of_other_videos_is_used() {
         let Some((dir, clip)) = folder("dubs", &[400, 1500]) else { return };
         let film = dir.join("film.mp4");
-        let output = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-map", "0", "-c", "copy", "-metadata:s:a", "handler_name=SoundHandler"]).arg(&film).output().unwrap();
+        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-map", "0", "-c", "copy", "-metadata:s:a", "handler_name=SoundHandler"]).arg(&film).output().unwrap();
         assert!(output.status.success());
         compress(&film, KEEP, false, &NEVER).unwrap().unwrap();
         let copy = dir.join("film_1MB.mp4");
@@ -888,11 +820,14 @@ mod tests {
         std::fs::copy(&clip, &long).unwrap();
         compress(&long, KEEP, false, &NEVER).unwrap().unwrap();
         assert!(names(&dir).iter().any(|name| name.starts_with('é') && name.ends_with("é_1MB.mp4")));
-        let links = dir.join("links");
-        std::fs::create_dir(&links).unwrap();
-        std::os::unix::fs::symlink(&clip, links.join("link.mp4")).unwrap();
-        compress(&links.join("link.mp4"), KEEP, false, &NEVER).unwrap().unwrap();
-        assert_eq!(names(&links), ["link.mp4", "link_1MB.mp4"]);
+        #[cfg(not(windows))]
+        {
+            let links = dir.join("links");
+            std::fs::create_dir(&links).unwrap();
+            std::os::unix::fs::symlink(&clip, links.join("link.mp4")).unwrap();
+            compress(&links.join("link.mp4"), KEEP, false, &NEVER).unwrap().unwrap();
+            assert_eq!(names(&links), ["link.mp4", "link_1MB.mp4"]);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -960,6 +895,10 @@ mod tests {
         let others = [game.join(".renver-notes"), game.join("renver-3-10MB.partial"), clips.join("elsewhere")];
         others.iter().for_each(|other| std::fs::create_dir(other).unwrap());
         std::fs::write(game.join(".renver-4-10MB.partial"), "a file").unwrap();
+        // Windows lets only some users make a link, so a file stands in.
+        #[cfg(windows)]
+        std::fs::write(game.join(".renver-5-10MB.partial"), "a file").unwrap();
+        #[cfg(not(windows))]
         std::os::unix::fs::symlink(clips.join("elsewhere"), game.join(".renver-5-10MB.partial")).unwrap();
         std::fs::write(game.join("Replay 1.mp4"), "clip").unwrap();
 
@@ -1031,10 +970,13 @@ mod tests {
         assert_eq!(thread_count(8, false, None), 4);
         assert_eq!(thread_count(8, false, Some(1 << 20)), 2);
         assert_eq!(thread_count(1, true, None), 1);
+        #[cfg(not(windows))]
         assert_eq!(free_memory("MemTotal: 8000000 kB\nMemAvailable:    1234567 kB\n"), Some(1234567));
+        #[cfg(not(windows))]
         assert_eq!(free_memory(""), None);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn lists_of_processors_are_read() {
         assert_eq!(processors("16-19\n"), [16, 17, 18, 19]);
@@ -1042,6 +984,7 @@ mod tests {
         assert!(processors("\n").is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn an_encode_runs_only_on_what_others_leave() {
         let own = std::fs::read_to_string("/proc/self/status").unwrap();

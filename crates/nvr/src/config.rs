@@ -139,6 +139,13 @@ pub struct Config {
     /// Keep the clip itself once its small copy is there. Without `compress`
     /// a clip is always kept.
     pub keep_original: bool,
+    /// Programs that count as games although they are not recognised as one:
+    /// file names such as `osu!.exe`, or full paths.
+    #[cfg(windows)]
+    pub games: Vec<String>,
+    /// Programs that never count as games, named the same way.
+    #[cfg(windows)]
+    pub not_games: Vec<String>,
 }
 
 /// The sizes a small copy can be made for: the upload limits of Discord.
@@ -167,6 +174,16 @@ pub enum Scope {
     All,
 }
 
+#[cfg(not(windows))]
+const SAVE_KEY: &str = "ALT+F10";
+#[cfg(not(windows))]
+const OVERLAY_KEY: &str = "ALT+Z";
+// NVIDIA's overlay takes ALT+F10 and ALT+Z on Windows.
+#[cfg(windows)]
+const SAVE_KEY: &str = "CTRL+F10";
+#[cfg(windows)]
+const OVERLAY_KEY: &str = "CTRL+F9";
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -179,8 +196,8 @@ impl Default for Config {
             monitor: None,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
-            save_key: "ALT+F10".to_string(),
-            overlay_key: "ALT+Z".to_string(),
+            save_key: SAVE_KEY.to_string(),
+            overlay_key: OVERLAY_KEY.to_string(),
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_theme: Theme::Standard,
@@ -188,16 +205,27 @@ impl Default for Config {
             compress_size_mb: 10,
             compress_encoder: Encoder::Cpu,
             keep_original: true,
+            #[cfg(windows)]
+            games: Vec::new(),
+            #[cfg(windows)]
+            not_games: Vec::new(),
         }
     }
 }
 
+#[cfg(not(windows))]
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+#[cfg(windows)]
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+}
+
 /// The folder that the XDG setting `variable` names, else `fallback` in the
 /// home folder.
+#[cfg(not(windows))]
 pub fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable).filter(|dir| !dir.is_empty()).map_or_else(|| home().join(fallback), PathBuf::from)
 }
@@ -215,8 +243,15 @@ pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl Config {
+    #[cfg(not(windows))]
     pub fn path() -> PathBuf {
         xdg_dir("XDG_CONFIG_HOME", ".config").join("nvr/config.toml")
+    }
+
+    /// `%APPDATA%\Renver\config.toml`.
+    #[cfg(windows)]
+    pub fn path() -> PathBuf {
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Renver").join("config.toml")
     }
 
     /// Loads the config file. A missing file means default settings.
@@ -454,10 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn hotkeys_default_to_alt_f10_and_alt_z_and_may_be_empty() {
+    fn hotkeys_have_defaults_and_may_be_empty() {
         let config = Config::default();
-        assert_eq!(config.save_key().unwrap().to_string(), "ALT+F10");
-        assert_eq!(config.overlay_key().unwrap().to_string(), "ALT+Z");
+        let expected = if cfg!(windows) { ["CTRL+F10", "CTRL+F9"] } else { ["ALT+F10", "ALT+Z"] };
+        assert_eq!([config.save_key().unwrap().to_string(), config.overlay_key().unwrap().to_string()], expected);
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
         assert_eq!(config.save_key(), None);
         assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
@@ -496,7 +531,7 @@ mod tests {
     fn bad_and_duplicate_hotkeys_are_rejected() {
         assert!(Config::parse("save_key = \"ALT+NoSuchKey\"").unwrap_err().starts_with("save_key: "));
         assert!(Config::parse("overlay_key = \"HYPER+Z\"").unwrap_err().starts_with("overlay_key: "));
-        assert!(Config::parse("save_key = \"ALT+Z\"").is_err());
+        assert!(Config::parse(&format!("save_key = \"{OVERLAY_KEY}\"")).is_err());
         assert!(Config::parse("save_key = \"\"\noverlay_key = \"\"").is_ok());
     }
 
@@ -573,7 +608,7 @@ mod tests {
     #[test]
     fn a_write_of_the_mode_changes_record_and_no_other_key() {
         let text = "fps = 120 # set by hand\nduration_secs = 60\n";
-        let asked = Config { record: "always".to_string(), duration_secs: 30, fps: 144, save_key: "CTRL+F9".to_string(), ..Config::default() };
+        let asked = Config { record: "always".to_string(), duration_secs: 30, fps: 144, save_key: "CTRL+F8".to_string(), ..Config::default() };
         let written = asked.merged_into(text, Scope::Mode).unwrap();
         assert_eq!(written, "fps = 120 # set by hand\nduration_secs = 60\nrecord = \"always\"\n");
         // Back to the default: the key stays and says so.
@@ -602,5 +637,24 @@ mod tests {
     fn a_file_that_does_not_parse_is_not_overwritten() {
         assert!(Config::default().merged_into("duration_secs = ", Scope::All).is_err());
         assert!(Config::default().merged_into("duraton_secs = 30", Scope::InPlace).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_its_files_in_the_users_folders() {
+        // SAFETY: no other test reads or writes these variables.
+        unsafe {
+            std::env::set_var("APPDATA", r"C:\Users\Zoë\AppData\Roaming");
+            std::env::set_var("USERPROFILE", r"C:\Users\Zoë");
+        }
+        assert_eq!(Config::path(), PathBuf::from(r"C:\Users\Zoë\AppData\Roaming\Renver\config.toml"));
+        assert_eq!(Config::default().output_dir(), PathBuf::from(r"C:\Users\Zoë\Videos\clips"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn games_can_be_added_and_excluded() {
+        let config = Config::parse("games = [\"osu!.exe\"]\nnot_games = ['C:\\Tools\\x.exe']").unwrap();
+        assert_eq!((config.games.len(), config.not_games.len()), (1, 1));
     }
 }

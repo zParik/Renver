@@ -1,0 +1,325 @@
+//! Lets a session follow a real window, from its start to its end.
+
+mod common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
+use nvr_windows::detectable::List;
+use nvr_windows::keys::Combo;
+use nvr_windows::session::{Event, State, Ui, run_with};
+use nvr_windows::window::View;
+use nvr_windows::{log, processes};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindowAsync};
+
+const IDLE: &str = "state Not recording, no game is running";
+
+/// Notes what the player would be told.
+#[derive(Default)]
+struct Notes(Mutex<Vec<String>>);
+
+impl Notes {
+    fn add(&self, text: String) {
+        self.0.lock().unwrap().push(text);
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn count(&self, start: &str) -> usize {
+        self.all().iter().filter(|note| note.starts_with(start)).count()
+    }
+
+    /// Waits until `count` notes from the one at `from` on begin with `start`.
+    fn wait(&self, from: usize, count: usize, start: &str) -> Vec<String> {
+        let began = Instant::now();
+        loop {
+            let found: Vec<String> = self.all().into_iter().skip(from).filter(|note| note.starts_with(start)).collect();
+            if found.len() >= count {
+                return found;
+            }
+            assert!(began.elapsed() < PATIENCE, "{start:?} did not come {count} times: {:#?}", self.all());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Ui for Notes {
+    fn saved(&self, path: &Path, note: Option<&str>) {
+        assert_eq!(note, None);
+        self.add(format!("saved {}", path.display()));
+    }
+
+    fn failed(&self, reason: &str) {
+        self.add(format!("failed {reason}"));
+    }
+
+    fn tell(&self, text: &str) {
+        self.add(format!("tell {text}"));
+    }
+
+    fn state(&self, state: &State) {
+        self.add(format!("state {}", state.text));
+    }
+
+    fn keys(&self, _: [Option<Combo>; 2]) {}
+}
+
+/// A session with a config file of its own, ended when dropped.
+struct Session {
+    events: Sender<Event>,
+    notes: Arc<Notes>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    /// `config` is added to what every test needs.
+    fn start(folder: &Folder, config: &str) -> Self {
+        let path = folder.0.join("config.toml");
+        // Quoted as Rust does it, which TOML reads the same way.
+        let output = folder.0.join("clips");
+        std::fs::write(&path, format!("duration_secs = 5\nfps = 30\nbitrate_mbps = 5\naudio_tracks = []\noutput_dir = {output:?}\n{config}\n")).unwrap();
+        let (events, receiver) = mpsc::channel();
+        let notes = Arc::new(Notes::default());
+        let ui = notes.clone();
+        // Nothing is downloaded: a copy that a test stored is new.
+        let lists = folder.0.join("lists");
+        let lists = lists.is_dir().then_some(lists);
+        Self { events, notes, thread: Some(std::thread::spawn(move || run_with(&path, lists, receiver, ui))) }
+    }
+
+    fn send(&self, event: Event) {
+        self.events.send(event).unwrap();
+    }
+
+    /// Quits, and returns how long that took.
+    fn quit(&mut self) -> Duration {
+        let began = Instant::now();
+        let _ = self.events.send(Event::Quit);
+        if let Some(thread) = self.thread.take() {
+            let result = thread.join();
+            assert!(result.is_ok() || std::thread::panicking(), "the session crashed");
+        }
+        began.elapsed()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
+/// The test window with its changing colours, and the path of its program as
+/// Windows gives it.
+fn open() -> (TestWindow, PathBuf) {
+    let window = open_program(&common::test_window(), &[]);
+    let exe = processes::list().into_iter().find(|process| process.pid == window.0.id()).unwrap().exe;
+    (window, exe.into())
+}
+
+fn open_program(program: &Path, args: &[&str]) -> TestWindow {
+    // For the size of the test window in real pixels.
+    // SAFETY: concerns this thread only, which ends with the test.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut window = TestWindow::open(program, args);
+    window.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    window
+}
+
+fn name(exe: &Path) -> String {
+    exe.file_stem().unwrap().to_str().unwrap().to_string()
+}
+
+/// Closes the window and waits until the recording ends, ten seconds later.
+fn close(window: TestWindow, notes: &Notes) {
+    let from = notes.all().len();
+    let closed = Instant::now();
+    drop(window);
+    notes.wait(from, 1, IDLE);
+    // The last look at the running game was up to two seconds before.
+    assert!(closed.elapsed() > Duration::from_secs(7), "ended after {:?}", closed.elapsed());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_game_is_recorded_from_its_start_to_its_end() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]"));
+    let notes = session.notes.clone();
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+    std::thread::sleep(Duration::from_secs(5));
+
+    // Three in the same second.
+    (0..3).for_each(|_| session.send(Event::Save));
+    let saved = notes.wait(0, 3, "saved ");
+    let mut clips: Vec<PathBuf> = saved.iter().map(|note| note["saved ".len()..].into()).collect();
+    clips.sort();
+    clips.dedup();
+    assert_eq!(clips.len(), 3, "{saved:?}");
+    for clip in &clips {
+        assert_eq!(clip.parent().unwrap(), folder.0.join("clips").join(name(&exe)));
+        assert!(std::fs::metadata(clip).unwrap().len() > 10_000, "{} is too small", clip.display());
+    }
+
+    close(window, &notes);
+    session.send(Event::Save);
+    assert_eq!(notes.wait(0, 1, "failed "), ["failed no game is running"]);
+    session.quit();
+    assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn what_a_game_leaves_behind_does_not_keep_the_recording() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    // Also ends the helper, which no window belongs to.
+    let _end = EndAll(&folder);
+    let [game, other] = ["game.exe", "other.exe"].map(|name| program(&folder, name));
+    let helper = ["--start", game.to_str().unwrap(), "--no-window", "--exit-after", "180"];
+    let window = open_program(&game, &[&["--exit-after", "180"], &helper[..]].concat());
+    let mut session = Session::start(&folder, "games = [\"game.exe\", \"other.exe\"]");
+    let notes = session.notes.clone();
+    notes.wait(0, 1, "state game: Recording");
+
+    close(window, &notes);
+    let own = folder.0.file_name().unwrap().to_str().unwrap();
+    let left = processes::list().iter().filter(|process| process.exe.contains(own) && process.exe.ends_with("game.exe")).count();
+    assert_eq!(left, 1, "the helper does not run, so this showed nothing");
+
+    let from = notes.all().len();
+    let _window = open_program(&other, &["--exit-after", "180"]);
+    notes.wait(from, 1, "state other: Recording");
+    session.quit();
+    assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_minimised_game_keeps_its_recording() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]"));
+    let notes = session.notes.clone();
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+    std::thread::sleep(Duration::from_secs(5));
+
+    let id = processes::windows().iter().find(|found| found.pid == window.0.id()).unwrap().id;
+    // SAFETY: takes the handle of any window, also of one that has closed.
+    assert!(unsafe { ShowWindowAsync(HWND(id as *mut _), SW_MINIMIZE) }.as_bool());
+    // Longer than a game may be gone.
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(processes::windows().iter().all(|found| found.id != id), "the window is not minimised");
+    assert_eq!(processes::open_windows().iter().find(|found| found.id == id).map(|found| found.view), Some(View::Minimised));
+    assert_eq!(notes.count(IDLE), 0, "{:#?}", notes.all());
+    session.send(Event::Save);
+    notes.wait(0, 1, "saved ");
+
+    close(window, &notes);
+    session.quit();
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_chosen_program_is_recorded_whatever_the_config_says() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]\nnot_games = [{:?}]", exe.file_name().unwrap()));
+    let config = std::fs::read(folder.0.join("config.toml")).unwrap();
+    let notes = session.notes.clone();
+    notes.wait(0, 1, IDLE);
+    // Two more looks.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(notes.count(IDLE), 1, "{:#?}", notes.all());
+    assert!(notes.all().iter().all(|note| !note.contains(": Recording")), "{:#?}", notes.all());
+
+    session.send(Event::RecordUntilClosed(exe.clone()));
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+    std::thread::sleep(Duration::from_secs(5));
+    session.send(Event::Save);
+    let saved = notes.wait(0, 1, "saved ");
+    assert!(Path::new(&saved[0]["saved ".len()..]).is_file());
+
+    close(window, &notes);
+    session.quit();
+    assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());
+    assert_eq!(std::fs::read(folder.0.join("config.toml")).unwrap(), config);
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn quitting_ends_a_recording_that_is_just_starting() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (_window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]"));
+    session.notes.wait(0, 1, &format!("state {}: ", name(&exe)));
+    let took = session.quit();
+    assert!(took < Duration::from_secs(10), "quitting took {took:?}");
+    let log = std::fs::read_to_string(folder.0.join("renver.log")).unwrap();
+    assert!(log.contains("the recording was stopped") && log.trim_end().ends_with("quit"), "{log}");
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_game_on_discords_list_is_recorded_under_its_name() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let _end = EndAll(&folder);
+    let program = program(&folder, "listed.exe");
+    let own = folder.0.file_name().unwrap().to_str().unwrap();
+    let list = format!(r#"[{{"name": "Game of the List", "executables": [{{"name": "{own}/listed.exe", "os": "win32"}}]}}]"#);
+    List::parse(list.as_bytes()).unwrap().save(&folder.0.join("lists"), None).unwrap();
+
+    let mut session = Session::start(&folder, "");
+    let notes = session.notes.clone();
+    notes.wait(0, 1, IDLE);
+    let window = open_program(&program, &["--exit-after", "180"]);
+    notes.wait(0, 1, "state Game of the List: Recording");
+    close(window, &notes);
+    session.quit();
+    assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_chosen_program_ends_when_the_player_says_so() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    log::init(&folder.0.join("renver.log"));
+    let (_window, exe) = open();
+    let mut session = Session::start(&folder, "");
+    let notes = session.notes.clone();
+    notes.wait(0, 1, IDLE);
+    session.send(Event::RecordUntilClosed(exe.clone()));
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+
+    let from = notes.all().len();
+    let asked = Instant::now();
+    session.send(Event::StopCapturing);
+    notes.wait(from, 1, IDLE);
+    assert!(asked.elapsed() < Duration::from_secs(5), "ended after {:?}", asked.elapsed());
+    // Two more looks: the window is still open and must not count.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(notes.all().len(), from + 1, "{:#?}", notes.all());
+    session.quit();
+}
