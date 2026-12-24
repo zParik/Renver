@@ -715,8 +715,15 @@ mod tests {
 
     /// Whether the loop of this thread is told to end.
     fn told_to_end() -> bool {
+        let mut message = MSG::default();
+        // Windows holds the end back until every other message is taken.
         // SAFETY: the message is a live variable.
-        unsafe { PeekMessageW(&mut MSG::default(), None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool()
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if message.message == WM_QUIT {
+                return true;
+            }
+        }
+        false
     }
 
     #[test]
