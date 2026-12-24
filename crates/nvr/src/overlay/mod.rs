@@ -5,7 +5,7 @@
 //! This module connects the panel to the config file and to the daemon.
 
 mod backend;
-mod layer_shell;
+mod wayland;
 
 use nvr_core::overlay::{panel, surface};
 

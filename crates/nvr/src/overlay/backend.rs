@@ -1,8 +1,7 @@
-//! Where the panel is shown on Linux. The one backend so far is `layer_shell`,
-//! for Wayland compositors with the wlr-layer-shell protocol.
+//! Where the panel is shown on Linux. The one backend so far is `wayland`.
 
-use super::layer_shell;
 use super::surface::App;
+use super::wayland;
 
 /// How to show the panel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,5 +20,5 @@ pub trait Backend {
 
 /// Picks the backend for the running session.
 pub fn open(options: &Options) -> Result<Box<dyn Backend>, String> {
-    Ok(Box::new(layer_shell::LayerShell::open(options)?))
+    Ok(Box::new(wayland::Wayland::open(options)?))
 }

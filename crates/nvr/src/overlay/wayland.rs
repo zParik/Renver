@@ -1,7 +1,7 @@
-//! The panel as a layer-shell surface, for Wayland compositors with the
-//! wlr-layer-shell protocol. The surface covers one output on the overlay
-//! layer, which is above fullscreen windows, and takes the keyboard while it
-//! is open.
+//! The panel on Wayland. With the wlr-layer-shell protocol it is a surface on
+//! the overlay layer, which is above fullscreen windows, and takes the keyboard
+//! while it is open. GNOME lacks that protocol. There the panel is a
+//! see-through fullscreen window, which closes when another gets the keyboard.
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1,
 use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 use xkbcommon::xkb;
 
@@ -145,6 +146,10 @@ fn scaled(logical: u32, scale: u32) -> usize {
 struct State {
     /// Size of the surface in logical pixels, once the compositor has set it.
     size: Option<(u32, u32)>,
+    /// The size a window is offered, until the compositor asks to use it.
+    offered: Option<(u32, u32)>,
+    /// The panel is a window and closes when it loses the keyboard.
+    window: bool,
     /// The size or the scale changed since the app was told.
     resized: bool,
     closed: bool,
@@ -161,6 +166,7 @@ struct State {
     touch: Option<wl_touch::WlTouch>,
     cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     cursor: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    pointer_image: Option<PointerImage>,
     /// Where the pointer or the finger is.
     at: (f32, f32),
     wheel: Wheel,
@@ -188,6 +194,85 @@ delegate_noop!(State: wl_compositor::WlCompositor);
 delegate_noop!(State: wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: zwlr_layer_shell_v1::ZwlrLayerShellV1);
+
+/// What the compositor shows the surface as.
+enum Role {
+    Layer(zwlr_layer_surface_v1::ZwlrLayerSurfaceV1),
+    Window { shell: xdg_wm_base::XdgWmBase, surface: xdg_surface::XdgSurface, toplevel: xdg_toplevel::XdgToplevel },
+}
+
+impl Role {
+    fn destroy(&self) {
+        match self {
+            Role::Layer(layer) => layer.destroy(),
+            Role::Window { shell, surface, toplevel } => {
+                toplevel.destroy();
+                surface.destroy();
+                shell.destroy();
+            }
+        }
+    }
+}
+
+/// The pointer image, for compositors that do not draw one by its name.
+struct PointerImage {
+    surface: wl_surface::WlSurface,
+    hotspot: (i32, i32),
+    /// Its pixels, which the compositor reads as long as it shows them.
+    _theme: wayland_cursor::CursorTheme,
+}
+
+impl PointerImage {
+    fn load(connection: &Connection, compositor: &wl_compositor::WlCompositor, shm: &wl_shm::WlShm, queue: &QueueHandle<State>) -> Option<Self> {
+        let mut theme = wayland_cursor::CursorTheme::load(connection, shm.clone(), 24).ok()?;
+        let cursor = ["default", "left_ptr"].into_iter().find_map(|name| theme.get_cursor(name).map(|cursor| cursor[0].clone()))?;
+        let ((width, height), hotspot) = (cursor.dimensions(), cursor.hotspot());
+        let surface = compositor.create_surface(queue, PointerSurface);
+        surface.attach(Some(&cursor), 0, 0);
+        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.commit();
+        Some(Self { surface, hotspot: (hotspot.0 as i32, hotspot.1 as i32), _theme: theme })
+    }
+}
+
+/// Marks the surface of the pointer image, whose events say nothing about the panel.
+struct PointerSurface;
+
+impl Dispatch<wl_surface::WlSurface, PointerSurface> for State {
+    fn event(_: &mut Self, _: &wl_surface::WlSurface, _: wl_surface::Event, _: &PointerSurface, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+    fn event(_: &mut Self, shell: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            shell.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
+    fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            // Zero leaves the size to the window. A fullscreen one is told its size.
+            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => state.offered = Some((width as u32, height as u32)),
+            xdg_toplevel::Event::Close => state.closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+    fn event(state: &mut Self, surface: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            let size = state.offered.take().or(state.size).unwrap_or((1280, 720));
+            if state.size != Some(size) {
+                state.size = Some(size);
+                state.resized = true;
+            }
+        }
+    }
+}
 delegate_noop!(State: wp_viewporter::WpViewporter);
 delegate_noop!(State: wp_viewport::WpViewport);
 delegate_noop!(State: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
@@ -287,6 +372,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 // A game may have hidden the pointer; over the panel it shows.
                 if let Some(cursor) = &state.cursor {
                     cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                } else if let Some(image) = &state.pointer_image {
+                    pointer.set_cursor(serial, Some(&image.surface), image.hotspot.0, image.hotspot.1);
                 }
                 state.at = (surface_x as f32, surface_y as f32);
                 state.inputs.push(Input::PointerMove { x: state.at.0, y: state.at.1 });
@@ -354,7 +441,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 }
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => keys.repeat = (rate, delay),
-            wl_keyboard::Event::Leave { .. } => keys.held = None,
+            wl_keyboard::Event::Leave { .. } => {
+                keys.held = None;
+                state.closed |= state.window;
+            }
             wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Released), .. } => {
                 if keys.held.as_ref().is_some_and(|(held, ..)| *held == key) {
                     keys.held = None;
@@ -372,12 +462,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     }
 }
 
-pub struct LayerShell {
+pub struct Wayland {
     connection: Connection,
     queue: EventQueue<State>,
     state: State,
     surface: wl_surface::WlSurface,
-    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    role: Role,
     shm: wl_shm::WlShm,
     /// Sets the logical size of the surface, when the scale is a fraction.
     viewport: Option<wp_viewport::WpViewport>,
@@ -391,7 +481,7 @@ pub struct LayerShell {
     shown: Option<usize>,
 }
 
-impl LayerShell {
+impl Wayland {
     pub fn open(options: &Options) -> Result<Self, String> {
         let connection = Connection::connect_to_env().map_err(|e| format!("cannot reach a Wayland compositor: {e}"))?;
         let (globals, mut queue) = registry_queue_init::<State>(&connection).map_err(|e| format!("cannot list what the compositor offers: {e}"))?;
@@ -399,7 +489,6 @@ impl LayerShell {
         let missing = |what: &str| format!("the compositor does not offer {what}, which the panel needs");
         let compositor: wl_compositor::WlCompositor = globals.bind(&handle, 4..=6, ()).map_err(|_| missing("wl_compositor version 4"))?;
         let shm: wl_shm::WlShm = globals.bind(&handle, 1..=1, ()).map_err(|_| missing("wl_shm"))?;
-        let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&handle, 1..=4, ()).map_err(|_| missing("the wlr-layer-shell protocol"))?;
         let seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 1..=8, ()).ok();
         let viewporter: Option<wp_viewporter::WpViewporter> = globals.bind(&handle, 1..=1, ()).ok();
         let scales: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1> = globals.bind(&handle, 1..=1, ()).ok();
@@ -407,6 +496,8 @@ impl LayerShell {
 
         let mut state = State {
             size: None,
+            offered: None,
+            window: false,
             resized: false,
             closed: false,
             scale: 120,
@@ -419,6 +510,7 @@ impl LayerShell {
             touch: None,
             cursor_shapes: globals.bind(&handle, 1..=1, ()).ok(),
             cursor: None,
+            pointer_image: None,
             at: (0.0, 0.0),
             wheel: Wheel::default(),
             finger: None,
@@ -437,15 +529,33 @@ impl LayerShell {
             }
         };
 
+        if state.cursor_shapes.is_none() {
+            state.pointer_image = PointerImage::load(&connection, &compositor, &shm, &handle);
+        }
         let surface = compositor.create_surface(&handle, ());
-        let layer = shell.get_layer_surface(&surface, output.as_ref(), zwlr_layer_shell_v1::Layer::Overlay, "renver".to_string(), &handle, ());
-        // All four edges: the surface covers the output, bars included.
-        layer.set_anchor(zwlr_layer_surface_v1::Anchor::all());
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(match options.no_keyboard {
-            true => zwlr_layer_surface_v1::KeyboardInteractivity::None,
-            false => zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
-        });
+        let role = match globals.bind::<zwlr_layer_shell_v1::ZwlrLayerShellV1, _, _>(&handle, 1..=4, ()) {
+            Ok(shell) => {
+                let layer = shell.get_layer_surface(&surface, output.as_ref(), zwlr_layer_shell_v1::Layer::Overlay, "renver".to_string(), &handle, ());
+                // All four edges: the surface covers the output, bars included.
+                layer.set_anchor(zwlr_layer_surface_v1::Anchor::all());
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(match options.no_keyboard {
+                    true => zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                    false => zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive,
+                });
+                Role::Layer(layer)
+            }
+            Err(_) => {
+                let shell: xdg_wm_base::XdgWmBase = globals.bind(&handle, 1..=6, ()).map_err(|_| missing("a way to show windows"))?;
+                let window = shell.get_xdg_surface(&surface, &handle, ());
+                let toplevel = window.get_toplevel(&handle, ());
+                toplevel.set_title("Renver".to_string());
+                toplevel.set_app_id("renver".to_string());
+                toplevel.set_maximized();
+                state.window = true;
+                Role::Window { shell, surface: window, toplevel }
+            }
+        };
         let viewport = match (&viewporter, &scales) {
             (Some(viewporter), Some(scales)) => {
                 scales.get_fractional_scale(&surface, &handle, ());
@@ -456,7 +566,7 @@ impl LayerShell {
         // The compositor answers this empty commit with the size to draw at.
         surface.commit();
         let inhibit = globals.bind(&handle, 1..=1, ()).ok();
-        Ok(Self { connection, queue, state, surface, layer, shm, viewport, seat, inhibit, inhibitor: None, made: 0, shown: None })
+        Ok(Self { connection, queue, state, surface, role, shm, viewport, seat, inhibit, inhibitor: None, made: 0, shown: None })
     }
 
     /// Turns the compositor's own shortcuts off or back on for the panel.
@@ -583,13 +693,13 @@ impl LayerShell {
     }
 }
 
-impl Backend for LayerShell {
+impl Backend for Wayland {
     fn run(mut self: Box<Self>, app: &mut dyn App) -> Result<(), String> {
         let outcome = self.run_until_closed(app);
         // The panel leaves the screen now, not when the process ends.
         self.hold_shortcuts(false);
         self.state.buffers.clear();
-        self.layer.destroy();
+        self.role.destroy();
         self.surface.destroy();
         let _ = self.connection.flush();
         outcome

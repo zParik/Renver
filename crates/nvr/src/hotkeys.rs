@@ -7,7 +7,9 @@
 //! other compositor nothing is registered, and the user is shown the line to
 //! add to their own config.
 
+mod gsettings;
 mod hyprland;
+mod kde;
 
 use crate::keys::Combo;
 pub use nvr_core::hotkeys::Action;
@@ -85,7 +87,8 @@ impl Hotkeys {
     /// Finds the compositor. `dropped` is called, on another thread, whenever
     /// `refresh` should run.
     pub fn new(dropped: impl Fn() + Send + 'static) -> Self {
-        let mut backend = hyprland::Hyprland::connect().map(|hyprland| Box::new(hyprland) as Box<dyn Backend>);
+        let hyprland = hyprland::Hyprland::connect().map(|hyprland| Box::new(hyprland) as Box<dyn Backend>);
+        let mut backend = hyprland.or_else(|| gsettings::GSettings::connect().map(|settings| Box::new(settings) as Box<dyn Backend>)).or_else(|| kde::Kde::connect().map(|kde| Box::new(kde) as Box<dyn Backend>));
         if let Some(backend) = &mut backend {
             backend.watch(Box::new(dropped));
         }

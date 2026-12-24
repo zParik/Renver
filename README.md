@@ -42,7 +42,8 @@ Works:
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
-- On Hyprland, the daemon registers the save key and the panel key itself.
+- On Hyprland, KDE Plasma and GNOME, the daemon registers the save key and the
+  panel key itself.
 
 No drop in frame rate has been noticed in these games. It has not been
 benchmarked.
@@ -52,14 +53,14 @@ Does not work yet:
 - AMD and Intel GPUs. Only NVENC is implemented.
 - Recording a single window on a compositor other than Hyprland. There
   `record = "games"` records the whole monitor, and `nvr status` says so.
-- The settings panel on GNOME and on X11. It needs the `wlr-layer-shell`
-  protocol.
-- Registering hotkeys on any compositor other than Hyprland. `nvr status`
-  prints the line to add to the compositor's config.
+- The settings panel on X11.
+- Registering hotkeys on Sway and other compositors that are not named above.
+  `nvr status` prints the line to add to the compositor's config.
 
 Not tried yet:
 
-- Any compositor other than Hyprland.
+- Recording on any compositor other than Hyprland. On GNOME and KDE Plasma only
+  the panel and the hotkeys have been tried.
 - Games with a native Wayland window.
 - Discord clients other than the official one.
 - Hotkeys with a classic `hyprland.conf`, and after `hyprctl reload`.
@@ -95,11 +96,9 @@ draw your keys and mouse into the clips, also install
 `renver-input-helper_<version>_amd64.deb`, which holds
 [the key reader](#the-key-reader).
 
-GNOME, the default desktop of Ubuntu and Debian, has two limits. The settings
-panel does not open there, so change the settings in
-[the file](#configuration). Hotkeys have to be added by hand: under Settings >
-Keyboard > Custom Shortcuts, add one that runs `nvr save`. Recording has not
-been tried on GNOME yet.
+On GNOME, the default desktop of Ubuntu and Debian, `CTRL+F10` saves a clip,
+because GNOME uses `ALT+F10` itself to maximize a window. `ALT+Z` opens the
+settings panel. Recording has not been tried on GNOME yet.
 
 `sudo apt remove renver` uninstalls it. Your clips and settings stay.
 
@@ -498,6 +497,13 @@ A combination is any of `CTRL`, `ALT`, `SHIFT` and `SUPER`, then one key
 name such as `F10`, `Z` or `space`, joined by `+`. An empty string turns the
 hotkey off.
 
+GNOME, Cinnamon, MATE, XFCE and Unity use `ALT+F10` to maximize a window. There
+the save key is `CTRL+F10` until you choose another one.
+
+Renver does not replace a shortcut of yours or of the desktop. If one of the
+combinations is in use, the daemon registers nothing for that hotkey and
+`nvr status` says so.
+
 #### Hyprland
 
 The daemon registers both hotkeys through Hyprland's control socket when it
@@ -536,7 +542,12 @@ A daemon that is stopped with `SIGKILL` cannot remove its binds. The next
 
 #### Other compositors
 
-Renver registers nothing. Start `nvr daemon` at login, then run `nvr status`
+On KDE Plasma and GNOME the daemon registers both hotkeys when it starts and
+removes them when it exits. They are listed in the shortcut settings of the
+desktop as `Renver: save clip` and `Renver: open settings`. KDE cannot use
+`SHIFT` together with a digit or a punctuation mark, and `nvr status` says so.
+
+Elsewhere Renver registers nothing. Start `nvr daemon` at login, then run `nvr status`
 and add the line it prints for each hotkey. On Sway it prints:
 
 ```
@@ -550,8 +561,9 @@ The panel shows the same lines under the two hotkeys.
 |------------------------------------|----------------------------------------------------------|---------------------------------------------|
 | Hyprland                           | Run on 0.57                                              | Registered by the daemon                    |
 | Sway, other wlroots compositors    | Not run. They implement `wlr-layer-shell`.               | Add the `bindsym` lines from `nvr status`   |
-| KDE Plasma                         | Not run. KWin implements `wlr-layer-shell`.              | Bind the two commands in System Settings    |
-| GNOME                              | No. Mutter does not implement `wlr-layer-shell`.         | Bind `nvr save` as a custom shortcut        |
+| KDE Plasma                         | Run on 5.27 and 6.8                                      | Registered by the daemon                    |
+| GNOME                              | Run on 46, as a window over the game                     | Registered by the daemon                    |
+| Cinnamon                           | Not run                                                  | Registered by the daemon, not tried         |
 | X11                                | No. `nvr overlay` needs a Wayland session.               | Bind `nvr save` in your window manager      |
 
 ## Audio tracks
@@ -668,7 +680,7 @@ bitrate_mbps = 20
 codec = "h264"            # h264, hevc or av1
 output_dir = "~/Videos/clips"   # each game gets a subfolder here
 audio_tracks = ["game", "background"]   # "mic" and "discord" can be added
-save_key = "ALT+F10"      # hotkey for nvr save, "" for none
+save_key = "ALT+F10"      # hotkey for nvr save, "" for none; CTRL+F10 on GNOME
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100

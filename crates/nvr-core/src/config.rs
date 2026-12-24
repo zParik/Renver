@@ -176,6 +176,9 @@ pub enum Scope {
 
 #[cfg(not(windows))]
 const SAVE_KEY: &str = "ALT+F10";
+/// On desktops where ALT+F10 makes a window as large as the screen.
+#[cfg(not(windows))]
+const SAVE_KEY_BESIDE_MAXIMIZE: &str = "CTRL+F10";
 #[cfg(not(windows))]
 const OVERLAY_KEY: &str = "ALT+Z";
 // NVIDIA's overlay takes ALT+F10 and ALT+Z on Windows.
@@ -183,6 +186,24 @@ const OVERLAY_KEY: &str = "ALT+Z";
 const SAVE_KEY: &str = "CTRL+F10";
 #[cfg(windows)]
 const OVERLAY_KEY: &str = "CTRL+F9";
+
+/// The save key for the desktop that `XDG_CURRENT_DESKTOP` names.
+#[cfg(not(windows))]
+fn save_key_on(desktop: &str) -> &'static str {
+    const MAXIMIZE: [&str; 6] = ["GNOME", "X-CINNAMON", "CINNAMON", "MATE", "XFCE", "UNITY"];
+    let maximizes = desktop.split(':').any(|name| MAXIMIZE.contains(&name.to_ascii_uppercase().as_str()));
+    if maximizes { SAVE_KEY_BESIDE_MAXIMIZE } else { SAVE_KEY }
+}
+
+#[cfg(not(windows))]
+fn default_save_key() -> String {
+    save_key_on(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()).to_string()
+}
+
+#[cfg(windows)]
+fn default_save_key() -> String {
+    SAVE_KEY.to_string()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -196,7 +217,7 @@ impl Default for Config {
             monitor: None,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
-            save_key: SAVE_KEY.to_string(),
+            save_key: default_save_key(),
             overlay_key: OVERLAY_KEY.to_string(),
             input_overlay: false,
             input_overlay_position: [2, 97],
@@ -430,6 +451,12 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn the_save_key_keeps_off_the_one_that_maximizes_windows() {
+        assert_eq!(["Hyprland", "KDE", "", "ubuntu:GNOME", "X-Cinnamon"].map(save_key_on), ["ALT+F10", "ALT+F10", "ALT+F10", "CTRL+F10", "CTRL+F10"]);
+    }
+
     #[test]
     fn empty_file_gives_defaults() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
@@ -491,7 +518,9 @@ mod tests {
     #[test]
     fn hotkeys_have_defaults_and_may_be_empty() {
         let config = Config::default();
-        let expected = if cfg!(windows) { ["CTRL+F10", "CTRL+F9"] } else { ["ALT+F10", "ALT+Z"] };
+        // On Linux the save key depends on the desktop that the test runs on.
+        let save_key = default_save_key();
+        let expected = if cfg!(windows) { ["CTRL+F10", "CTRL+F9"] } else { [save_key.as_ref(), "ALT+Z"] };
         assert_eq!([config.save_key().unwrap().to_string(), config.overlay_key().unwrap().to_string()], expected);
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
         assert_eq!(config.save_key(), None);
