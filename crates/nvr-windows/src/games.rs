@@ -34,6 +34,9 @@ pub fn game_of(exe: &str, class: &str, libraries: &Libraries, list: Option<&List
     if listed(&config.not_games, &path) || is_tool(exe) {
         return None;
     }
+    // Only the player's own list makes one of these a game.
+    let nothing = Libraries::default();
+    let (libraries, list) = if APPS.contains(&file) { (&nothing, None) } else { (libraries, list) };
     let java = matches!(file, "java.exe" | "javaw.exe");
     let name = installed(&libraries.steam, &path)
         .or_else(|| installed(&libraries.epic, &path))
@@ -66,6 +69,9 @@ const GAME_CLASSES: [&str; 2] = ["GLFW30", "LWJGL"];
 
 /// Programs that stores install like games, and which run beside them.
 const TOOLS: [&str; 2] = ["wallpaper64.exe", "wallpaper32.exe"];
+/// Programs that Discord's or Game Bar's list may hold although they are no
+/// games.
+const APPS: [&str; 6] = ["aseprite.exe", "krita.exe", "losslessscaling.exe", "dock_64.exe", "blender.exe", "obs64.exe"];
 const TOOL_FOLDER: &str = r"\steamapps\common\steamvr\";
 
 /// Whether a program is one of the tools, which are never taken for games.
@@ -273,6 +279,15 @@ mod tests {
             let config = Config { games: vec![exe.to_string()], ..Config::default() };
             assert_eq!(named_with(exe, "", &config), None, "{exe}");
         }
+    }
+
+    #[test]
+    fn an_app_is_a_game_only_when_the_player_says_so() {
+        let exe = r"C:\Program Files\Krita (x64)\bin\krita.exe";
+        let libraries = Libraries { game_bar: vec![exe.to_string()], ..Libraries::default() };
+        assert_eq!(game_of(exe, "", &libraries, None, &Config::default()), None);
+        let mine = Config { games: vec!["krita.exe".to_string()], ..Config::default() };
+        assert!(game_of(exe, "", &libraries, None, &mine).is_some_and(|game| game.from_games));
     }
 
     #[test]

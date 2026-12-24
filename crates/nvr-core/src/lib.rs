@@ -13,3 +13,4 @@ pub mod log;
 pub mod mux;
 pub mod overlay;
 pub mod ring;
+pub mod tools;

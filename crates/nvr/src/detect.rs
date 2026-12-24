@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use nvr_core::tools::is_steam_tool;
 use serde_json::Value;
 
 use crate::config;
@@ -48,7 +49,8 @@ fn entries(environ: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// The launcher marker in a process environment block (`NAME=value` entries
-/// separated by NUL), with its value. A marker with an empty value is ignored.
+/// separated by NUL), with its value. A marker with an empty value is ignored,
+/// and a tool from Steam, such as Wallpaper Engine, is no game.
 fn marker(environ: &[u8]) -> Option<(Launcher, &[u8])> {
     // The first value of each marker, taken in one pass over the block.
     let mut values = [None; MARKERS.len()];
@@ -59,7 +61,8 @@ fn marker(environ: &[u8]) -> Option<(Launcher, &[u8])> {
             }
         }
     }
-    MARKERS.iter().zip(values).find_map(|((_, launcher), value)| value.filter(|value| !value.is_empty()).map(|value| (*launcher, value)))
+    let found = MARKERS.iter().zip(values).find_map(|((_, launcher), value)| value.filter(|value| !value.is_empty()).map(|value| (*launcher, value)));
+    found.filter(|(launcher, id)| !(matches!(launcher, Launcher::Steam) && is_steam_tool(id)))
 }
 
 /// True when a process environment block carries a launcher marker.
@@ -264,6 +267,13 @@ mod tests {
         assert!(!is_game_environment(b"SteamGameId=\0"));
         assert!(!is_game_environment(b"NOT_SteamGameId=5\0"));
         assert!(!is_game_environment(b""));
+    }
+
+    #[test]
+    fn a_tool_from_steam_is_not_a_game() {
+        assert!(!is_game_environment(b"HOME=/home/x\0SteamGameId=431960\0"));
+        // Heroic, started from Steam next to Wallpaper Engine's number.
+        assert!(is_game_environment(b"SteamGameId=431960\0HEROIC_APP_NAME=Fortnite\0"));
     }
 
     #[test]

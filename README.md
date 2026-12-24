@@ -27,6 +27,8 @@ Works:
   Launcher (Minecraft) appears, and stops about 10 seconds after it exits. Games it has picked up so far:
   War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and
   World War Z.
+  Tools that Steam lists as games are left alone: Wallpaper Engine, SteamVR,
+  Lossless Scaling, OBS Studio, Blender and 15 others.
 - H.264, HEVC and AV1 video at the monitor's resolution, up to its refresh
   rate.
 - On Hyprland, `record = "games"` records the game's window and not the

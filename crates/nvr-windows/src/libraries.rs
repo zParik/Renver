@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use nvr_core::tools::is_steam_tool;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
 use windows::core::{HSTRING, Owned, PWSTR};
 
@@ -69,10 +70,12 @@ fn steam_folders(text: &str) -> Vec<String> {
     vdf_values(text, "path").collect()
 }
 
-/// The folder below `steamapps\common` and the name in an app manifest.
+/// The folder below `steamapps\common` and the name in an app manifest, if it
+/// is a game's and not a tool's.
 fn steam_game(text: &str) -> Option<(String, String)> {
     let first = |key| vdf_values(text, key).next().filter(|value| !value.is_empty());
-    Some((first("installdir")?, first("name")?))
+    let tool = first("appid").is_some_and(|id| is_steam_tool(id.as_bytes()));
+    (!tool).then_some((first("installdir")?, first("name")?))
 }
 
 /// The folder and the name in one of Epic's manifests, which are JSON, if it
@@ -311,6 +314,8 @@ mod tests {
         // Without a folder all of `common` would be this game.
         assert_eq!(steam_game("\"name\" \"x\"\n\"installdir\" \"\""), None);
         assert_eq!(steam_game(""), None);
+        // Wallpaper Engine is a tool.
+        assert_eq!(steam_game(&MANIFEST.replace("367520", "431960")), None);
     }
 
     #[test]
