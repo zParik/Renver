@@ -1,4 +1,4 @@
-name: Windows branch
+name: Windows
 
 on:
   # Only by hand: the tests run on our own computers.
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  # The Windows version compiles files of the Linux one, so both are built.
+  # Both versions are built on nvr-core.
   linux:
     runs-on: ubuntu-latest
     container: archlinux:base-devel

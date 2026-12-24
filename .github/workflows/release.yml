@@ -6,10 +6,10 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  linux:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
@@ -24,11 +24,54 @@ jobs:
         env:
           PACMAN_KEY: ${{ secrets.PACMAN_KEY }}
         run: packaging/build-pacman.sh "${GITHUB_REF_NAME#v}" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Its tests run on our own computers before a release: packaging/windows/check.sh.
+  windows:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      # Without git the checkout has no history, and the download names its commit.
+      - run: pacman -Syu --noconfirm --needed git >/dev/null
+      - uses: actions/checkout@v7
+      - name: Build
+        run: packaging/windows/build-arch.sh dist
+      - name: Check that the tag matches the program version
+        run: test -f "dist/renver-${GITHUB_REF_NAME#v}-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      # Proves that the files were built here, from this commit:
+      #   gh attestation verify FILE --repo zParik/Renver
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pacman -S --noconfirm --needed github-cli >/dev/null
           gh release create "$GITHUB_REF_NAME" dist/* --latest \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Renver ${GITHUB_REF_NAME#v}" \
