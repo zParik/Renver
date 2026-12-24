@@ -225,7 +225,27 @@ ok() { printf '    %s%s%s %s\n' "$PINK" "$G_OK" "$RESET" "$1"; }
 note() { printf '      %s%s%s\n' "$GREY" "$1" "$RESET"; }
 warn() { printf '    %s!%s %s\n' "$BLUSH$BOLD" "$RESET" "$1"; }
 
-warn_no_nvidia() { warn "No NVIDIA driver is loaded. Renver records on NVIDIA GPUs only so far."; }
+# Renver records with NVIDIA's own driver, and through VA-API on AMD and Intel.
+check_graphics() {
+  local found=""
+  if [[ -r /sys/module/nvidia/version ]]; then
+    ok "NVIDIA driver $(</sys/module/nvidia/version)"
+    found=1
+  fi
+  if [[ -d /sys/module/amdgpu ]]; then
+    ok "AMD graphics"
+    found=1
+  fi
+  if [[ -d /sys/module/i915 || -d /sys/module/xe ]]; then
+    ok "Intel graphics"
+    # Beside an NVIDIA or AMD card, Intel's graphics rarely record.
+    if [[ -z $found ]] && ! pacman -T intel-media-driver >/dev/null 2>&1; then
+      warn "Recording on Intel graphics needs the package intel-media-driver."
+    fi
+    found=1
+  fi
+  if [[ -z $found ]]; then warn "No driver for NVIDIA, AMD or Intel graphics is loaded. Renver cannot record without one."; fi
+}
 
 # Stops the installer. $1 says what failed, further arguments say what to do.
 die() {
@@ -325,11 +345,7 @@ check() {
     warn "Hyprland is not installed. Elsewhere, bind 'nvr save' to a key."
   fi
 
-  if [[ -r /sys/module/nvidia/version ]]; then
-    ok "NVIDIA driver $(</sys/module/nvidia/version)"
-  else
-    warn_no_nvidia
-  fi
+  check_graphics
 
   get_root "Root is needed for pacman, for $PREFIX and for setcap."
 }
@@ -576,9 +592,7 @@ check_package() {
   else
     die "nvr-kms-helper may not read the screen." "Install the package again: sudo pacman -S renver"
   fi
-  if [[ ! -r /sys/module/nvidia/version ]]; then
-    warn_no_nvidia
-  fi
+  check_graphics
   old_copies
 }
 
