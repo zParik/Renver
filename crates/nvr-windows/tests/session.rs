@@ -182,6 +182,46 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
 
 #[test]
 #[ignore = "needs Direct3D"]
+fn all_the_time_one_recording_goes_on_through_a_game() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    let log_file = folder.0.join("renver.log");
+    log::init(&log_file);
+    let (window, exe) = open();
+    let config = format!("games = [{exe:?}]");
+    drop(window);
+    let mut session = Session::start(&folder, &format!("record = \"always\"\n{config}"));
+    let notes = session.notes.clone();
+    let saved_in = |from: usize| {
+        std::thread::sleep(Duration::from_secs(3));
+        session.send(Event::Save);
+        let clip = PathBuf::from(&notes.wait(from, 1, "saved ")[0]["saved ".len()..]);
+        clip.parent().unwrap().file_name().unwrap().to_str().unwrap().to_string()
+    };
+
+    notes.wait(0, 1, "state Recording");
+    assert_eq!(saved_in(0), "Desktop");
+    let (window, _) = open();
+    let from = notes.all().len();
+    notes.wait(from, 1, &format!("state {}: Recording", name(&exe)));
+    assert_eq!(saved_in(from), name(&exe));
+    let from = notes.all().len();
+    drop(window);
+    notes.wait(from, 1, "state Recording");
+    let text = std::fs::read_to_string(&log_file).unwrap();
+    assert_eq!((text.matches("recording on ").count(), text.matches("recording window").count()), (1, 0), "{text}");
+
+    // Back to games in the file while none runs.
+    let path = folder.0.join("config.toml");
+    let from = notes.all().len();
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("\"always\"", "\"games\"")).unwrap();
+    notes.wait(from, 1, IDLE);
+    session.quit();
+    assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
 fn what_a_game_leaves_behind_does_not_keep_the_recording() {
     let _alone = alone();
     let folder = Folder::new("session");

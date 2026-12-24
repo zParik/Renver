@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use nvr_core::overlay::panel::Display;
+use nvr_core::overlay::panel::{Display, tell_apart};
 
 /// The lit displays, the largest first: that is the one which is recorded
 /// while the config names none.
@@ -32,13 +32,8 @@ fn list_in(folder: &Path) -> Vec<Display> {
         .collect();
     found.sort_by(|(one, a), (other, b)| other.cmp(one).then_with(|| a.name.cmp(&b.name)));
     let mut displays: Vec<Display> = found.into_iter().map(|(_, display)| display).collect();
-    // Two displays of the same model are told apart by where they are plugged in.
-    let labels: Vec<String> = displays.iter().map(|display| display.label.clone()).collect();
-    for display in &mut displays {
-        if display.label != display.name && labels.iter().filter(|label| **label == display.label).count() > 1 {
-            display.label = format!("{} ({})", display.label, display.name);
-        }
-    }
+    let connectors: Vec<String> = displays.iter().map(|display| display.name.clone()).collect();
+    tell_apart(&mut displays, &connectors);
     displays
 }
 

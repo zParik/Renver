@@ -36,6 +36,8 @@ pub struct Shared {
     /// The game's processes, whose windows are recorded. What reads the keys
     /// has it too.
     pub target: Arc<Mutex<Vec<u32>>>,
+    /// Record a whole display, whatever it shows, and not a window.
+    pub whole: AtomicBool,
     /// `Config::input_overlay`. `None` while it is off.
     pub input_overlay: Mutex<Option<([u8; 2], Theme)>>,
     /// Why there is no input overlay although it is on.
@@ -59,6 +61,7 @@ impl Shared {
             stop: AtomicBool::new(false),
             start: Instant::now(),
             target: Arc::new(Mutex::new(game.to_vec())),
+            whole: AtomicBool::new(false),
             input_overlay: Mutex::new(None),
             input_problem: Mutex::new(None),
             window: AtomicIsize::new(0),
@@ -82,12 +85,14 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Starts recording the windows of the processes in `game`. Returns once
+    /// Starts recording the windows of the processes in `game`, or with `whole`
+    /// a display, where those are only what the game track holds. Returns once
     /// the encoder runs, or with the reason it does not. `tell` gets what the
     /// player should know while it runs.
-    pub fn start(config: &Config, game: &[u32], tell: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self, String> {
+    pub fn start(config: &Config, game: &[u32], whole: bool, tell: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self, String> {
         let tracks = config.audio_tracks.clone();
         let shared = Arc::new(Shared::new(config.duration_secs, tracks.len(), game));
+        shared.whole.store(whole, Ordering::Relaxed);
         *shared.input_overlay.lock().unwrap() = config.input_overlay();
         let mut threads = Vec::new();
         let streams = (|| {
@@ -125,6 +130,11 @@ impl Recorder {
     /// Changes which processes are the game, when it starts or ends some.
     pub fn set_game(&self, game: &[u32]) {
         *self.shared.target.lock().unwrap() = game.to_vec();
+    }
+
+    /// Goes over to a whole display, or back to the game's window.
+    pub fn set_whole(&self, whole: bool) {
+        self.shared.whole.store(whole, Ordering::Relaxed);
     }
 
     /// Turns the input overlay on or off, moves it or changes its theme.
@@ -170,7 +180,10 @@ impl Recorder {
         let snapshot = if self.shared.has_picture.load(Ordering::Relaxed) {
             Ok(self.shared.ring.lock().unwrap().snapshot())
         } else {
-            Err("the game's window has not been captured yet".to_string())
+            Err(match self.shared.whole.load(Ordering::Relaxed) {
+                true => "the screen has not been captured yet".to_string(),
+                false => "the game's window has not been captured yet".to_string(),
+            })
         };
         let (video, audio) = (self.video.clone(), self.audio.clone());
         let dir = self.output_dir.join(folder_name(game));

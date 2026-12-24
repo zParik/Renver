@@ -23,9 +23,9 @@ use crate::games::{listed, plain};
 use crate::hotkeys::Action;
 use crate::keys::Combo;
 use crate::session::{Event, State};
-use crate::{log, shell, tray};
+use crate::{displays, log, shell, tray};
 use nvr_core::overlay::{panel, surface};
-use panel::{Daemon, Effect, Info, Panel};
+use panel::{Daemon, Display, Effect, Info, Panel};
 use surface::{App, Damage, Flow, Frame, Input};
 pub use win32::CLASS;
 
@@ -174,6 +174,8 @@ struct Overlay {
     front: Option<Front>,
     state: State,
     taken: [bool; 2],
+    /// Those that were there when the panel opened.
+    displays: Vec<Display>,
     /// The program that `Effect::Capture`, `Effect::Remember` and
     /// `Effect::Forget` are about: two can have the same name.
     target: Option<PathBuf>,
@@ -190,13 +192,15 @@ struct Overlay {
 impl Overlay {
     fn new(front: Option<Front>, state: State, taken: [bool; 2], events: Sender<Event>, news: Receiver<News>, link: Link, takes_keys: Arc<AtomicBool>) -> Self {
         let panel = Panel::new(state.config.clone());
-        let mut overlay = Self { panel, front, state, taken, target: None, events, news, link, takes_keys, apply_at: None, returns_focus: true };
+        let displays = displays::list().into_iter().map(|found| found.display).collect();
+        let mut overlay = Self { panel, front, state, taken, displays, target: None, events, news, link, takes_keys, apply_at: None, returns_focus: true };
         overlay.refresh();
         overlay
     }
 
     fn refresh(&mut self) {
-        let (info, target) = info(&self.state, self.front.as_ref(), self.taken);
+        let (mut info, target) = info(&self.state, self.front.as_ref(), self.taken);
+        info.displays = self.displays.clone();
         self.target = target;
         self.panel.set_daemon(Daemon::Running(info));
     }
@@ -348,9 +352,10 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         codec: Some(state.applied.codec.clone()),
         audio_tracks: Some(state.applied.audio_tracks.clone()),
         known_tracks: Some(Track::ALL.to_vec()),
-        // Has no effect and is not shown. As the file has it, it is never
-        // written.
+        // As the file has it: a change needs no new recording.
         record: Some(state.config.record.clone()),
+        source: Some(if state.whole { "screen" } else { "window" }.to_string()),
+        monitor: state.applied.monitor.clone(),
         buffered: state.buffered,
         capture: Some(true),
         inputs: Some(true),

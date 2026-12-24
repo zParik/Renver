@@ -226,6 +226,17 @@ pub struct Display {
     pub label: String,
 }
 
+/// Adds to the names of displays of the same model where each of them is, from
+/// `places`.
+pub fn tell_apart(displays: &mut [Display], places: &[String]) {
+    let labels: Vec<String> = displays.iter().map(|display| display.label.clone()).collect();
+    for (display, place) in displays.iter_mut().zip(places) {
+        if display.label != *place && labels.iter().filter(|label| **label == display.label).count() > 1 {
+            display.label = format!("{} ({place})", display.label);
+        }
+    }
+}
+
 /// What the daemon said when asked for `info`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Info {
@@ -1030,17 +1041,13 @@ impl Panel {
 
     /// What a running recording holds, and whether that is less than the
     /// mode asks for: the whole screen in place of the game's window.
-    #[cfg_attr(windows, allow(dead_code))]
     fn source_note(&self) -> Option<(&'static str, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         let source = info.source.as_deref().filter(|_| info.recording)?;
         match (&info.picked, source) {
             (Some(_), "window") => Some(("Records only the window you picked", false)),
             (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
-            #[cfg(not(windows))]
             _ => hint(source),
-            #[cfg(windows)]
-            _ => None,
         }
     }
 
@@ -1102,8 +1109,6 @@ impl Panel {
         let top = y;
         let right = PAD + SIDE;
         let running = &self.applied;
-        // The Windows version always records during games.
-        #[cfg(not(windows))]
         {
             sketch.label(y, "Record");
             match self.lock() {
@@ -1637,10 +1642,7 @@ impl Panel {
         match stop {
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
-            #[cfg(not(windows))]
             Stop::Record => self.lock().is_none(),
-            #[cfg(windows)]
-            Stop::Record => false,
             Stop::Display => !self.displays().is_empty(),
             Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Next => self.next_offer().is_some(),

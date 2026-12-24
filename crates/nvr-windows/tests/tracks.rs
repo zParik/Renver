@@ -54,7 +54,7 @@ fn record(folder: &Folder, game: u32, tracks: &[Track]) -> Vec<Vec<f32>> {
     log::init(&folder.0.join("renver.log"));
     let output_dir = folder.0.to_str().unwrap().to_string();
     let config = Config { fps: 30, bitrate_mbps: 5, output_dir, audio_tracks: tracks.to_vec(), ..Config::default() };
-    let recorder = Recorder::start(&config, &[game], Arc::new(|text| eprintln!("told: {text}"))).unwrap();
+    let recorder = Recorder::start(&config, &[game], false, Arc::new(|text| eprintln!("told: {text}"))).unwrap();
     std::thread::sleep(Duration::from_secs(8));
     let (sender, saved) = mpsc::channel();
     recorder.save("Tones", move |result| drop(sender.send(result)));

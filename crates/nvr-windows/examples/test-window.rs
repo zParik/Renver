@@ -37,9 +37,10 @@ fn args() -> impl Iterator<Item = String> {
 }
 
 fn option(name: &str) -> Option<String> {
-    let mut args = args().skip_while(|arg| arg != name);
-    args.next()?;
-    Some(args.next().unwrap_or_else(|| panic!("{name} needs a value")))
+    // The last one counts: a test adds its own after those of all tests.
+    let args: Vec<String> = args().collect();
+    let at = args.iter().rposition(|arg| arg == name)?;
+    Some(args.get(at + 1).unwrap_or_else(|| panic!("{name} needs a value")).clone())
 }
 
 fn seconds(name: &str) -> Option<Duration> {

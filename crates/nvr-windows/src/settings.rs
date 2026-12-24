@@ -186,12 +186,6 @@ pub(crate) fn one_line(error: &str) -> String {
     format!("{before}{place}: {}", reason.join(", "))
 }
 
-/// Settings in use that only the Linux version has, as the file names them.
-pub fn ignored(config: &Config) -> Vec<&'static str> {
-    let all = [(config.always(), "record = \"always\"")];
-    all.into_iter().filter(|(used, _)| *used).map(|(_, name)| name).collect()
-}
-
 fn stamp(path: &Path) -> Stamp {
     match fs::metadata(path) {
         Ok(file) => Some((file.modified().ok(), file.len())),
@@ -330,7 +324,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::{Settings, create, ignored, one_line, with_autodetect};
+    use super::{Settings, create, one_line, with_autodetect};
     use crate::config::{Config, Scope};
 
     const OSU: &str = r"C:\Games\osu!\osu!.exe";
@@ -506,13 +500,6 @@ mod tests {
         let error = result.unwrap_err();
         assert!(error.contains("config.toml") && error.contains("read-only"), "{error}");
         assert_eq!((folder.read().as_str(), left), ("fps = 30\n", 1));
-    }
-
-    #[test]
-    fn settings_without_effect_on_windows_are_named() {
-        assert_eq!(ignored(&Config::default()), Vec::<&str>::new());
-        let config = Config { record: "always".to_string(), input_overlay: true, compress: true, ..Config::default() };
-        assert_eq!(ignored(&config), ["record = \"always\""]);
     }
 
     #[test]

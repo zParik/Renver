@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::{Folder, PATIENCE, TestWindow, alone};
 use nvr_windows::config::{Config, Theme};
 use nvr_windows::ffi::{self, check};
-use nvr_windows::log;
+use nvr_windows::{displays, log};
 use nvr_windows::processes;
 use nvr_windows::recorder::Recorder;
 use windows::Win32::Foundation::HWND;
@@ -48,6 +48,11 @@ fn record(args: &[&str]) -> (Clip, usize) {
 
 /// As `record`, for as long as `during` takes with the window's process.
 fn record_while(args: &[&str], config: Config, during: impl FnOnce(u32)) -> (Clip, usize) {
+    record_from(args, config, false, during)
+}
+
+/// The same with `whole` from the display and not from the window.
+fn record_from(args: &[&str], config: Config, whole: bool, during: impl FnOnce(u32)) -> (Clip, usize) {
     let _alone = alone();
     // For the size of the test window in real pixels.
     // SAFETY: concerns this thread only, which ends with the test.
@@ -57,7 +62,8 @@ fn record_while(args: &[&str], config: Config, during: impl FnOnce(u32)) -> (Cli
     let mut window = TestWindow::open(&common::test_window(), args);
     let config = Config { fps: 30, bitrate_mbps: 5, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..config };
 
-    let recorder = Recorder::start(&config, &[window.0.id()], Arc::new(|_| {})).unwrap();
+    let game = [window.0.id()];
+    let recorder = Recorder::start(&config, if whole { &[] } else { &game }, whole, Arc::new(|_| {})).unwrap();
     // Only now do the seconds of the window's changes count, so that they fall
     // into the clip however long the start took.
     window.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
@@ -178,7 +184,7 @@ fn without_a_window_nothing_is_recorded_in_its_place() {
     let folder = Folder::new("capture");
     log::init(&folder.0.join("renver.log"));
     let config = Config { fps: 30, output_dir: folder.0.to_str().unwrap().to_string(), audio_tracks: Vec::new(), ..Config::default() };
-    let recorder = Recorder::start(&config, &[], Arc::new(|text| panic!("{text}"))).unwrap();
+    let recorder = Recorder::start(&config, &[], false, Arc::new(|text| panic!("{text}"))).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let (sender, saved) = mpsc::channel();
     recorder.save("Test window", move |result| drop(sender.send(result)));
@@ -198,6 +204,31 @@ fn a_window_becomes_a_clip() {
     assert_eq!(windows, 1);
     // A window wider than the monitor's shape reaches both sides.
     assert!(!upright(clip.frames.last().unwrap()));
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_whole_display_is_recorded_with_what_is_on_it() {
+    let display = displays::pick(None).unwrap().display.name;
+    for monitor in [None, Some(display)] {
+        // Larger than the display, so that its middle is the window wherever
+        // Windows opens it.
+        let config = Config { monitor, ..Config::default() };
+        let (clip, windows) = record_from(&["--size", "6000x4000"], config, true, |_| std::thread::sleep(LENGTH));
+        assert_eq!(windows, 0, "nothing is known about the window");
+        let mut seen: Vec<[u8; 3]> = clip.frames.iter().map(|frame| frame.centre).collect();
+        seen.dedup();
+        assert!(seen.iter().filter(|centre| colour(**centre).is_some()).count() >= 3, "too few colours of the window: {seen:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn no_other_display_is_recorded_for_a_missing_one() {
+    let _alone = alone();
+    let config = Config { monitor: Some("SAM0000#gone".to_string()), audio_tracks: Vec::new(), ..Config::default() };
+    let error = Recorder::start(&config, &[], true, Arc::new(|text| panic!("{text}"))).err().unwrap();
+    assert_eq!(error, "the display that was chosen is off or not connected");
 }
 
 #[test]

@@ -17,7 +17,7 @@ use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
 use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
 use crate::recorder::Recorder;
-use crate::settings::{Settings, ignored, one_line};
+use crate::settings::{Settings, one_line};
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
 use crate::{front, libraries, log, paths};
@@ -39,6 +39,9 @@ const QUIT_PATIENCE: Duration = Duration::from_secs(10);
 const SAVE_PATIENCE: Duration = Duration::from_secs(60);
 
 const NO_GAME: &str = "no game is running";
+
+/// Folder of the clips that are saved while no game runs.
+const DESKTOP_FOLDER: &str = "Desktop";
 
 pub enum Event {
     /// Write the buffer to a clip.
@@ -77,6 +80,8 @@ pub struct State {
     pub applied: Config,
     /// Why the clips have no input overlay although it is on.
     pub input_problem: Option<String>,
+    /// Whether a whole display is recorded, and not a window.
+    pub whole: bool,
     /// The program that is recorded, or about to be.
     pub program: Option<Recorded>,
     /// `games` of the config file.
@@ -394,8 +399,6 @@ struct Session {
     held: Vec<(u32, Held)>,
     /// More of its processes, which Windows does not let Renver hold.
     refused: Vec<u32>,
-    /// Whether the log says which settings have no effect.
-    named_ignored: bool,
     saves: usize,
     /// What the player was last told.
     state: State,
@@ -473,7 +476,6 @@ impl Session {
             round: 0,
             held: Vec::new(),
             refused: Vec::new(),
-            named_ignored: false,
             saves: 0,
             state: State::default(),
             keys: None,
@@ -526,9 +528,6 @@ impl Session {
                 log!("the config file was read");
                 self.known.clear();
                 self.fit_buffer();
-                if !std::mem::replace(&mut self.named_ignored, true) {
-                    ignored(&self.settings.config).iter().for_each(|name| log!("{name} has no effect on Windows"));
-                }
             }
             Some(Err(error)) => {
                 log!("the config file is not used: {error}");
@@ -543,6 +542,25 @@ impl Session {
         if self.keys.as_ref() != Some(&keys) {
             self.ui.keys(keys.clone());
             self.keys = Some(keys);
+        }
+    }
+
+    /// Whether to record a whole display: all the time, except while the player
+    /// has chosen a program.
+    fn whole(&self) -> bool {
+        self.settings.config.always() && !self.follow.by_hand()
+    }
+
+    /// Whether there is something to record.
+    fn wanted(&self) -> bool {
+        self.settings.config.always() || self.follow.game().is_some()
+    }
+
+    /// Tells a running recording what to record.
+    fn aim(&self) {
+        if let Stage::Running(recorder) = &self.stage {
+            recorder.set_game(&self.pids());
+            recorder.set_whole(self.whole());
         }
     }
 
@@ -585,7 +603,7 @@ impl Session {
     /// a closed game leaves behind may be guarded too, but has no window.
     fn reach(&mut self, windows: &[Window]) {
         match self.follow.game() {
-            Some(game) if self.held.is_empty() && !self.refused.is_empty() => {
+            Some(game) if self.held.is_empty() && !self.refused.is_empty() && !self.whole() => {
                 if windows.iter().any(|window| self.refused.contains(&window.pid))
                     && let Some(text) = self.attempts.refused(Instant::now(), &game.name)
                 {
@@ -637,14 +655,20 @@ impl Session {
         match step {
             Step::Keep => return,
             Step::Start(game) => log!("the game is {}, {}", game.name, game.exe),
-            Step::Stop => log!("nothing is recorded any more"),
+            Step::Stop => log!("the game is over"),
         }
-        self.round += 1;
         self.attempts.reset();
-        self.stop_running();
-        self.held.clear();
+        // One that goes on all the time holds what was before the game too.
+        if !self.settings.config.always() {
+            self.round += 1;
+            self.stop_running();
+        }
+        let old = std::mem::take(&mut self.held);
         self.refused.clear();
         self.hold(processes, windows);
+        self.aim();
+        // Only now: until here a recording that goes on had their ids.
+        drop(old);
     }
 
     /// Does what is due: replaces a recording that ended, starts one that is
@@ -659,7 +683,13 @@ impl Session {
             }
             self.stop(recorder);
         }
-        if matches!(self.stage, Stage::Idle) && !self.held.is_empty() && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
+        // The config file can go back to games while none runs.
+        if !self.wanted() && matches!(self.stage, Stage::Running(_)) {
+            self.stop_running();
+        }
+        self.aim();
+        let ready = self.whole() || !self.held.is_empty();
+        if matches!(self.stage, Stage::Idle) && ready && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
             self.start();
         }
         self.use_next_list();
@@ -698,6 +728,7 @@ impl Session {
             config: config.clone(),
             applied: recorder.map_or(config, |_| &self.recorded_with).clone(),
             input_problem: recorder.and_then(Recorder::input_problem),
+            whole: self.whole(),
             program,
             games: config.games.clone(),
             clips: paths::clips(config),
@@ -716,25 +747,25 @@ impl Session {
 
     fn detail(&self) -> String {
         match (&self.stage, self.follow.game(), &self.attempts.failure) {
-            (Stage::Running(recorder), Some(_), _) => recorder.status(),
-            (_, Some(_), Some(error)) => format!("Cannot record: {error}"),
-            (_, Some(_), None) => "the recording starts".to_string(),
+            (Stage::Running(recorder), ..) => recorder.status(),
             // Before the first look nobody knows whether a game runs.
             (_, None, _) if self.libraries_at.is_none() => "Starting".to_string(),
-            (_, None, _) => format!("Not recording, {NO_GAME}"),
+            (_, _, Some(error)) if self.wanted() => format!("Cannot record: {error}"),
+            (_, _, None) if self.wanted() => "the recording starts".to_string(),
+            (..) => format!("Not recording, {NO_GAME}"),
         }
     }
 
     fn start(&mut self) {
         self.stage = Stage::Busy;
         self.recorded_with = self.settings.config.clone();
-        let (config, pids, round, notes) = (self.settings.config.clone(), self.pids(), self.round, self.notes.clone());
+        let (config, pids, whole, round, notes) = (self.settings.config.clone(), self.pids(), self.whole(), self.round, self.notes.clone());
         std::thread::spawn(move || {
             let teller = notes.clone();
             // The recorder calls this between two frames, so it only leaves a
             // note.
             let tell = Arc::new(move |text: &str| drop(teller.send(Note::Tell(text.to_string()))));
-            let result = catch_unwind(AssertUnwindSafe(|| Recorder::start(&config, &pids, tell)));
+            let result = catch_unwind(AssertUnwindSafe(|| Recorder::start(&config, &pids, whole, tell)));
             let _ = notes.send(Note::Started(round, result.unwrap_or_else(|_| Err("the recorder crashed".to_string()))));
         });
     }
@@ -746,10 +777,10 @@ impl Session {
             Ok(recorder) if round != self.round => self.stop(recorder),
             Ok(recorder) => {
                 log!("{}", recorder.status());
-                // They may have changed meanwhile too.
-                recorder.set_game(&self.pids());
                 self.attempts.started();
+                // What to record may have changed meanwhile too.
                 self.stage = Stage::Running(recorder);
+                self.aim();
                 self.fit_buffer();
             }
             Err(error) => {
@@ -785,11 +816,11 @@ impl Session {
     }
 
     fn save(&mut self) {
-        let (recorder, game) = match (&self.stage, self.follow.game()) {
-            (Stage::Running(recorder), Some(game)) => (recorder, game),
-            (_, game) => {
-                let reason = match (game, &self.attempts.failure) {
-                    (None, _) => NO_GAME.to_string(),
+        let recorder = match &self.stage {
+            Stage::Running(recorder) if self.wanted() => recorder,
+            _ => {
+                let reason = match (self.wanted(), &self.attempts.failure) {
+                    (false, _) => NO_GAME.to_string(),
                     (_, Some(error)) => format!("cannot record: {error}"),
                     (_, None) => "the recording is not running yet, try again in a few seconds".to_string(),
                 };
@@ -802,7 +833,8 @@ impl Session {
         let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
         let small = compress::Settings::of(&self.settings.config).zip(self.compressor.as_ref().map(Compressor::queue));
         self.saves += 1;
-        recorder.save(&game.name, move |result| {
+        let folder = self.follow.game().map_or(DESKTOP_FOLDER, |game| game.name.as_str());
+        recorder.save(folder, move |result| {
             // Dropped once the player knows.
             let _saving = saving;
             let clip = result.as_ref().ok().cloned();
@@ -869,7 +901,7 @@ impl Session {
             one_line(&error)
         })?;
         self.read_settings();
-        let restarts = self.follow.game().is_some() && !matches!(self.stage, Stage::Idle) && self.recorded_with.needs_restart(&self.settings.config);
+        let restarts = self.wanted() && !matches!(self.stage, Stage::Idle) && self.recorded_with.needs_restart(&self.settings.config);
         if scope != Scope::All {
             return Ok(if restarts { "settings applied, except those that restart recording" } else { "settings applied" }.to_string());
         }
@@ -1515,6 +1547,24 @@ mod tests {
         let state = session.state();
         assert_eq!((state.text.as_str(), state.detail.as_str()), ("a: the recording starts", "the recording starts"));
         assert_eq!(state.program.unwrap().name, "a");
+    }
+
+    #[test]
+    fn all_the_time_there_is_something_to_record_without_a_game() {
+        let (mut session, notes) = idle();
+        session.libraries_at = Some(Instant::now());
+        assert!(!session.wanted() && !session.whole());
+        session.settings.config.record = "always".to_string();
+        assert!(session.wanted() && session.whole());
+        assert_eq!(session.state().text, "the recording starts");
+        session.take(Note::From(Event::Save));
+        assert_eq!(notes.starting("failed"), ["failed the recording is not running yet, try again in a few seconds"]);
+        session.follow.scan(Instant::now(), &[game("a")]);
+        assert!(session.whole(), "a game that was found is recorded with all around it");
+        session.follow.choose(Instant::now(), game("b"), &[]);
+        assert!(session.wanted() && !session.whole(), "the player asked for this program only");
+        session.follow.release();
+        assert!(session.whole());
     }
 
     #[test]

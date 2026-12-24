@@ -30,17 +30,18 @@ fn panel(info: Info) -> Panel {
 fn panels() -> Vec<Panel> {
     let below = |recording| Info { window: Some((7, "Paint".to_string())), remembered: Some(false), ..info(recording) };
     let picked = Info { picked: Some("A program with quite a long name of its own".to_string()), remembered: Some(true), ..info(true) };
-    // Settings of the Linux version can stand in a config file on Windows.
-    let mut foreign = Panel::new(Config { record: "always".to_string(), input_overlay: true, compress: true, ..Config::default() });
-    foreign.resize(1920.0, 1080.0);
-    foreign.set_daemon(Daemon::Running(Info { record: Some("always".to_string()), ..info(true) }));
+    let mut always = Panel::new(Config { record: "always".to_string(), input_overlay: true, compress: true, ..Config::default() });
+    always.resize(1920.0, 1080.0);
+    let displays = [("SAM7058#5&1", "Odyssey G5"), ("LEN40A9#4&2", "Built-in screen")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() });
+    always.set_daemon(Daemon::Running(Info { record: Some("always".to_string()), source: Some("screen".to_string()), displays: displays.to_vec(), ..info(true) }));
+    assert!(always.shown(Stop::Display));
     let mut staged = panel(below(true));
     staged.config.fps = 30;
     staged.hold();
     let mut waiting = panel(below(false));
     waiting.wait_for_save_key();
     waiting.rebuild();
-    vec![panel(info(false)), panel(info(true)), panel(below(false)), panel(below(true)), panel(picked), foreign, staged, waiting]
+    vec![panel(info(false)), panel(info(true)), panel(below(false)), panel(below(true)), panel(picked), always, staged, waiting]
 }
 
 fn texts(panel: &Panel) -> Vec<String> {
@@ -48,11 +49,10 @@ fn texts(panel: &Panel) -> Vec<String> {
 }
 
 #[test]
-fn rows_that_windows_does_not_have_are_absent() {
+fn every_row_is_there() {
     for panel in panels() {
         let texts = texts(&panel);
-        assert!(!texts.iter().any(|text| text == "Record"), "{texts:?}");
-        for row in ["Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay"] {
+        for row in ["Record", "Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay"] {
             assert!(texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
         assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(*track))), "{texts:?}");

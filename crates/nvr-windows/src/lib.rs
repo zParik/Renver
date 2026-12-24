@@ -8,6 +8,7 @@ pub mod aac;
 pub mod audio;
 pub mod capture;
 pub mod detectable;
+pub mod displays;
 pub mod encode;
 pub mod explorer;
 pub mod front;

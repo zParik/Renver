@@ -94,6 +94,11 @@ settings over the game. Uninstall it under Settings > Apps. Your clips and
 settings stay. The options are at the top of
 [the script](packaging/windows/install.ps1).
 
+Renver records the game's window. With "All the time" in the settings it
+records a whole display, also while no game runs, and "Display" chooses which
+one. Clips without a game go to the folder `Desktop`. Keys are drawn into the
+clip only while a game is in front.
+
 ## Debian, Ubuntu and Linux Mint (early test)
 
 One package is for Debian 12 and 13, Ubuntu 23.04 and newer, Linux Mint 22 and

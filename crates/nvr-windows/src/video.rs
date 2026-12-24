@@ -1,4 +1,4 @@
-//! The video thread: captures the game's window, encodes it and pushes the
+//! The video thread: captures the game's window or a whole display, encodes it and pushes the
 //! packets into the replay buffer.
 
 use std::sync::atomic::Ordering;
@@ -6,25 +6,19 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
-    MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
-};
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-use windows::core::PCWSTR;
 
-use crate::capture::Capture;
+use crate::capture::{Capture, Subject};
 use crate::config::Config;
 use crate::encode::Encoder;
 use crate::gpu::Gpu;
 use crate::inputs;
-use crate::log;
 use crate::processes;
+use crate::{displays, log};
 use crate::mux::CodecParams;
 use crate::recorder::Shared;
 use crate::ring::Packet;
@@ -156,29 +150,6 @@ pub fn capped_fps(wanted: u32, refresh: u32) -> u32 {
     if refresh <= 1 || refresh + 1 == wanted { wanted } else { wanted.min(refresh) }
 }
 
-/// Size in pixels and refresh rate of the monitor that shows `window`, or of
-/// the primary one.
-fn monitor_of(window: Option<isize>) -> Result<((u32, u32), u32), String> {
-    let mut info = MONITORINFOEXW::default();
-    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-    // SAFETY: both structures say their size, and the name of the monitor ends
-    // in a zero. A window that is gone is answered with some monitor.
-    unsafe {
-        let monitor = match window {
-            Some(window) => MonitorFromWindow(HWND(window as *mut _), MONITOR_DEFAULTTONEAREST),
-            None => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
-        };
-        if !GetMonitorInfoW(monitor, (&raw mut info).cast()).as_bool() {
-            return Err("cannot read the size of the monitor".to_string());
-        }
-        // When it fails, the rate stays 0, which is an unknown one.
-        let _ = EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode);
-    }
-    let area = info.monitorInfo.rcMonitor;
-    Ok((((area.right - area.left) as u32, (area.bottom - area.top) as u32), mode.dmDisplayFrequency))
-}
-
 /// WinRT on this thread, multithreaded, until dropped.
 pub(crate) struct Apartment;
 
@@ -207,23 +178,39 @@ impl Drop for Apartment {
 /// A texture, and how much of it the picture covers.
 type Picture = (ID3D11Texture2D, (u32, u32));
 
-/// The window that is recorded at the moment.
+/// What is recorded at the moment.
 struct Source<'a> {
     gpu: &'a Gpu,
     shared: &'a Shared,
     fps: u32,
     capture: Option<Capture>,
-    /// Windows whose capture failed, each of which is logged once.
-    failed: Vec<isize>,
+    /// The name of the display that is recorded as a whole. Without one, the
+    /// first that is captured gives its name, so that no other follows it.
+    display: Option<String>,
+    /// What could not be captured, each of which is logged once.
+    failed: Vec<Subject>,
+    /// Set when the last picture must not be shown any more.
+    outdated: bool,
+    /// Whether the log says that the display is missing.
+    missing: bool,
 }
 
 impl Source<'_> {
     /// Looks for the game's window and captures it, if it is not the one
     /// already captured. Only a lost graphics device is an error.
     fn look(&mut self) -> Result<(), String> {
-        if self.capture.as_ref().is_some_and(Capture::closed) {
-            log!("the game's window is gone");
+        if let Some(gone) = self.capture.as_ref().filter(|capture| capture.closed()) {
+            log!("{} is gone", if matches!(gone.subject(), Subject::Window(_)) { "the game's window" } else { "the display" });
             self.end();
+        }
+        let on_display = matches!(self.capture.as_ref().map(Capture::subject), Some(Subject::Display(_)));
+        if self.shared.whole.load(Ordering::Relaxed) {
+            return if on_display { Ok(()) } else { self.look_at_display() };
+        }
+        // The display must not stay in the picture of a recording of a game.
+        if on_display {
+            self.end();
+            self.outdated = true;
         }
         let target = self.shared.target.lock().unwrap().clone();
         let windows = processes::windows();
@@ -237,7 +224,8 @@ impl Source<'_> {
         if self.capture.is_some() && self.shared.window.load(Ordering::Relaxed) == window.id {
             return Ok(());
         }
-        match Capture::start(self.gpu, window.id, self.fps) {
+        let subject = Subject::Window(window.id);
+        match Capture::start(self.gpu, subject, self.fps) {
             Ok(capture) => {
                 let place = if window.fullscreen { "fullscreen" } else { "not fullscreen" };
                 log!("recording window {:#x}, {}x{}, {place}", window.id, window.width, window.height);
@@ -246,7 +234,33 @@ impl Source<'_> {
                 self.shared.fullscreen.store(window.fullscreen, Ordering::Relaxed);
                 Ok(())
             }
-            Err(error) => self.failure(window.id, error),
+            Err(error) => self.failure(subject, error),
+        }
+    }
+
+    /// Captures the display. While it is missing, the last picture stays.
+    fn look_at_display(&mut self) -> Result<(), String> {
+        let found = match displays::pick(self.display.as_deref()) {
+            Ok(found) => found,
+            Err(error) => {
+                if !std::mem::replace(&mut self.missing, true) {
+                    log!("{error}");
+                }
+                return Ok(());
+            }
+        };
+        self.missing = false;
+        self.end();
+        let subject = Subject::Display(found.monitor);
+        match Capture::start(self.gpu, subject, self.fps) {
+            Ok(capture) => {
+                log!("recording the display {}, {}x{}", found.display.label, found.size.0, found.size.1);
+                self.capture = Some(capture);
+                self.display = Some(found.display.name);
+                self.shared.fullscreen.store(false, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(error) => self.failure(subject, error),
         }
     }
 
@@ -256,9 +270,9 @@ impl Source<'_> {
         match self.capture.as_mut().map_or(Ok(None), Capture::latest) {
             Ok(picture) => Ok(picture),
             Err(error) => {
-                let window = self.shared.window.load(Ordering::Relaxed);
+                let subject = self.capture.as_ref().map(Capture::subject);
                 self.end();
-                self.failure(window, error).map(|()| None)
+                subject.map_or(Ok(()), |subject| self.failure(subject, error)).map(|()| None)
             }
         }
     }
@@ -268,22 +282,23 @@ impl Source<'_> {
         self.shared.window.store(0, Ordering::Relaxed);
     }
 
-    fn failure(&mut self, window: isize, error: String) -> Result<(), String> {
+    fn failure(&mut self, subject: Subject, error: String) -> Result<(), String> {
         if lost(self.gpu).is_some() {
             return Err(error);
         }
-        if !self.failed.contains(&window) {
-            self.failed.push(window);
-            log!("window {window:#x}: {error}");
+        if !self.failed.contains(&subject) {
+            self.failed.push(subject);
+            log!("{subject:x?}: {error}");
         }
         Ok(())
     }
 
     /// Whether the player is in the game. Any window of it counts, not only the
     /// captured one: the game may have opened another that cannot be captured.
+    /// Never so while a display is recorded, which may well stand still.
     fn focused(&self) -> bool {
         // SAFETY: takes no arguments.
-        in_game(processes::owner(unsafe { GetForegroundWindow() }), &self.shared.target.lock().unwrap())
+        !self.shared.whole.load(Ordering::Relaxed) && in_game(processes::owner(unsafe { GetForegroundWindow() }), &self.shared.target.lock().unwrap())
     }
 }
 
@@ -328,11 +343,16 @@ fn record(config: &Config, shared: &Shared, tell: &dyn Fn(&str), ready: &mut Rea
 }
 
 fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), ready: &mut Ready) -> Result<(), String> {
-    // The clip takes the size of the monitor the game's window is on now, and
-    // keeps it: a new size would start the encoder over and empty the buffer.
+    // The clip takes the size of the recorded display, or of the one the game's
+    // window is on now, and keeps it: a new size would start the encoder over
+    // and empty the buffer.
     let target = shared.target.lock().unwrap().clone();
-    let window = choose(&processes::windows(), |pid| target.contains(&pid)).map(|window| window.id);
-    let (monitor, refresh) = monitor_of(window)?;
+    let whole = shared.whole.load(Ordering::Relaxed);
+    let window = choose(&processes::windows(), |pid| target.contains(&pid)).filter(|_| !whole).map(|window| window.id);
+    let (monitor, refresh) = match window {
+        Some(window) => displays::of_window(window)?,
+        None => displays::pick(config.monitor.as_deref().filter(|_| whole)).map(|found| (found.size, found.refresh))?,
+    };
     let size = clip_size(monitor, &config.codec);
     let fps = capped_fps(config.fps, refresh);
     let encoder = Encoder::new(gpu, config, size, fps)?;
@@ -343,7 +363,7 @@ fn record_on(gpu: &Gpu, config: &Config, shared: &Shared, tell: &dyn Fn(&str), r
         let _ = ready.send(Ok(VideoInfo { params, fps, size }));
     }
 
-    let source = Source { gpu, shared, fps, capture: None, failed: Vec::new() };
+    let source = Source { gpu, shared, fps, capture: None, display: config.monitor.clone(), failed: Vec::new(), outdated: false, missing: false };
     let mut pace = Pace::default();
     let result = record_frames(source, encoder, scaler, tell, &mut pace);
     log!("{} frames encoded, {} left out because they were late", pace.encoded, pace.late);
@@ -389,6 +409,9 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         if elapsed >= next_look {
             source.look()?;
             next_look = elapsed + LOOK_EVERY;
+            if std::mem::take(&mut source.outdated) {
+                picture = None;
+            }
         }
         let new = source.latest()?;
         let is_new = new.is_some();
