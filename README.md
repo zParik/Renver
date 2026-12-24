@@ -25,8 +25,8 @@ key and that stretch becomes an MP4 in `~/Videos/clips/<game>/`.
 The command is called `nvr`.
 
 Frames are read from the kernel's display layer (KMS), composited with OpenGL
-and encoded by NVENC. All three steps run on the GPU, and only the compressed
-video reaches system memory. Nothing is written to disk until you save.
+and encoded by NVENC, or by VA-API on AMD and Intel graphics. All three steps
+run on the GPU, and only the compressed video reaches system memory. Nothing is written to disk until you save.
 
 Website: <https://zparik.github.io/Renver/>
 
@@ -64,7 +64,9 @@ benchmarked.
 
 Does not work yet:
 
-- AMD and Intel GPUs. Only NVENC is implemented.
+- AMD and Intel graphics are new and hardly tested. Intel was tried with a test
+  picture only, and AMD not at all. See
+  [AMD and Intel graphics](#amd-and-intel-graphics).
 - Recording a single window on a compositor other than Hyprland. There
   `record = "games"` records the whole monitor, and `nvr status` says so.
 - The settings panel on X11.
@@ -102,7 +104,8 @@ clip only while a game is in front.
 ## Debian, Ubuntu and Linux Mint (early test)
 
 One package is for Debian 12 and 13, Ubuntu 23.04 and newer, Linux Mint 22 and
-what is based on them. It needs an NVIDIA card with NVIDIA's own driver.
+what is based on them. It needs an NVIDIA card with NVIDIA's own driver, or AMD
+or Intel graphics that can encode video.
 Download `renver_<version>_amd64.deb` from the
 [releases](https://github.com/zParik/Renver/releases/latest) and install it:
 
@@ -216,8 +219,21 @@ sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
 
-You also need the proprietary NVIDIA driver (`nvidia-utils` on Arch), which
-provides NVENC and CUDA.
+With an NVIDIA card you also need the proprietary driver (`nvidia-utils` on
+Arch), which provides NVENC and CUDA.
+
+### AMD and Intel graphics
+
+These are encoded through VA-API. AMD's driver for it is part of `mesa` on
+Arch, and Intel's is `intel-media-driver`. `vainfo --display drm` from
+`libva-utils` lists what your card can encode: lines that end in
+`VAEntrypointEncSlice` or `VAEntrypointEncSliceLP`. Renver records with the card
+that your monitor is connected to. If that cannot encode the codec you chose,
+nothing is recorded, and `nvr status` says why.
+
+Graphics that are part of the processor share its power with the game. There
+Renver scales the video down to 1080p at most. On Intel it uses the small
+encoder that leaves the 3D part of the chip to the game, where there is one.
 
 ## Other distributions
 
@@ -376,7 +392,8 @@ button beside the status. It drops all of them and keeps the clips.
   4 threads, on efficiency cores where there are some.
 - "GPU" uses NVENC. The same clip took 7 seconds for one try, and a copy that
   comes out too large is made a second time. If that does not fit either, or
-  the GPU cannot read the video, the CPU makes the copy.
+  the GPU cannot read the video, the CPU makes the copy. On AMD
+  and Intel graphics it always does.
 - "Discard" deletes the clip once its copy is finished and checked. The
   separate audio tracks go with it. If the copy fails, or parts of the clip
   could not be read, the clip stays.
@@ -854,8 +871,9 @@ settings.
    buffer reaches the daemon as a file descriptor too.
 2. The daemon imports each buffer as an OpenGL texture and draws the planes,
    cursor included, into one image.
-3. CUDA copies that image into an NVENC input frame, GPU to GPU.
-4. NVENC returns compressed packets, which go into a ring buffer in RAM. Old
+3. CUDA copies that image into an NVENC input frame, GPU to GPU. On AMD and
+   Intel, OpenGL draws it into the frame of the encoder.
+4. The encoder returns compressed packets, which go into a ring buffer in RAM. Old
    packets fall out once the buffer holds the configured length.
 5. PipeWire delivers audio per application. Each track is encoded to AAC and
    kept in the same ring buffer.

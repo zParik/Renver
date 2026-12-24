@@ -36,10 +36,13 @@ check() {
 }
 
 package_renver() {
-  pkgdesc='Instant-replay recorder for Linux gamers on NVIDIA GPUs'
+  pkgdesc='Instant-replay recorder for Linux gamers'
   # ffmpeg by name for its programs, which make the small copies.
-  depends+=(ffmpeg gcc-libs libcap libnotify mesa nvidia-utils)
-  optdepends=('renver-input-helper: draw held keys and the mouse into the clips'
+  depends+=(ffmpeg gcc-libs libcap libnotify mesa)
+  # A card needs what its games need as well, so none of these is forced.
+  optdepends=('nvidia-utils: record on NVIDIA cards'
+              'intel-media-driver: record on Intel graphics'
+              'renver-input-helper: draw held keys and the mouse into the clips'
               'nautilus-python: compress videos from the menu of Nautilus')
   # Both install /usr/bin/nvr.
   conflicts=(neovim-remote)

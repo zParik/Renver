@@ -4,8 +4,8 @@
 #       FFmpeg brings itself, x264, and what NVIDIA and AMD cards need
 #   packaging/build-ffmpeg.sh linux DIR     static libraries that go into nvr,
 #       with only what nvr uses. The small copies use the installed ffmpeg.
-# Needs git, make, nasm and a C compiler, for Windows also clang, llvm and
-# mingw-w64-gcc.
+# Needs git, make, nasm and a C compiler, for Linux also the headers of libva
+# and libdrm, for Windows also clang, llvm and mingw-w64-gcc.
 set -eu
 
 case "$#:${1-}" in 2:windows | 2:linux) ;; *) echo "usage: $0 windows|linux DIR" >&2; exit 2 ;; esac
@@ -43,9 +43,52 @@ build() {
     make -s -j"$(nproc)" install >"$work/make.log" 2>&1 || { tail -30 "$work/make.log"; exit 1; }
 }
 
+# FFmpeg calls libva and libdrm for AMD and Intel graphics. A computer with an
+# NVIDIA card may not have them, and nvr would not start there. So each of these
+# functions becomes a jump to the one in the library, which is opened when nvr
+# starts. Without the library they return 0, and FFmpeg says that there is no
+# such device.
+on_demand() {
+    names=$(nm -u "$out"/lib/libavutil.a "$out"/lib/libavcodec.a | sed -nE 's/^ +U ((va|drm)[A-Z][A-Za-z0-9]*)$/\1/p' | sort -u)
+    [ -n "$names" ] || { echo "FFmpeg was built without VA-API." >&2; exit 1; }
+    {
+        echo '#include <dlfcn.h>'
+        echo 'static long none(void) { return 0; }'
+        index=0
+        for name in $names; do
+            echo "__asm__(\".text; .globl $name; .hidden $name; .type $name, @function; $name: jmp *renver_on_demand+$((index * 8))(%rip)\");"
+            index=$((index + 1))
+        done
+        echo "__attribute__((visibility(\"hidden\"))) void *renver_on_demand[$index];"
+        echo 'static const char *const names[] = {'
+        for name in $names; do echo "\"$name\","; done
+        echo '};'
+        cat <<'C'
+__attribute__((constructor)) static void find(void) {
+    void *libraries[] = {dlopen("libva.so.2", RTLD_LAZY), dlopen("libva-drm.so.2", RTLD_LAZY), dlopen("libdrm.so.2", RTLD_LAZY)};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        void *found = 0;
+        for (int j = 0; j < 3 && !found; j++)
+            if (libraries[j]) found = dlsym(libraries[j], names[i]);
+        renver_on_demand[i] = found ? found : (void *)none;
+    }
+}
+C
+    } > "$work/on_demand.c"
+    cc -O2 -fPIC -c "$work/on_demand.c" -o "$work/on_demand.o"
+    # It is used by both, and libavutil comes last when nvr is linked.
+    ar rs "$out/lib/libavutil.a" "$work/on_demand.o" 2>/dev/null
+    sed -i -E 's/ -l(va|va-drm|drm)( |$)/ /g; s/ -l(va|va-drm|drm)( |$)/ /g' "$out"/lib/pkgconfig/*.pc
+}
+
 if [ $system = linux ]; then
-    build --enable-pic --disable-programs --disable-everything --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
-        --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,aac --enable-muxer=mp4 --enable-protocol=file
+    mkdir -p "$deps/lib/pkgconfig"
+    for name in libva libva-drm libdrm; do
+        cp "$(pkg-config --variable=pcfiledir $name)/$name.pc" "$deps/lib/pkgconfig/"
+    done
+    build --enable-vaapi --enable-libdrm --enable-pic --disable-programs --disable-everything --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
+        --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_vaapi,hevc_vaapi,av1_vaapi,mpeg4,aac --enable-muxer=mp4 --enable-protocol=file
+    on_demand
     cp COPYING.LGPLv2.1 "$out/LICENSE.txt"
     exit
 fi

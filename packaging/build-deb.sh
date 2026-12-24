@@ -16,7 +16,7 @@ cd "$root"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates git build-essential nasm pkg-config clang libclang-dev ffmpeg \
-    libpipewire-0.3-dev libegl-dev libopengl-dev libxkbcommon-dev >/dev/null
+    libva-dev libdrm-dev libpipewire-0.3-dev libegl-dev libopengl-dev libxkbcommon-dev >/dev/null
 command -v cargo >/dev/null || {
     curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
     . "$HOME/.cargo/env"

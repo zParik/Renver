@@ -26,6 +26,7 @@ struct Functions {
     offset: unsafe extern "C" fn(Handle, i32) -> u32,
     modifier: unsafe extern "C" fn(Handle) -> u64,
     plane_count: unsafe extern "C" fn(Handle) -> i32,
+    planes_of: unsafe extern "C" fn(Handle, u32, u64) -> i32,
     _library: Library,
 }
 
@@ -55,6 +56,7 @@ impl Gbm {
                 offset: symbol!(b"gbm_bo_get_offset\0"),
                 modifier: symbol!(b"gbm_bo_get_modifier\0"),
                 plane_count: symbol!(b"gbm_bo_get_plane_count\0"),
+                planes_of: symbol!(b"gbm_device_get_format_modifier_plane_count\0"),
                 _library: library,
             })))
         }
@@ -109,6 +111,14 @@ impl Device {
     /// picks when the list is empty.
     pub fn buffer(&self, width: u32, height: u32, fourcc: u32, modifiers: &[u64]) -> Result<Buffer, String> {
         let (functions, device) = (&self.opened.functions, self.opened.device);
+        // AMD's driver likes layouts best that compress the picture and keep
+        // more than one plane. A negative count means that it does not know.
+        // SAFETY: the device is live.
+        let single: Vec<u64> = modifiers.iter().copied().filter(|modifier| unsafe { (functions.planes_of)(device, fourcc, *modifier) } <= 1).collect();
+        if single.is_empty() && !modifiers.is_empty() {
+            return Err("the graphics driver has no buffer that can be shared".to_string());
+        }
+        let modifiers = single;
         // SAFETY: the device is live, `modifiers` holds as many entries as is
         // passed, and every call below gets the buffer it just made.
         unsafe {
@@ -163,5 +173,30 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         // SAFETY: the buffer is live and is destroyed once, before its device.
         unsafe { (self.device.functions.destroy)(self.buffer) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::*;
+
+    /// Tries every graphics device of this computer, if it has one.
+    #[test]
+    fn a_buffer_has_one_plane_whatever_is_offered() {
+        const XR24: u32 = u32::from_le_bytes(*b"XR24");
+        // Plain rows, and the layout of Intel that keeps a second plane.
+        const PLAIN: u64 = 0;
+        const COMPRESSED: u64 = 1 << 56 | 4;
+        let Ok(gbm) = Gbm::load() else { return };
+        for node in std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter(|node| node.file_name().to_string_lossy().starts_with("renderD")) {
+            let Ok(device) = gbm.device(node.metadata().unwrap().rdev()) else { continue };
+            let made = device.buffer(640, 360, XR24, &[COMPRESSED, PLAIN]);
+            eprintln!("{:?}: {:?}", node.path(), made.as_ref().map(|buffer| buffer.modifier));
+            if device.buffer(640, 360, XR24, &[PLAIN]).is_ok() {
+                assert_eq!(made.map(|buffer| buffer.modifier), Ok(PLAIN), "{:?}", node.path());
+            }
+        }
     }
 }
