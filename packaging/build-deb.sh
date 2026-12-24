@@ -31,7 +31,7 @@ cargo test --release --locked
 
 programs=$CARGO_TARGET_DIR/release
 version=$("$programs/nvr" --version | cut -d' ' -f2)
-# 0.1.9~alpha sorts before 0.1.9, which 0.1.9-alpha would not. The names of the
+# 0.2.0~alpha sorts before 0.2.0, which 0.2.0-alpha would not. The names of the
 # files keep the hyphen, because GitHub changes a ~ in them.
 deb=$(echo "$version" | tr - '~')
 work=$(mktemp -d)

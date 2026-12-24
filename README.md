@@ -32,7 +32,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.9-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.2.0-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -59,8 +59,9 @@ Works:
 - On Hyprland, KDE Plasma and GNOME, the daemon registers the save key and the
   panel key itself.
 
-No drop in frame rate has been noticed in these games. It has not been
-benchmarked.
+No drop in frame rate has been noticed in these games on NVIDIA. For graphics
+that are part of the processor it was measured, see
+[AMD and Intel graphics](#amd-and-intel-graphics).
 
 Does not work yet:
 
@@ -218,8 +219,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.9-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.9-alpha-x86_64-archlinux
+tar -xzf renver-0.2.0-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.0-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -240,6 +241,11 @@ Graphics that are part of the processor share its power with the game. There
 Renver scales the video down to 1080p at most. On Intel it uses the small
 encoder that leaves the 3D part of the chip to the game, where there is one.
 
+What it costs was measured with a program that keeps the graphics as busy as a
+heavy game does, at about 60 FPS, and a drawn test picture in place of the
+screen. Recording 1080p at 60 FPS took 3% of its frame rate on a Radeon 610M, and
+3 to 6% on the graphics of a Core i7-14700HX.
+
 ## Other distributions
 
 `renver-<version>-x86_64-linux.tar.gz` holds the same programs as the Debian
@@ -253,8 +259,8 @@ openSUSE ship has no x264, so there take `ffmpeg` from RPM Fusion or Packman.
 Then:
 
 ```sh
-tar -xzf renver-0.1.9-alpha-x86_64-linux.tar.gz
-cd renver-0.1.9-alpha-x86_64-linux
+tar -xzf renver-0.2.0-alpha-x86_64-linux.tar.gz
+cd renver-0.2.0-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```

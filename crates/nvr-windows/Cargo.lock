@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "nvr-core"
-version = "0.1.9-alpha"
+version = "0.2.0-alpha"
 dependencies = [
  "bindgen",
  "fontdue",
@@ -217,14 +217,14 @@ dependencies = [
 
 [[package]]
 name = "nvr-input-helper"
-version = "0.1.9-alpha"
+version = "0.2.0-alpha"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "nvr-windows"
-version = "0.1.9-alpha"
+version = "0.2.0-alpha"
 dependencies = [
  "fontdue",
  "libc",
