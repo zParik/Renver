@@ -18,7 +18,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.1.7-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.1.8-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -69,7 +69,7 @@ tested on Windows 11 with an NVIDIA card. AMD cards and Windows 10 are not
 tested yet. In PowerShell, without administrator rights:
 
 ```powershell
-irm https://raw.githubusercontent.com/zParik/Renver/windows/packaging/windows/install.ps1 | iex
+irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
 The same line updates it. `CTRL+F10` saves a clip and `CTRL+F9` opens the
@@ -166,8 +166,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.7-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.7-alpha-x86_64-archlinux
+tar -xzf renver-0.1.8-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.8-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```

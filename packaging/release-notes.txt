@@ -1,17 +1,17 @@
-Renver 0.1.7-alpha can capture a window by itself whenever it opens, for games that it does not detect.
+Renver 0.1.8-alpha has the same features as 0.1.7-alpha. What changed is how it is built: the Linux and Windows versions now come from the same commit, and GitHub builds the files of both.
 
 ## New
 
-- "Detect next time" in the settings panel, beside "Capture until it closes". Open the panel while you are in a window and press it. Renver then captures that program's window whenever it opens, starting with the next time. "Stop detecting" ends that. This needs Hyprland.
-- A game that Renver detects goes before such a window, so a browser on the list does not keep a game from being recorded.
-- The words in the settings panel no longer run together. The first build of 0.1.7-alpha, from earlier on 2026-12-23, lacks this. If you have that one, run the installer again.
+- The source of the Windows version is in this release's tag. For 0.1.7-alpha it was on a branch of its own, and the ZIP was built and uploaded by hand.
+- Every file below has a build attestation from GitHub. It names the commit and the workflow that the file came from. To check one: `gh attestation verify FILE --repo zParik/Renver`.
+- The settings panel and small copies were tried on KDE Plasma 6.8 and work there. Renver cannot register its hotkeys on KDE, so bind `nvr save` and `nvr overlay` in the shortcut settings. Recording on KDE is not tested.
 
-New in 0.1.6-alpha: Minecraft from Prism Launcher is detected, any window can be captured until it closes, and the panel has a "Report a bug" button.
+New in 0.1.7-alpha: "Detect next time" captures a window by itself whenever it opens, for games that Renver does not detect. It needs Hyprland.
 
 ## Limits
 
-- NVIDIA GPUs only.
-- Run on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
+- The Linux version needs an NVIDIA GPU.
+- The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
 - Single-window recording works on Hyprland only.
 - "Detect next time" knows a program by its window class. A program that changes its class, as Minecraft does with each version, has to be added again.
 - The sound of a captured window is that of its whole program. With one browser window captured, sound from the other windows of that browser is in the `game` track too.
@@ -28,7 +28,7 @@ New in 0.1.6-alpha: Minecraft from Prism Launcher is detected, any window can be
 curl -fsSL https://zparik.github.io/Renver/install.sh | bash
 ```
 
-The installer asks before it restarts a running daemon. Until the daemon is restarted it stays on the old version, and the panel does not offer "Detect next time".
+The installer asks before it restarts a running daemon. Until the daemon is restarted it stays on the old version.
 
 If you go back to 0.1.4-alpha or older, first delete the lines `compress`, `compress_size_mb`, `compress_encoder` and `keep_original` from `~/.config/nvr/config.toml`. Those versions do not start with them.
 
@@ -36,8 +36,8 @@ By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.1.7-alpha-x86_64-archlinux.tar.gz
-cd renver-0.1.7-alpha-x86_64-archlinux
+tar -xzf renver-0.1.8-alpha-x86_64-archlinux.tar.gz
+cd renver-0.1.8-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -47,3 +47,13 @@ sudo cp -r share/. /usr/share/
 ```
 
 The README in the archive covers the panel, key bindings, configuration and the reason for the `setcap` step.
+
+## Windows
+
+For Windows 10 (version 2004 or newer) and Windows 11. AMD cards and Windows 10 are not tested yet. Install or update, in PowerShell without administrator rights:
+
+```powershell
+irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
+```
+
+`CTRL+F10` saves a clip and `CTRL+F9` opens the settings over the game.

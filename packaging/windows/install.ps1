@@ -1,6 +1,6 @@
 # Renver installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/zParik/Renver/windows/packaging/windows/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 #
 # It downloads a release from GitHub, checks it against the SHA-256 published
 # with that release, and puts it into %LOCALAPPDATA%\Programs\Renver. It adds a
@@ -11,13 +11,13 @@
 #
 # With options:
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zParik/Renver/windows/packaging/windows/install.ps1))) -NoContextMenu
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1))) -NoContextMenu
 #
 # This file is plain ASCII, because Windows PowerShell reads a file without a
 # byte order mark in the old code page of the system.
 
 param(
-    # The release to install, for example 0.1.7-alpha. Default: the newest one for Windows.
+    # The release to install, for example 0.1.8-alpha. Default: the newest one for Windows.
     [string]$Version,
     # Install this ZIP of a release and download nothing.
     [string]$Zip,
@@ -38,7 +38,7 @@ function Invoke-RenverSetup {
 
     $repo = 'zParik/Renver'
     # The release to install when GitHub's API does not answer.
-    $fallback = '0.1.7-alpha'
+    $fallback = '0.1.8-alpha'
     $programs = Join-Path $env:LOCALAPPDATA 'Programs'
     $folder = Join-Path $programs 'Renver'
     $exe = Join-Path $folder 'renver.exe'
