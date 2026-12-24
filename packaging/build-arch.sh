@@ -4,7 +4,11 @@
 # locally:  docker run --rm -v "$PWD":/src -w /src archlinux:base-devel packaging/build-arch.sh
 set -eu
 
-pacman -Syu --noconfirm --needed rust clang ffmpeg pipewire libglvnd libxkbcommon git >/dev/null
+# rustup, because the Rust of Arch writes its own build paths into every program.
+# Rustyard then takes the libraries of Rust itself for ones that Cargo.lock lacks.
+pacman -Syu --noconfirm --needed rustup clang ffmpeg pipewire libglvnd libxkbcommon git >/dev/null
+rustup toolchain install stable --profile minimal >/dev/null
+rustup default stable
 
 cargo build --release --locked
 cargo test --release --locked

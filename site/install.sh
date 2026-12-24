@@ -407,6 +407,30 @@ download() {
   fi
   if ((!TTY)); then ok "$ARCHIVE.tar.gz, $(megabytes "$(stat -c %s "$TMP/$ARCHIVE.tar.gz")") MB"; fi
   ok "The SHA-256 matches the one published with the release"
+  check_origin
+}
+
+# The checksum lies next to the archive, so who can swap one can swap both.
+# GitHub's signed proof names the commit and the workflow that built the
+# archive. Only GitHub's own program gh can check it, and it needs no login.
+check_origin() {
+  if ! command -v gh >/dev/null || ! gh attestation verify --help >/dev/null 2>&1; then
+    note "With GitHub's program gh installed, this would also check who built the archive."
+    return 0
+  fi
+  # The first releases have the proof only on GitHub, not as a file.
+  if [[ $VERSION =~ ^0\.1\.[0-8]- ]]; then
+    note "Release $VERSION has no proof file, so who built it is not checked."
+    return 0
+  fi
+  if ! curl -fsSL --retry 2 -o "$TMP/proof.jsonl" "$base/renver-$VERSION.attestation.jsonl"; then
+    die "Could not download the proof of who built $ARCHIVE.tar.gz." "Nothing was installed. Run the installer again."
+  fi
+  if ! gh attestation verify "$TMP/$ARCHIVE.tar.gz" --repo "$REPO" --source-ref "refs/tags/v$VERSION" \
+    --bundle "$TMP/proof.jsonl" >/dev/null 2>"$TMP/proof.log"; then
+    die "gh could not confirm that $REPO built this archive: $(tail -n 1 "$TMP/proof.log")" "Nothing was installed."
+  fi
+  ok "Built by $REPO on GitHub from the tag v$VERSION, checked with gh"
 }
 
 # Asks about the key reader unless an option answered. $1 is y if it is

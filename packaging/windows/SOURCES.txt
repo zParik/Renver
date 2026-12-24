@@ -11,15 +11,14 @@ packaging/windows/package.sh in that source makes this download.
 
 
 FFmpeg is in the files av*.dll, sw*.dll, ffmpeg.exe and ffprobe.exe. They are
-an unchanged build of the FFmpeg-Builds project under the GNU General Public
-License, version 3, which is in FFmpeg.txt:
+built without changes to its source, under the GNU General Public License,
+version 3, which is in FFmpeg.txt. packaging/build-ffmpeg.sh in the source of
+Renver builds them from these commits:
 
-  Build     autobuild-2026-11-30-12-45, ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1
-  Source    https://github.com/FFmpeg/FFmpeg/tree/b19b76de55
-  Scripts   https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-11-30-12-45
-
-The scripts name the exact source of every library inside FFmpeg, such as x264
-and x265, and build all of it.
+  FFmpeg    https://github.com/FFmpeg/FFmpeg/tree/b19b76de5528db185d0887a931957afbb16d3194
+  x264      https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+  Headers   https://github.com/FFmpeg/nv-codec-headers/tree/f2053071ea93137255b6dcf42e9b4c9e0965a44e
+            https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0
 
 
 The text in the settings panel is set in Archivo, under the SIL Open Font

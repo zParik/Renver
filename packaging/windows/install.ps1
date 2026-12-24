@@ -136,6 +136,35 @@ function Invoke-RenverSetup {
         }
     }
 
+    # The checksum lies next to the ZIP, so who can swap one can swap both.
+    # GitHub's signed proof names the commit and the workflow that built the
+    # ZIP. Only GitHub's own program gh can check it, and it needs no login.
+    function Test-Origin($file, $version) {
+        # Through cmd, because Windows PowerShell takes what gh writes to
+        # its error output for a failure of this script.
+        cmd /c 'gh attestation verify --help >nul 2>nul'
+        if ($LASTEXITCODE -ne 0) {
+            Note "With GitHub's program gh installed, this would also check who built the ZIP."
+            return
+        }
+        # The first releases have the proof only on GitHub, not as a file.
+        if ($version -match '^0\.1\.[0-8]-') {
+            Note "Release $version has no proof file, so who built it is not checked."
+            return
+        }
+        $proof = Join-Path (Split-Path $file) 'proof.jsonl'
+        try {
+            Get-File "https://github.com/$repo/releases/download/v$version/renver-$version.attestation.jsonl" $proof
+        } catch {
+            throw "The proof of who built the ZIP did not download, so nothing was installed. $($_.Exception.GetBaseException().Message)"
+        }
+        $said = cmd /c "gh attestation verify ""$file"" --repo $repo --source-ref refs/tags/v$version --bundle ""$proof"" 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "gh could not confirm that $repo built this ZIP, so nothing was installed. $($said | Select-Object -Last 1)"
+        }
+        Ok "Built by $repo on GitHub from the tag v$version, checked with gh"
+    }
+
     function Get-File($url, $file) {
         $answer = ([Net.HttpWebRequest]::Create($url)).GetResponse()
         try {
@@ -251,6 +280,7 @@ function Invoke-RenverSetup {
                 throw 'The download does not match its SHA-256, so nothing was installed. Run the installer again.'
             }
             Ok ('Renver {0}, {1:N0} MB, SHA-256 matches' -f $Version, ((Get-Item $file).Length / 1MB))
+            Test-Origin $file $Version
         }
 
         Step 3 4 'INSTALL'

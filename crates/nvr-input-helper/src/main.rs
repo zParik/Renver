@@ -230,7 +230,23 @@ fn send(out: &mut impl Write, state: u32, motion: &mut (i32, i32)) -> bool {
     out.write_all(&Message { state, motion: (short(x), short(y)) }.encode()).and_then(|()| out.flush()).is_ok()
 }
 
+const USAGE: &str = "usage: nvr-input-helper [--version]
+
+Reports the held keys and the mouse to nvr, which starts it by itself. No other
+program can start it.";
+
 fn main() -> ExitCode {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => {
+            println!("nvr-input-helper {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     if !started_by_nvr() {
         eprintln!("nvr-input-helper: only nvr can start this program");
         return ExitCode::from(NOT_NVR);

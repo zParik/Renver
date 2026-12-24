@@ -66,8 +66,14 @@ jobs:
       # Proves that the files were built here, from this commit:
       #   gh attestation verify FILE --repo zParik/Renver
       - uses: actions/attest@v4
+        id: attest
         with:
           subject-path: dist/*
+      # For the installers, which check it with gh.
+      - name: Add the proof to the release
+        env:
+          PROOF: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$PROOF" "dist/renver-${GITHUB_REF_NAME#v}.attestation.jsonl"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

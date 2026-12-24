@@ -8,7 +8,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # rustup, because the Rust of Arch has no library for Windows.
-pacman -Syu --noconfirm --needed rustup clang mingw-w64-gcc git python unzip zip >/dev/null
+pacman -Syu --noconfirm --needed rustup clang llvm nasm mingw-w64-gcc git python zip >/dev/null
 rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
 rustup default stable
 # The clone belongs to another user than the one in the container.

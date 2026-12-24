@@ -14,6 +14,7 @@ use std::process::ExitCode;
 
 use drm::control::{connector, crtc, from_u32, plane, property, Device as ControlDevice};
 use drm::{ClientCapability, Device};
+use nix::sys::socket::{getsockname, UnixAddr};
 use nvr_kms_helper::{encode_frame, encode_start, recv, send, Hello, PlaneMeta, MAX_PLANES, MODIFIER_INVALID};
 
 struct Card(File);
@@ -351,6 +352,10 @@ fn prepare(wanted: Option<&str>) -> Result<(Grabber, Hello), String> {
 fn serve(wanted: Option<&str>) -> Result<(), String> {
     let stdin = std::io::stdin();
     let socket = stdin.as_fd();
+    // Started by hand there is nobody to send a picture to, so no device is opened.
+    if getsockname::<UnixAddr>(socket.as_raw_fd()).is_err() {
+        return Err("only nvr can start this program. To see what it can read, add --dump".to_string());
+    }
     // The daemon shows the reason to the user, so a failure goes to it too.
     let (start, grabber) = match prepare(wanted) {
         Ok((grabber, hello)) => (Ok(hello), Some(grabber)),
@@ -380,10 +385,27 @@ fn serve(wanted: Option<&str>) -> Result<(), String> {
     }
 }
 
+const USAGE: &str = "usage: nvr-kms-helper [OUTPUT] | nvr-kms-helper --dump | nvr-kms-helper --version
+
+Reads the picture of a monitor for nvr, which starts it by itself.
+
+  OUTPUT     the monitor, for example DP-1. Default: the largest one in use
+  --dump     print what can be read of each monitor";
+
 fn main() -> ExitCode {
     let arg = std::env::args().nth(1);
-    if arg.as_deref() == Some("--dump") {
-        return dump();
+    // Without these, the words would be looked up as the name of an output.
+    match arg.as_deref() {
+        Some("--dump") => return dump(),
+        Some("--version") => {
+            println!("nvr-kms-helper {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     match serve(arg.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
