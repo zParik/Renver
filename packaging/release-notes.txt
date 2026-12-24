@@ -3,6 +3,7 @@ Renver 0.1.9-alpha installs on Debian, Ubuntu and Linux Mint, and sets up its ow
 ## New
 
 - A package for Debian 12 and 13, Ubuntu 23.04 and newer, and Linux Mint 22. See [Debian, Ubuntu and Linux Mint](#debian-ubuntu-and-linux-mint).
+- An archive for every other distribution with glibc 2.36 or newer, `renver-0.1.9-alpha-x86_64-linux.tar.gz`. See [Other distributions](#other-distributions).
 - The settings panel opens on GNOME.
 - Renver registers its hotkeys on GNOME and KDE Plasma itself, and leaves keys alone that you or the desktop already use. Cinnamon has it too, but nobody has tried it there.
 - Wallpaper Engine, SteamVR, Lossless Scaling, OBS Studio, Blender and 15 other tools that Steam lists as games no longer start a recording. This applies to Linux and Windows.
@@ -31,7 +32,7 @@ Renver 0.1.9-alpha installs on Debian, Ubuntu and Linux Mint, and sets up its ow
 - The key reader does not know which window you type in. Letters of the overlay light up also when you type them into another window during a recording.
 - No drop in frame rate has been noticed in games. It has not been benchmarked.
 - The entries for Nautilus, Nemo and Thunar have not been tried in those programs.
-- The archive is built on Arch Linux against Arch's FFmpeg and PipeWire. On Debian and Ubuntu use the `.deb`; on other distributions, build from source.
+- The `archlinux` archive needs Arch's FFmpeg. On Debian and Ubuntu use the `.deb`, elsewhere the `linux` archive.
 
 ## Install or update
 
@@ -68,6 +69,19 @@ sudo apt install ./renver_0.1.9-alpha_amd64.deb
 ```
 
 It needs an NVIDIA card with NVIDIA's own driver. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.1.9-alpha_amd64.deb` too.
+
+## Other distributions
+
+Download `renver-0.1.9-alpha-x86_64-linux.tar.gz` below, then:
+
+```sh
+tar -xzf renver-0.1.9-alpha-x86_64-linux.tar.gz
+cd renver-0.1.9-alpha-x86_64-linux
+sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
+```
+
+The programs were started on Fedora and openSUSE Tumbleweed. Recording has not been tried there. Small copies need `ffmpeg` with x264, from RPM Fusion or Packman.
 
 ## Windows
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds renver_<version>_amd64.deb and renver-input-helper_<version>_amd64.deb
-# in DIR. One package for Debian 12, Ubuntu 23.04 and everything newer or based
+# in DIR, and renver-<version>-x86_64-linux.tar.gz with the same programs for
+# every other distribution. One package for Debian 12, Ubuntu 23.04 and everything newer or based
 # on them: it is built on the oldest of these, and FFmpeg's libraries, whose
 # versions differ on each, are inside nvr. Runs as root in a container:
 #   docker run --rm -v "$PWD":/src -w /src debian:12 packaging/build-deb.sh dist
@@ -59,3 +60,13 @@ files=$work/renver-input-helper
 install -Dm755 -s -t "$files/usr/bin" "$programs/nvr-input-helper"
 install -Dm644 -t "$files/usr/share/doc/renver-input-helper" packaging/debian/copyright
 pack renver-input-helper
+
+name=renver-$version-x86_64-linux
+mkdir "$work/$name"
+install -m755 -s -t "$work/$name" "$programs/nvr" "$programs/nvr-kms-helper" "$programs/nvr-input-helper"
+install -m644 -t "$work/$name" README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt packaging/debian/copyright
+install -m644 "$ffmpeg/LICENSE.txt" "$work/$name/FFmpeg-LGPL-2.1.txt"
+cp -r packaging/share "$work/$name/share"
+chmod -R u=rwX,go=rX "$work/$name"
+tar -C "$work" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
+(cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

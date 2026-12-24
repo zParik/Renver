@@ -1,5 +1,13 @@
 # Renver
 
+[![Newest release](https://img.shields.io/github/v/release/zParik/Renver?include_prereleases&label=release&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
+[![Downloads](https://img.shields.io/github/downloads/zParik/Renver/total?label=downloads&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/zParik/Renver/ci.yml?branch=main&label=build&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/actions/workflows/ci.yml)
+[![Runs on Linux and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-ff2e88?labelColor=0b0b0d)](https://zparik.github.io/Renver/)
+[![Written in Rust](https://img.shields.io/badge/written%20in-Rust-ff2e88?labelColor=0b0b0d&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/github/license/zParik/Renver?label=license&labelColor=0b0b0d&color=ff2e88)](LICENSE)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/renver/)
+
 ```
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
 ```
@@ -199,6 +207,25 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 
 You also need the proprietary NVIDIA driver (`nvidia-utils` on Arch), which
 provides NVENC and CUDA.
+
+## Other distributions
+
+`renver-<version>-x86_64-linux.tar.gz` holds the same programs as the Debian
+package, with FFmpeg's libraries inside `nvr`. It needs glibc 2.36 or newer and
+PipeWire 0.3.65 or newer. The programs were started on Arch Linux, Debian 12,
+Ubuntu 24.04, Fedora and openSUSE Tumbleweed; recording has only been done on
+Arch Linux.
+
+Install `ffmpeg` for the [small copies](#small-copies). The one that Fedora and
+openSUSE ship has no x264, so there take `ffmpeg` from RPM Fusion or Packman.
+Then:
+
+```sh
+tar -xzf renver-0.1.9-alpha-x86_64-linux.tar.gz
+cd renver-0.1.9-alpha-x86_64-linux
+sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
+sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
+```
 
 ## Build from source
 
