@@ -64,8 +64,9 @@ benchmarked.
 
 Does not work yet:
 
-- AMD and Intel graphics are new and hardly tested. Intel was tried with a test
-  picture only, and AMD not at all. See
+- AMD and Intel graphics are new. On Linux they were tried with a test picture:
+  a Radeon RX 6950 XT, a Radeon 610M and the graphics of a Core i7-14700HX. AMD
+  on Windows is not tested. See
   [AMD and Intel graphics](#amd-and-intel-graphics).
 - Recording a single window on a compositor other than Hyprland. There
   `record = "games"` records the whole monitor, and `nvr status` says so.
