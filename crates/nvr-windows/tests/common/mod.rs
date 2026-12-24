@@ -116,7 +116,10 @@ impl TestWindow {
         let start = Instant::now();
         loop {
             if let Some(found) = processes::windows().iter().find(|found| found.pid == window.0.id()) {
-                assert_eq!((found.width, found.height, found.fullscreen), (640, 360, false));
+                // A test that asks for another size says what it expects itself.
+                if !args.contains(&"--size") {
+                    assert_eq!((found.width, found.height, found.fullscreen), (640, 360, false));
+                }
                 return window;
             }
             assert!(start.elapsed() < PATIENCE, "the test window did not appear");
