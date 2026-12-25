@@ -1,7 +1,8 @@
 //! What runs on this computer: its processes, which started which, and its open
 //! windows.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -31,6 +32,24 @@ pub struct Process {
     pub exe: String,
 }
 
+/// A process of the last list, kept open: Windows gives its id to no other
+/// meanwhile, so what it said about the process once still holds.
+struct Known {
+    _process: Owned<HANDLE>,
+    created: u64,
+    exe: String,
+    /// Whether the list that is being made has it.
+    listed: bool,
+}
+
+// SAFETY: the handle of a process can be used and closed on any thread.
+unsafe impl Send for Known {}
+
+/// The processes of the last list that Windows lets Renver open, by their ids.
+/// Asking about each of a few hundred again takes milliseconds, and the list is
+/// made every second beside a game.
+static KNOWN: Mutex<BTreeMap<u32, Known>> = Mutex::new(BTreeMap::new());
+
 /// All processes. Empty if Windows does not list them.
 pub fn list() -> Vec<Process> {
     // SAFETY: the snapshot is closed when dropped.
@@ -39,14 +58,28 @@ pub fn list() -> Vec<Process> {
     };
     let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let mut found = Vec::new();
-    // Long enough for any path Windows allows, and one for all processes: this
-    // runs each second beside a game.
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    // Long enough for any path Windows allows, and one for all processes.
     let mut path = vec![0u16; 32_768];
     // SAFETY: the snapshot is open, and the entry says how large it is.
     let mut more = unsafe { Process32FirstW(*snapshot, &mut entry) };
     while more.is_ok() {
         let pid = entry.th32ProcessID;
-        let (created, exe) = details(pid, &mut path);
+        let (created, exe) = match known.get_mut(&pid) {
+            Some(known) => {
+                known.listed = true;
+                (known.created, Some(known.exe.clone()))
+            }
+            None => match details(pid, &mut path) {
+                // Only a whole answer is kept: what is missing may come later.
+                Some((process, created, Some(exe))) if created != 0 => {
+                    known.insert(pid, Known { _process: process, created, exe: exe.clone(), listed: true });
+                    (created, Some(exe))
+                }
+                Some((_, created, exe)) => (created, exe),
+                None => (0, None),
+            },
+        };
         let exe = exe.unwrap_or_else(|| {
             let len = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
             String::from_utf16_lossy(&entry.szExeFile[..len])
@@ -55,32 +88,33 @@ pub fn list() -> Vec<Process> {
         // SAFETY: as above.
         more = unsafe { Process32NextW(*snapshot, &mut entry) };
     }
+    // Windows does not list a process that has ended, also while it is open.
+    known.retain(|_, known| std::mem::take(&mut known.listed));
     found
 }
 
-/// When a process started and the path of its program. Windows keeps both to
-/// itself for some processes, such as protected ones. `path` is room for the
-/// path.
-fn details(pid: u32, path: &mut [u16]) -> (u64, Option<String>) {
+/// A process, opened, with when it started and the path of its program.
+/// Windows keeps all of it to itself for some processes, such as protected
+/// ones, and may give no path for others. `path` is room for the path.
+fn details(pid: u32, path: &mut [u16]) -> Option<(Owned<HANDLE>, u64, Option<String>)> {
     // SAFETY: the process is closed when dropped.
-    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|handle| Owned::<HANDLE>::new(handle)) }) else {
-        return (0, None);
-    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|handle| Owned::<HANDLE>::new(handle)) }.ok()?;
     let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
     let mut len = path.len() as u32;
     // SAFETY: the process is open, and `len` is the size of `path` until the
     // call replaces it with the length of what it wrote.
-    unsafe {
+    let (created, exe) = unsafe {
         let known = GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
         let created = if known { units(created) } else { 0 };
         let named = QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).is_ok();
         (created, named.then(|| String::from_utf16_lossy(&path[..len as usize])))
-    }
+    };
+    Some((process, created, exe))
 }
 
 /// The path of the program that a process runs.
 pub fn path(pid: u32) -> Option<String> {
-    details(pid, &mut vec![0; 32_768]).1
+    details(pid, &mut vec![0; 32_768])?.2
 }
 
 /// Why a process cannot be kept open.
@@ -264,7 +298,7 @@ mod tests {
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, RECT, WIN32_ERROR};
     use windows::core::Error;
 
-    use super::{Held, NotHeld, Process, Tree, class_of, covers, list};
+    use super::{Held, KNOWN, NotHeld, Process, Tree, class_of, covers, list};
 
     fn process(pid: u32, parent: u32, created: u64) -> Process {
         Process { pid, parent, created, exe: String::new() }
@@ -313,6 +347,45 @@ mod tests {
         let found = processes.iter().find(|process| process.pid == own).unwrap();
         assert_eq!(found.exe.to_lowercase(), std::env::current_exe().unwrap().to_str().unwrap().to_lowercase());
         assert_ne!(found.created, 0);
+    }
+
+    /// Says how long a list takes, with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn listing_the_processes_is_measured() {
+        // The first one asks about every process, unless another test has.
+        let start = std::time::Instant::now();
+        let count = list().len();
+        let first = start.elapsed();
+        let start = std::time::Instant::now();
+        (0..50).for_each(|_| _ = list());
+        eprintln!("{count} processes: {first:?} for the first list, {:?} for a later one", start.elapsed() / 50);
+        // SAFETY: takes no arguments.
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let start = std::time::Instant::now();
+        (0..10_000).for_each(|_| _ = std::hint::black_box(super::owner(front)));
+        eprintln!("the owner of the window in front: {:?}", start.elapsed() / 10_000);
+    }
+
+    #[test]
+    fn a_process_is_listed_the_same_each_time_until_it_ends() {
+        let mut child = Command::new("cmd.exe").args(["/c", "set /p x="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        let find = || list().into_iter().find(|process| process.pid == pid);
+        let first = find().unwrap();
+        assert!(first.created != 0 && first.exe.to_lowercase().ends_with(r"\cmd.exe"), "{first:?}");
+        // The second time from what is kept of the first.
+        assert!(KNOWN.lock().unwrap().contains_key(&pid));
+        assert_eq!(find(), Some(first));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let start = std::time::Instant::now();
+        while find().is_some() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "a process that has ended is still listed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // And with that it is closed.
+        assert!(!KNOWN.lock().unwrap().contains_key(&pid));
     }
 
     #[test]
