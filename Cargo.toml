@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/nvr", "crates/nvr-core", "crates/nvr-input-helper", "crates/nvr-kms-helper"]
 
 [workspace.package]
-version = "0.2.1-alpha"
+version = "0.2.2-alpha"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zParik/Renver"

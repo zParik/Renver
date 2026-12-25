@@ -1,14 +1,33 @@
-Renver 0.2.1-alpha saves the keys of the input overlay as their own video beside the clip, because Kdenlive could not place the second video track that 0.2.0 made.
+Renver 0.2.2-alpha records from start to stop, on Linux and Windows. Press a key, or "Record" in the settings panel, and press it again to end.
+
+## New
+
+- **Recording from start to stop.** The key is `ALT+F9` on Linux and `CTRL+F11` on Windows. On GNOME, Cinnamon, MATE, Xfce and Unity it is `CTRL+F9`, because some of them hide a window with `ALT+F9`. You can change it in the settings. `nvr record` does the same on Linux.
+  - The file is `Recording_DATE_TIME.mp4` in the folder of the game. It goes to the disk as it comes, about 150 MB a minute at the usual 20 Mbit/s.
+  - It holds the game's window during a game. With "All the time", or when no game runs, it holds the whole display.
+  - You can still save clips while it records.
+  - It does not start with less than 10 GB free on the drive, and a running one is completed and ends there. Clips can still be saved.
+- **Saving a clip with your voice (experimental).** Turn on "Clip by voice" under "More options", record a phrase three times, and say it to save a clip. It is off unless you turn it on.
+  - The microphone is open while this is on and Renver records, and while you record the phrase. The sound is compared on your computer and sent nowhere.
+- **A list of displays.** Click the name of the display in the settings to choose from all of them.
 
 ## Changed
 
-- With "Goes into" set to "A file of its own", a clip `Replay_….mp4` gets a `Replay_…_keys.mp4` beside it: same length, no sound, keys on green. The clip itself holds only the game and its sound.
-- To take the keys out of a clip that 0.2.0 saved: `ffmpeg -i CLIP.mp4 -map 0:v:1 -c copy CLIP_keys.mp4`
-
-AMD and Intel graphics, the display picker and your own keyboard layouts came with [0.2.0-alpha](https://github.com/zParik/Renver/releases/tag/v0.2.0-alpha).
+- While the picture stands still, as in a paused game, Renver encodes it 4 times a second and not at the full frame rate. On Linux this works for a recorded window, not for a whole display.
+- On Linux, Renver gives the memory of the buffer back when a game ends. After one with 717 MB in the buffer it kept 747 MB, now 25 MB.
+- With a moving mouse, drawing the input overlay takes about half the time per frame: 147 µs, before 309 µs, on an RTX 50-series laptop GPU.
+- On Windows, looking for running games takes about 40% less time: 1.7 ms, before 3.1 ms, in a test with 147 programs. Renver also stops reading the mouse when the input overlay shows only keys.
 
 ## Limits
 
+- Recording from start to stop was tried with test windows and displays, not in a real game yet.
+- Clips by voice were tried with one real voice and one microphone, and on Windows only under Wine. Renver compares sounds and does not know words, so a similar sound can save a clip too. Record the phrase where you play: with a noise that was not there before, it can be missed.
+- With "A file of its own" for the input overlay, only clips get that file. A recording then shows no keys.
+- Changing the display, frame rate, bitrate, codec or audio tracks ends a recording.
+- If the computer crashes, a recording can be played up to about its last 2 seconds.
+- A recording needs about 50 MB of memory an hour for the list of its frames.
+- A drive formatted as FAT32 holds no file over 4 GB. That is about 27 minutes.
+- A clip saved while the picture stands still can end up to 0.75 seconds early.
 - AMD and Intel graphics were only tried with a test picture on Linux: a Radeon RX 6950 XT, a Radeon 610M and the graphics of a Core i7-14700HX.
 - On Intel chips up to the 10th generation, keep the codec H.264. Most of them do HEVC with the units that draw the game.
 - The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
@@ -32,14 +51,14 @@ curl -fsSL https://zparik.github.io/Renver/install.sh | bash
 
 The installer asks before it restarts a running daemon. Until the daemon is restarted it stays on the old version.
 
-If you go back to an older version, first delete the lines from `~/.config/nvr/config.toml` that it does not know, or it does not start. For 0.1.9-alpha those are `input_overlay_own_track`, `input_overlay_layout` and all that start with `input_overlay_color`. For 0.1.4-alpha or older, `compress`, `compress_size_mb`, `compress_encoder` and `keep_original` have to go too.
+If you go back to an older version, first delete the lines from `~/.config/nvr/config.toml` that it does not know, or it does not start. For 0.2.1-alpha those are `record_key`, `voice_clip` and `voice_clip_strictness`. For 0.1.9-alpha, `input_overlay_own_track`, `input_overlay_layout` and all that start with `input_overlay_color` have to go too. For 0.1.4-alpha or older, `compress`, `compress_size_mb`, `compress_encoder` and `keep_original` as well.
 
 By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.1-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.1-alpha-x86_64-archlinux
+tar -xzf renver-0.2.2-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.2-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -52,21 +71,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.1-alpha_amd64.deb` below, then:
+Download `renver_0.2.2-alpha_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.1-alpha_amd64.deb
+sudo apt install ./renver_0.2.2-alpha_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.1-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.2-alpha_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.1-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.2-alpha-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.1-alpha-x86_64-linux.tar.gz
-cd renver-0.2.1-alpha-x86_64-linux
+tar -xzf renver-0.2.2-alpha-x86_64-linux.tar.gz
+cd renver-0.2.2-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -81,4 +100,4 @@ For Windows 10 (version 2004 or newer) and Windows 11. It is tested with NVIDIA,
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
-`CTRL+F10` saves a clip and `CTRL+F9` opens the settings over the game.
+`CTRL+F10` saves a clip, `CTRL+F11` starts and stops a recording, and `CTRL+F9` opens the settings over the game.

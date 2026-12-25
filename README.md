@@ -26,13 +26,14 @@ The command is called `nvr`.
 
 Frames are read from the kernel's display layer (KMS), composited with OpenGL
 and encoded by NVENC, or by VA-API on AMD and Intel graphics. All three steps
-run on the GPU, and only the compressed video reaches system memory. Nothing is written to disk until you save.
+run on the GPU, and only the compressed video reaches system memory.
+Nothing is written to disk until you save a clip or start a recording.
 
 Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.2.1-alpha. It has been run on one machine: Arch Linux, Hyprland
+Version 0.2.2-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -53,6 +54,8 @@ Works:
   [The input overlay](#the-input-overlay).
 - An optional small copy of every clip that fits Discord's upload limit. See
   [Small copies](#small-copies).
+- Recording from start to stop, to a file on the disk, with a key of its own. See
+  [Recording from start to stop](#recording-from-start-to-stop).
 - An optional phrase that you say to save a clip, with no key pressed. It is
   experimental. See
   [Saving a clip with your voice](#saving-a-clip-with-your-voice).
@@ -231,8 +234,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.1-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.1-alpha-x86_64-archlinux
+tar -xzf renver-0.2.2-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.2-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -271,8 +274,8 @@ openSUSE ship has no x264, so there take `ffmpeg` from RPM Fusion or Packman.
 Then:
 
 ```sh
-tar -xzf renver-0.2.1-alpha-x86_64-linux.tar.gz
-cd renver-0.2.1-alpha-x86_64-linux
+tar -xzf renver-0.2.2-alpha-x86_64-linux.tar.gz
+cd renver-0.2.2-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```

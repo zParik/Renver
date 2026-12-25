@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "nvr"
-version = "0.2.1-alpha"
+version = "0.2.2-alpha"
 dependencies = [
  "fontdue",
  "libc",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "nvr-core"
-version = "0.2.1-alpha"
+version = "0.2.2-alpha"
 dependencies = [
  "bindgen 0.73.2",
  "fontdue",
@@ -497,14 +497,14 @@ dependencies = [
 
 [[package]]
 name = "nvr-input-helper"
-version = "0.2.1-alpha"
+version = "0.2.2-alpha"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "nvr-kms-helper"
-version = "0.2.1-alpha"
+version = "0.2.2-alpha"
 dependencies = [
  "drm",
  "nix",

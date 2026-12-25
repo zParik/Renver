@@ -31,7 +31,7 @@
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Game recorder",
   "operatingSystem": "Linux",
-  "softwareVersion": "0.2.1-alpha",
+  "softwareVersion": "0.2.2-alpha",
   "softwareRequirements": "NVIDIA, AMD or Intel graphics with a video encoder, PipeWire, FFmpeg",
   "downloadUrl": "https://github.com/zParik/Renver/releases",
   "releaseNotes": "https://github.com/zParik/Renver/releases",
@@ -94,7 +94,7 @@
       <h1>Clip it after it happens.</h1>
       <p class="lede">Renver is an instant-replay recorder for Linux gamers. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
       <p class="actions">
-        <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases">Download <span data-version>0.2.1-alpha</span></a>
+        <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases">Download <span data-version>0.2.2-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
       <p class="fits">For Arch Linux, Debian, Ubuntu and Linux Mint, with NVIDIA, AMD or Intel graphics. Windows is an early test.</p>
@@ -274,8 +274,8 @@ renver-setup</code></pre>
     <div class="cmd">
       <div class="cmd__bar"><span>Arch Linux</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-<span data-version>0.2.1-alpha</span>-x86_64-archlinux.tar.gz
-cd renver-<span data-version>0.2.1-alpha</span>-x86_64-archlinux
+tar -xzf renver-<span data-version>0.2.2-alpha</span>-x86_64-archlinux.tar.gz
+cd renver-<span data-version>0.2.2-alpha</span>-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -285,7 +285,7 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
 
     <div class="pick__panel" id="install-debian">
     <h3>Debian, Ubuntu and Linux Mint</h3>
-    <p>One package is for Debian 12 and 13, Ubuntu 23.04 and newer, and Linux Mint 22. It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Download <code>renver_<span data-version>0.2.1-alpha</span>_amd64.deb</code> from the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>, then run this in the folder you saved it to:</p>
+    <p>One package is for Debian 12 and 13, Ubuntu 23.04 and newer, and Linux Mint 22. It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Download <code>renver_<span data-version>0.2.2-alpha</span>_amd64.deb</code> from the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>, then run this in the folder you saved it to:</p>
     <div class="cmd">
       <div class="cmd__bar"><span>apt</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>sudo apt install ./renver_*_amd64.deb</code></pre>
@@ -307,11 +307,11 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
 
     <div class="pick__panel" id="install-other">
     <h3>Other distributions</h3>
-    <p>For Fedora, openSUSE and others there is one archive, <code>renver-<span data-version>0.2.1-alpha</span>-x86_64-linux.tar.gz</code>, in the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>. It needs NVIDIA, AMD or Intel graphics, glibc 2.36 or newer and PipeWire 0.3.65 or newer. Run this in the folder you saved it to:</p>
+    <p>For Fedora, openSUSE and others there is one archive, <code>renver-<span data-version>0.2.2-alpha</span>-x86_64-linux.tar.gz</code>, in the <a href="https://github.com/zParik/Renver/releases/latest">latest release</a>. It needs NVIDIA, AMD or Intel graphics, glibc 2.36 or newer and PipeWire 0.3.65 or newer. Run this in the folder you saved it to:</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Any distribution</span><button type="button" class="copy js-only">Copy</button></div>
-<pre><code>tar -xzf renver-<span data-version>0.2.1-alpha</span>-x86_64-linux.tar.gz
-cd renver-<span data-version>0.2.1-alpha</span>-x86_64-linux
+<pre><code>tar -xzf renver-<span data-version>0.2.2-alpha</span>-x86_64-linux.tar.gz
+cd renver-<span data-version>0.2.2-alpha</span>-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     </div>
@@ -357,7 +357,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
   <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
   <div class="band__text">
     <h2>Status</h2>
-    <p>Version <span data-version>0.2.1-alpha</span>. The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
+    <p>Version <span data-version>0.2.2-alpha</span>. The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
     <ul class="plain">
       <li>The settings panel and the hotkeys have also run on KDE Plasma 5.27 and 6.8 and on GNOME 46. Recording has not been tried there.</li>
       <li>The Windows version is tested on Windows 11 with an NVIDIA card, and briefly with Intel graphics. AMD graphics and Windows 10 are not tested yet.</li>
