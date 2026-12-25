@@ -31,6 +31,10 @@ const LABELS: f32 = 148.0;
 const COLUMN: f32 = PAD + LABELS;
 /// Height of a control.
 const CONTROL: f32 = 32.0;
+/// What the button of a list is wider than its text: the edges and the arrow.
+const LIST_EDGES: f32 = 46.0;
+/// Radius of the corners of an open list.
+const LIST_CORNER: f32 = 18.0;
 /// Distance from one row of controls to the next.
 const ROW: f32 = 46.0;
 /// Corner radius of the panel.
@@ -63,6 +67,8 @@ pub enum Control {
     Record(usize),
     /// Index into `Info::displays`.
     Display(usize),
+    /// Opens and closes the list of displays.
+    Displays,
     /// The buffer length slider.
     Length,
     Fps(u32),
@@ -509,6 +515,10 @@ enum Item {
     Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
     /// The horse beside the name.
     Horse { rect: Rect },
+    /// The ground of an open list, which covers what is below it.
+    List { rect: Rect },
+    /// The mark of a list that opens, around the point `x`, `y`.
+    Arrow { x: f32, y: f32, up: bool },
 }
 
 /// Everything the panel shows, in panel units from its top left corner.
@@ -710,6 +720,8 @@ pub struct Panel {
     drag: Option<Control>,
     /// The page with more options is shown.
     more: bool,
+    /// The list of displays is open.
+    listing: bool,
     /// The hotkey that waits for the user to press its new keys.
     capture: Option<Action>,
     daemon: Daemon,
@@ -736,6 +748,7 @@ impl Panel {
             focus: None,
             drag: None,
             more: false,
+            listing: false,
             capture: None,
             daemon: Daemon::Unknown,
             note: None,
@@ -792,6 +805,7 @@ impl Panel {
                 _ => Stop::Key(Action::Save),
             });
         }
+        self.listing &= self.shown(Stop::Display);
         self.rebuild();
     }
 
@@ -1273,7 +1287,40 @@ impl Panel {
             sketch.ring(rect.grown(4.0), 2.0, PALE_PINK);
         }
         sketch.scene.height = y;
+        if self.listing {
+            self.compose_displays(&mut sketch);
+        }
         sketch.scene
+    }
+
+    /// The open list of displays, over everything else.
+    fn compose_displays(&self, sketch: &mut Sketch) {
+        let Some(below) = sketch.scene.stop(Stop::Display) else { return };
+        let displays = self.displays();
+        let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, &self.applied));
+        let labels: Vec<String> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - LABELS - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
+        let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(below.w, f32::max);
+        let list = Rect::new(below.x, below.bottom() + 6.0, width, labels.len() as f32 * CONTROL + 12.0);
+        sketch.scene.items.push(Item::List { rect: list });
+        let mut hits = Vec::new();
+        for (index, label) in labels.iter().enumerate() {
+            let control = Control::Display(index);
+            let rect = Rect::new(list.x + 6.0, list.y + 6.0 + index as f32 * CONTROL, list.w - 12.0, CONTROL);
+            let mark = Mark::of(chosen == Some(index), runs == Some(index));
+            match mark {
+                Mark::On => sketch.pill(rect, PINK),
+                Mark::Staged => sketch.ring(rect, 2.0, PINK),
+                Mark::Leaving => sketch.pill(rect, DEEP_PINK),
+                Mark::Off if sketch.hovers(control) => sketch.ring(rect, 1.0, WHITE),
+                Mark::Off => {}
+            }
+            sketch.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), mark.ink(WHITE), label);
+            hits.push((control, rect));
+        }
+        // The edge of the list belongs to it, not to what it covers.
+        hits.push((Control::Displays, list));
+        // The first control at a point is the one that is pressed.
+        sketch.scene.hits.splice(0..0, hits);
     }
 
     /// The settings in two columns below `top`. Returns where they end.
@@ -1315,28 +1362,19 @@ impl Panel {
         if !displays.is_empty() {
             sketch.label(y, "Display");
             let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, running));
-            let mut lines: Vec<(f32, Vec<(Control, String, Mark)>)> = Vec::new();
-            for (index, display) in displays.iter().enumerate() {
-                let label = fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - LABELS - 28.0, 1).into_iter().next().unwrap_or_default();
-                let width = fonts.width(Face::SemiBold, 14.0, &label) + 28.0 + 4.0;
-                let choice = (Control::Display(index), label, Mark::of(chosen == Some(index), runs == Some(index)));
-                match lines.last_mut() {
-                    Some((taken, line)) if *taken + width - 4.0 <= SIDE - LABELS => {
-                        *taken += width;
-                        line.push(choice);
-                    }
-                    _ => lines.push((width, vec![choice])),
-                }
+            let text = chosen.map_or("Choose a display", |index| displays[index].label.as_str());
+            let text = fonts.wrap(Face::SemiBold, 14.0, text, SIDE - LABELS - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
+            let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
+            let mark = Mark::of(true, chosen == runs);
+            match mark {
+                Mark::Staged => sketch.ring(rect, 2.0, PINK),
+                _ => sketch.ring(rect, 1.0, if self.listing || sketch.hovers(Control::Displays) { WHITE } else { LINE }),
             }
-            let (first, count) = (y, lines.len() as f32);
-            for (_, line) in lines {
-                sketch.choices(y, Stop::Display, line);
-                y += CONTROL + 6.0;
-            }
-            // One place for the focus, however many lines there are.
-            sketch.scene.stops.retain(|(stop, _)| *stop != Stop::Display);
-            sketch.scene.stops.push((Stop::Display, Rect::new(COLUMN, first, SIDE - LABELS, count * (CONTROL + 6.0) - 6.0)));
-            y += ROW - CONTROL - 6.0;
+            sketch.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), WHITE, &text);
+            sketch.scene.items.push(Item::Arrow { x: rect.right() - 19.0, y: rect.middle(), up: self.listing });
+            sketch.control(Control::Displays, rect);
+            sketch.scene.stops.push((Stop::Display, rect));
+            y += ROW;
         }
 
         let (offer, text) = self.capture_offer();
@@ -1641,6 +1679,15 @@ impl Panel {
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
                 Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
+                Item::List { rect } => {
+                    canvas.pill(*rect, LIST_CORNER, BLACK);
+                    canvas.ring(*rect, LIST_CORNER, 1.0, WHITE);
+                }
+                Item::Arrow { x, y, up } => {
+                    let tip = if *up { -2.5 } else { 2.5 };
+                    canvas.line((x - 5.0, y - tip), (*x, y + tip), 2.0, WHITE);
+                    canvas.line((*x, y + tip), (x + 5.0, y - tip), 2.0, WHITE);
+                }
             }
         }
         // The focus ring reaches a little past the body.
@@ -1703,6 +1750,11 @@ impl Panel {
                     self.changed_mode(effects);
                 }
             }
+            Control::Displays => {
+                self.listing = true;
+                // The arrows move in the list, whoever opened it.
+                self.focus = Some(Stop::Display);
+            }
             Control::Display(index) => {
                 let displays = self.displays();
                 if Self::display_of(displays, &self.config) != Some(index) {
@@ -1746,6 +1798,7 @@ impl Panel {
             }
             Control::More => {
                 self.more = !self.more;
+                self.listing = false;
                 self.hover = None;
                 // The button stays in its place, and the focus with it.
                 self.focus = self.focus.filter(|stop| *stop == Stop::More);
@@ -1901,6 +1954,17 @@ impl Panel {
         if let Some(action) = self.capture {
             return self.capture_key(action, press, effects);
         }
+        if self.listing {
+            match press.key {
+                Key::Up => return self.adjust(-1, effects),
+                Key::Down => return self.adjust(1, effects),
+                Key::Left | Key::Right => {}
+                _ => self.listing = false,
+            }
+            if matches!(press.key, Key::Escape | Key::Enter | Key::Space) {
+                return;
+            }
+        }
         match press.key {
             Key::Escape => effects.push(Effect::Close),
             Key::Tab | Key::Down => self.move_focus(1),
@@ -1917,6 +1981,7 @@ impl Panel {
                     Some(Stop::Key(action)) => Control::Key(action),
                     Some(Stop::Inputs) => Control::Inputs(!self.config.input_overlay),
                     Some(Stop::Compress) => Control::Compress(!self.config.compress),
+                    Some(Stop::Display) => Control::Displays,
                     Some(Stop::Apply) => Control::Apply,
                     Some(Stop::Discard) => Control::Discard,
                     Some(Stop::Save) => Control::Save,
@@ -1955,6 +2020,11 @@ impl Panel {
                 self.focus = None;
                 self.capture = None;
                 self.hover = self.scene.hit(x, y);
+                // A press beside the open list only closes it.
+                if std::mem::take(&mut self.listing) && !matches!(self.hover, Some(Control::Display(_))) {
+                    self.rebuild();
+                    return effects;
+                }
                 match self.hover {
                     Some(control) => self.press(control, x, y, &mut effects),
                     // A press on the dimmed game around the panel closes it.
@@ -2063,18 +2133,66 @@ mod tests {
         assert!(panel.shown(Stop::Display), "this desktop records the whole screen during games too");
     }
 
+    /// Chooses the display `index` from the list.
+    fn choose_display(panel: &mut Panel, index: usize) -> Vec<Effect> {
+        assert!(click(panel, Control::Displays).is_empty());
+        click(panel, Control::Display(index))
+    }
+
     #[test]
     fn another_display_waits_for_apply_like_the_codec() {
         let mut panel = panel_with_displays("", &TWO);
-        assert!(click(&mut panel, Control::Display(0)).is_empty(), "the largest one is recorded already");
+        assert!(choose_display(&mut panel, 0).is_empty(), "the largest one is recorded already");
         assert_eq!(panel.config.monitor, None);
-        click(&mut panel, Control::Display(1));
+        choose_display(&mut panel, 1);
         assert_eq!(panel.config.monitor.as_deref(), Some("eDP-1"));
-        assert!(panel.staged);
+        assert!(panel.staged && !panel.listing);
         assert_eq!(click(&mut panel, Control::Apply), [Effect::Restart]);
         assert!(panel.to_write(Scope::All).merged_into("", Scope::All).unwrap().contains("monitor = \"eDP-1\""));
         click(&mut panel, Control::Discard);
         assert_eq!(panel.config.monitor, None);
+    }
+
+    #[test]
+    fn a_press_beside_the_open_list_only_closes_it() {
+        let mut panel = panel_with_displays("", &TWO);
+        assert!(panel.scene.hit_of(Control::Display(0)).is_none(), "closed at first");
+        let height = panel.scene.height;
+        click(&mut panel, Control::Displays);
+        assert!(panel.scene.hit_of(Control::Display(1)).is_some());
+        assert_eq!(panel.scene.height, height, "nothing moves");
+        let before = panel.config.clone();
+        shot("displays", &mut panel, 1.0);
+        assert!(click(&mut panel, Control::Save).is_empty());
+        assert!(!panel.listing && panel.config == before);
+        // Around the panel too, where a press closes the panel otherwise.
+        click(&mut panel, Control::Displays);
+        assert!(panel.input(Input::Press { x: 1.0, y: 1.0 }).is_empty());
+        assert_eq!(panel.input(Input::Press { x: 1.0, y: 1.0 }), [Effect::Close]);
+    }
+
+    #[test]
+    fn the_keyboard_opens_the_list_and_moves_in_it() {
+        let mut panel = panel_with_displays("", &TWO);
+        panel.focus = Some(Stop::Display);
+        panel.input(key(Key::Enter));
+        assert!(panel.listing);
+        panel.input(key(Key::Down));
+        assert_eq!(panel.config.monitor.as_deref(), Some("eDP-1"));
+        panel.input(key(Key::Up));
+        assert_eq!(panel.config.monitor.as_deref(), Some("HDMI-A-3"));
+        assert!(panel.listing && panel.focus == Some(Stop::Display));
+        assert!(panel.input(key(Key::Escape)).is_empty(), "closes the list, not the panel");
+        assert!(!panel.listing);
+        assert_eq!(panel.input(key(Key::Escape)), [Effect::Close]);
+    }
+
+    #[test]
+    fn the_list_closes_when_there_is_no_choice_left() {
+        let mut panel = panel_with_displays("", &TWO);
+        click(&mut panel, Control::Displays);
+        panel.set_daemon(Daemon::Running(Info::parse("state=recording\nrecord=always\ndisplay=eDP-1 Built-in screen")));
+        assert!(!panel.listing && panel.scene.hit_of(Control::Display(0)).is_none());
     }
 
     #[test]
@@ -2136,11 +2254,13 @@ mod tests {
     }
 
     #[test]
-    fn many_displays_take_several_lines_and_stay_on_their_side() {
-        let panel = panel_with_displays("", &["DP-1 A display with quite a long name", "DP-2 Another one with a long name", "DP-3 C", "DP-4 D"]);
+    fn many_displays_and_long_names_stay_on_their_side() {
+        let mut panel = panel_with_displays("", &["DP-1 A display with quite a long name", "DP-2 Another one with a name that is a lot longer than the row", "DP-3 C", "DP-4 D"]);
+        click(&mut panel, Control::Displays);
         for index in 0..4 {
-            let rect = panel.scene.hits.iter().find(|(control, _)| *control == Control::Display(index)).unwrap().1;
-            assert!(rect.x >= COLUMN && rect.right() <= PAD + SIDE, "{index}: {rect:?}");
+            let rect = panel.scene.hit_of(Control::Display(index)).unwrap();
+            assert!(rect.x >= COLUMN && rect.right() <= PAD + SIDE && rect.bottom() < panel.scene.height, "{index}: {rect:?}");
+            assert_eq!(panel.scene.hit(rect.x + 1.0, rect.middle()), Some(Control::Display(index)), "above what it covers");
         }
     }
 
