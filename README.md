@@ -88,6 +88,12 @@ Not tried yet:
 - The spoken phrase with more than one voice and one microphone. On Windows it
   has run under Wine only.
 
+Experimental, and not promised as a feature:
+
+- Automatic clips: the last seconds are saved when something happens in a
+  game, such as a kill, a death or a win. Nothing is written yet, and every
+  game needs its own code for it.
+
 ## Windows (early test)
 
 Renver for Windows 10 (version 2004 or newer) and Windows 11 is new. It is
