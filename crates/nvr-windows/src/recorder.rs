@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::config::{Config, InputOverlay, Track};
-use crate::ring::{Packet, Ring, Snapshot};
+use crate::ring::{Packet, Ring};
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
 use nvr_core::files::free_path;
@@ -220,24 +220,13 @@ impl Recorder {
         let dir = self.output_dir.join(folder_name(game));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let path = file_path(&dir, "Recording");
-        let overlay = self.shared.input_overlay.lock().unwrap().clone();
-        let keys = overlay.as_ref().is_some_and(|overlay| overlay.own_track);
-        let (layout, colors) = InputOverlay::look(overlay.as_ref());
-        let (fps, height) = (self.video.fps, self.video.size.1);
+        let fps = self.video.fps;
         let (video, audio) = (self.video.clone(), self.audio.clone());
         let open = move |first: &Packet, path: &Path| {
             let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
             mux::Writer::open(first, &video.params, fps, &audio, path, true)
         };
-        let done = move |result: Result<PathBuf, String>, seen: Snapshot| {
-            if let (true, Ok(path)) = (keys, &result)
-                && let Err(error) = track::save(&seen, fps, height, &layout, colors, path)
-            {
-                log!("the recording has no file with the keys: {error}");
-            }
-            done(result);
-        };
-        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), keys, open, done));
+        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), open, done));
         Ok(path)
     }
 

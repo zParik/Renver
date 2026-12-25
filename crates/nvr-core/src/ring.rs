@@ -57,16 +57,13 @@ impl Ring {
         }
     }
 
-    /// Passes everything on to `tap` from now on, beginning with what came
+    /// Passes every packet on to `tap` from now on, beginning with what came
     /// since the last keyframe, in place of any tap before it.
     pub fn tap(&mut self, tap: Tap) {
         let mut open = true;
         if let Some(group) = self.groups.back() {
             let start = group[0].time_us;
-            // What holds at the start, and what came after it.
-            let held = self.inputs.partition_point(|(time, _)| *time <= start).saturating_sub(1);
-            open = self.inputs.range(held..).all(|(time, shown)| tap.inputs(*time, *shown));
-            open = open && group.iter().all(|packet| tap.video(packet));
+            open = group.iter().all(|packet| tap.video(packet));
             for (index, track) in self.audio.iter().enumerate() {
                 let first = track.partition_point(|packet| packet.time_us < start);
                 open = open && track.range(first..).all(|packet| tap.sound(index, packet));
@@ -123,9 +120,6 @@ impl Ring {
     pub fn push_inputs(&mut self, time_us: i64, shown: Option<Shown>) {
         if self.inputs.back().map_or(shown.is_some(), |(_, last)| *last != shown) {
             self.inputs.push_back((time_us, shown));
-            if self.tap.as_ref().is_some_and(|tap| !tap.inputs(time_us, shown)) {
-                self.tap = None;
-            }
         }
     }
 

@@ -9,9 +9,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::inputs::Shown;
 use crate::mux::Writer;
-use crate::ring::{Packet, Ring, Snapshot};
+use crate::ring::{Packet, Ring};
 
 /// Packets that may wait for the disk: several seconds, whatever the frame
 /// rate and the tracks. Past that the film ends, so that a stuck disk never
@@ -21,7 +20,6 @@ const WAITING: usize = 4096;
 enum Piece {
     Video(Packet),
     Sound(usize, Packet),
-    Inputs(i64, Option<Shown>),
 }
 
 /// Where a ring passes on what goes into it.
@@ -50,10 +48,6 @@ impl Tap {
     pub fn sound(&self, track: usize, packet: &Packet) -> bool {
         self.send(Piece::Sound(track, packet.clone()))
     }
-
-    pub fn inputs(&self, time_us: i64, shown: Option<Shown>) -> bool {
-        self.send(Piece::Inputs(time_us, shown))
-    }
 }
 
 /// A film that is being written, until its ring is told to `untap` or is gone.
@@ -68,22 +62,20 @@ impl Film {
     /// on. `open` makes the file for the first frame. It has its final name
     /// from the start, and can be played up to about the last second even if
     /// the computer goes off meanwhile. `done` gets the outcome once the file
-    /// is complete, and with `keys` the time of every frame and what the
-    /// input overlay showed, without any pictures.
-    pub fn start(ring: &mut Ring, path: PathBuf, keys: bool, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String> + Send + 'static, done: impl FnOnce(Result<PathBuf, String>, Snapshot) + Send + 'static) -> Self {
+    /// is complete.
+    pub fn start(ring: &mut Ring, path: PathBuf, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String> + Send + 'static, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) -> Self {
         let (pieces, inbox) = sync_channel(WAITING);
         let late = Arc::new(AtomicBool::new(false));
         ring.tap(Tap { pieces, late: late.clone() });
         let target = path.clone();
         let thread = std::thread::spawn(move || {
-            let mut seen = Snapshot { video: Vec::new(), audio: Vec::new(), inputs: Vec::new() };
-            let result = run(inbox, &target, open, keys.then_some(&mut seen));
+            let result = run(inbox, &target, open);
             let result = match result {
                 Ok(()) if late.load(Ordering::Acquire) => Err(format!("the disk was too slow, so {} ends early", target.display())),
                 Ok(()) => Ok(target),
                 Err(error) => Err(error),
             };
-            done(result, seen);
+            done(result);
         });
         Self { path, started: Instant::now(), thread }
     }
@@ -108,36 +100,30 @@ impl Film {
     }
 }
 
-fn run(inbox: Receiver<Piece>, path: &Path, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String>, mut seen: Option<&mut Snapshot>) -> Result<(), String> {
-    let empty: Arc<[u8]> = Arc::from([]);
-    let mut note = |piece: &Piece| match (&mut seen, piece) {
-        (Some(seen), Piece::Video(packet)) => seen.video.push(Packet { data: empty.clone(), ..*packet }),
-        (Some(seen), Piece::Inputs(time_us, shown)) => seen.inputs.push((*time_us, *shown)),
-        _ => {}
-    };
+fn run(inbox: Receiver<Piece>, path: &Path, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String>) -> Result<(), String> {
     // A ring that is tapped starts with a keyframe.
     let first = loop {
-        let piece = inbox.recv();
-        if let Ok(piece) = &piece {
-            note(piece);
-        }
-        match piece {
+        match inbox.recv() {
             Ok(Piece::Video(packet)) => break packet,
-            Ok(_) => {}
+            Ok(Piece::Sound(..)) => {}
             Err(_) => return Err("nothing was recorded".to_string()),
         }
     };
-    let mut writer = open(&first, path)?;
-    writer.video(&first)?;
-    for piece in inbox {
-        note(&piece);
-        match piece {
-            Piece::Video(packet) => writer.video(&packet)?,
-            Piece::Sound(track, packet) => writer.sound(track, &packet)?,
-            Piece::Inputs(..) => {}
+    let mut writer = open(&first, path).inspect_err(|_| {
+        // Nothing in it could be played.
+        let _ = std::fs::remove_file(path);
+    })?;
+    let write = || {
+        writer.video(&first)?;
+        for piece in inbox {
+            match piece {
+                Piece::Video(packet) => writer.video(&packet)?,
+                Piece::Sound(track, packet) => writer.sound(track, &packet)?,
+            }
         }
-    }
-    writer.finish()
+        Ok(())
+    };
+    write().and_then(|()| writer.finish()).map_err(|error: String| format!("{error}. What came before that is in {}", path.display()))
 }
 
 #[cfg(test)]
@@ -172,7 +158,6 @@ mod tests {
             match piece {
                 Piece::Video(packet) => video.push(packet),
                 Piece::Sound(track, packet) => sound.push((track, packet.time_us)),
-                Piece::Inputs(..) => unreachable!(),
             }
         }
         assert!(video[0].key);
@@ -195,7 +180,7 @@ mod tests {
     fn a_film_of_nothing_says_so() {
         let mut ring = Ring::new(5, 0);
         let (tell, told) = std::sync::mpsc::channel();
-        let film = Film::start(&mut ring, PathBuf::from("none.mp4"), false, |_, _| unreachable!(), move |result, _| tell.send(result).unwrap());
+        let film = Film::start(&mut ring, PathBuf::from("none.mp4"), |_, _| unreachable!(), move |result| tell.send(result).unwrap());
         ring.untap();
         film.wait();
         assert_eq!(told.recv().unwrap(), Err("nothing was recorded".to_string()));

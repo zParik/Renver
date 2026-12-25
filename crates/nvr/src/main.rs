@@ -244,7 +244,10 @@ impl Daemon {
         let started = match &mut self.recorder {
             Some(recorder) => recorder.film(game.as_deref().unwrap_or(DESKTOP_FOLDER), |result| match result {
                 Ok(path) => notify(format!("Recording saved: {}", path.display())),
-                Err(error) => notify(format!("Recording problem: {error}")),
+                Err(error) => {
+                    eprintln!("nvr: a problem with the recording: {error}");
+                    notify(format!("Recording problem: {error}"));
+                }
             }),
             None => Err(idle_reason(&self.failure)),
         };

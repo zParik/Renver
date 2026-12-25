@@ -372,6 +372,13 @@ needs no second encoder. It takes disk space: about 150 MB a minute at the usual
 2 seconds. Changing the display, frame rate, bitrate, codec or audio tracks ends
 a recording. Auto-compress leaves recordings alone.
 
+The video goes to the disk as it comes and does not pile up in memory. Only the
+list of its frames does, with about 50 MB an hour. A drive formatted as FAT32
+holds no file over 4 GB, which is about 27 minutes.
+
+The input overlay is in a recording if it goes into the picture. With "A file of
+its own" only clips get that file, and a recording shows no keys.
+
 ### Where clips go
 
 ```
