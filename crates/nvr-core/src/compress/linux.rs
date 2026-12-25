@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use super::{half, processor_count};
 use crate::config;
@@ -15,9 +15,26 @@ use crate::config;
 /// A file that takes everything and keeps nothing.
 pub(super) const NOTHING: &str = "/dev/null";
 
+/// Variables of the environment that this process set for itself alone.
+static OWN_SETTINGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Notes that this process set `variable` for itself. The programs that make
+/// the copies start without it, as they did before it was set.
+pub fn keep_from_tools(variable: &'static str) {
+    OWN_SETTINGS.lock().unwrap().push(variable);
+}
+
+/// Takes what `keep_from_tools` was told out of the environment of `command`.
+fn without_own_settings(mut command: Command) -> Command {
+    for variable in OWN_SETTINGS.lock().unwrap().iter() {
+        command.env_remove(variable);
+    }
+    command
+}
+
 /// The command that runs `ffmpeg` or `ffprobe`.
 pub(super) fn tool(name: impl AsRef<OsStr>) -> Command {
-    Command::new(name)
+    without_own_settings(Command::new(name))
 }
 
 /// Where the daemon keeps the list of waiting clips.
@@ -64,13 +81,15 @@ pub(super) fn memory() -> Option<u64> {
 /// `command` behind everything else that wants the processor, and during a
 /// `game` also off the performance cores, if there are others. It ends with the thread that starts it, even when this process is killed.
 pub(super) fn low_priority(command: &Command, game: bool) -> Command {
-    let mut nice = if idle_group() {
+    let nice = if idle_group() {
         let mut group = Command::new(IDLE_GROUP[0]);
         group.args(&IDLE_GROUP[1..]).args(["-p", &format!("CPUQuota={}%", half(processor_count()) * 100), "nice"]);
         group
     } else {
         Command::new("nice")
     };
+    // The environment of `command` is not taken over, so this is said again.
+    let mut nice = without_own_settings(nice);
     nice.args(["-n", "19"]).arg(command.get_program()).args(command.get_args());
     if let Some(dir) = command.get_current_dir() {
         nice.current_dir(dir);

@@ -17,7 +17,7 @@ use crate::config::{self, Config, Encoder, Track};
 use crate::files::free_path;
 use crate::log;
 #[cfg(not(windows))]
-pub use system::list_path;
+pub use system::{keep_from_tools, list_path};
 
 #[cfg(not(windows))]
 #[path = "compress/linux.rs"]
@@ -987,6 +987,21 @@ mod tests {
         assert_eq!(processors("16-19\n"), [16, 17, 18, 19]);
         assert_eq!(processors("0,2-3,8\n"), [0, 2, 3, 8]);
         assert!(processors("\n").is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_setting_of_this_process_alone_is_not_handed_on() {
+        let name = "NVR_TEST_OWN_SETTING";
+        let removed = |command: &Command| command.get_envs().any(|(key, value)| key == name && value.is_none());
+        assert!(!removed(&system::tool("ffmpeg")) && !removed(&low_priority(&Command::new("ffmpeg"), false)));
+        keep_from_tools(name);
+        // `ffprobe` is started as it is.
+        assert!(removed(&system::tool("ffprobe")));
+        // An encode is started through another program, which hands on what it gets.
+        for game in [true, false] {
+            assert!(removed(&low_priority(&system::tool("ffmpeg"), game)));
+        }
     }
 
     #[cfg(not(windows))]

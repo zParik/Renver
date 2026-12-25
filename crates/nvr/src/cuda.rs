@@ -49,6 +49,10 @@ fn no_boost(now: Option<&OsStr>) -> Option<&'static str> {
 /// the faster memory takes: the driver had slowed the memory down to have more
 /// power for drawing.
 ///
+/// Only the daemon needs this. Of the programs it starts, the one that uses
+/// CUDA is the `ffmpeg` that makes small copies with the card, and that one
+/// starts without the setting: it works as fast as it can while no game runs.
+///
 /// # Safety
 /// No other thread runs yet. Changing the environment beside a thread that
 /// reads it is not safe.
@@ -56,6 +60,7 @@ pub unsafe fn keep_performance_state() {
     if let Some(value) = no_boost(std::env::var_os(NO_BOOST).as_deref()) {
         // SAFETY: the caller vouches that this is the only thread.
         unsafe { std::env::set_var(NO_BOOST, value) };
+        crate::compress::keep_from_tools(NO_BOOST);
     }
 }
 
