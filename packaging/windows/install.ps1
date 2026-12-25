@@ -46,7 +46,7 @@ function Invoke-RenverSetup {
     $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Renver'
     $menu = 'HKCU:\Software\Classes\SystemFileAssociations\.mp4\shell\Renver'
     # What a release puts into the folder. Nothing else in there is touched.
-    $ours = 'renver.exe', 'ffmpeg.exe', 'ffprobe.exe', 'av*.dll', 'sw*.dll', 'install.ps1', 'LICENSE.txt', 'licenses'
+    $ours = 'renver.exe', 'ffmpeg.exe', 'ffprobe.exe', 'av*.dll', 'sw*.dll', 'install.ps1', 'uninstall.exe', 'LICENSE.txt', 'licenses'
 
     # --- Output --------------------------------------------------------------
 

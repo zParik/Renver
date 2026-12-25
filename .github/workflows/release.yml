@@ -66,8 +66,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Debian has NSIS as a package, and Arch does not.
+  windows-setup:
+    needs: windows
+    runs-on: ubuntu-latest
+    container: debian:13
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends nsis unzip >/dev/null
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: zip
+      - name: Build the installer
+        run: packaging/windows/setup.sh "zip/renver-${GITHUB_REF_NAME#v}-windows-x86_64.zip" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-setup
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
-    needs: [linux, debian, windows]
+    needs: [linux, debian, windows, windows-setup]
     runs-on: ubuntu-latest
     permissions:
       contents: write

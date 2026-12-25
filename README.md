@@ -115,9 +115,15 @@ without administrator rights:
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
-The same line updates it. `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a
-recording, `CTRL+F8` takes a screenshot, and `CTRL+F9` opens the settings over
-the game. Uninstall it under Settings > Apps. Your clips and
+The same line updates it. Or download `renver-<version>-windows-x86_64-setup.exe`
+from the [releases](https://github.com/zParik/Renver/releases/latest). It is not
+signed, so Windows may say that it protected your PC: choose "More info", then
+"Run anyway". Both install the same, and either one updates what the other
+installed.
+
+`CTRL+F10` saves a clip, `CTRL+F11` starts and stops a recording, `CTRL+F8` takes
+a screenshot, and `CTRL+F9` opens the settings over the game. Uninstall it under
+Settings > Apps. Your clips and
 settings stay. The options are at the top of
 [the script](packaging/windows/install.ps1).
 

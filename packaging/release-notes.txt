@@ -7,6 +7,7 @@ In Renver 0.2.4-alpha the next clip starts where the last one ended, two more ke
   - "After a clip" in the settings panel turns this off with "Keep buffer".
 - **Two shorter clips with keys of their own.** They save the last 30 seconds and the last minute, and both lengths can be set from 5 seconds to 5 minutes. They leave the buffer as it is. Choose the keys in the settings panel, or use `nvr save-short` and `nvr save-medium`.
 - **A screenshot key.** `ALT+F8` saves what is being recorded as a PNG in the folder of the game, without the input overlay. On GNOME and Windows it is `CTRL+F8`. If you already use that key in Renver for something else, it keeps doing that.
+- **An installer for Windows.** `setup.exe` installs the same as the PowerShell line, and either one updates what the other installed.
 
 ## Changed
 
@@ -103,5 +104,7 @@ For Windows 10 (version 2004 or newer) and Windows 11. It is tested with NVIDIA,
 ```powershell
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
+
+Or download `renver-0.2.4-alpha-windows-x86_64-setup.exe` below and open it. It is not signed, so Windows may say that it protected your PC: choose "More info", then "Run anyway".
 
 `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a recording, `CTRL+F8` takes a screenshot, and `CTRL+F9` opens the settings over the game.
