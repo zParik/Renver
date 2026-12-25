@@ -146,7 +146,7 @@ impl Recorder {
     /// are created.
     pub fn save(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
         let snapshot = self.shared.ring.lock().unwrap().snapshot();
-        let streams = self.streams.clone();
+        let (shared, streams) = (self.shared.clone(), self.streams.clone());
         let dir = self.output_dir.join(folder_name(game));
         let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
@@ -163,6 +163,13 @@ impl Recorder {
                     Ok(path)
                 });
             done(result);
+            // A clip that takes longer than its session holds the last of the
+            // buffer.
+            let ended = shared.stop.load(Ordering::Relaxed);
+            drop((snapshot, shared));
+            if ended {
+                give_back_memory();
+            }
         });
     }
 
@@ -205,9 +212,23 @@ impl Recorder {
             let _ = thread.join();
         }
         self.end_film();
-        for film in self.ending {
+        for film in std::mem::take(&mut self.ending) {
             film.wait();
         }
+        drop(self);
+        give_back_memory();
+    }
+}
+
+/// Gives the memory of a buffer that nothing holds any more back to the
+/// system. The C library keeps most of it otherwise, for as long as something
+/// small that was made between the packets is in use: a minute after a session
+/// with 717 MB in the buffer the daemon still had 747 MB, and 25 MB with this.
+fn give_back_memory() {
+    // SAFETY: the call has no conditions.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
@@ -269,7 +290,40 @@ fn file_path(dir: &Path, name: &std::ffi::CStr) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::folder_name;
+    use super::{folder_name, give_back_memory};
+
+    /// Says what memory a buffer leaves behind, with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn the_memory_of_a_buffer_is_measured() {
+        let megabytes = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            status.lines().find_map(|line| line.strip_prefix("RssAnon:")?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok()).unwrap() / 1024
+        };
+        let before = megabytes();
+        // Packets of 2 to 82 KB, 500 MB of them, made on a thread as the video
+        // thread makes them, of which the oldest go as new ones come. Between
+        // them comes something small that stays, as a graphics driver leaves it.
+        let (packets, staying) = std::thread::spawn(|| {
+            let (mut packets, mut staying) = (std::collections::VecDeque::new(), Vec::new());
+            for number in 0..30_000usize {
+                packets.push_back(std::sync::Arc::<[u8]>::from(vec![1u8; 2000 + number * 7919 % 80_000]));
+                if packets.len() > 12_000 {
+                    packets.pop_front();
+                }
+                if number % 500 == 0 {
+                    staying.push(Box::new([1u8; 64]));
+                }
+            }
+            (packets, staying)
+        }).join().unwrap();
+        let full = megabytes();
+        drop(packets);
+        let kept = megabytes();
+        give_back_memory();
+        eprintln!("{before} MB before, {full} MB with the buffer, {kept} MB after it, {} MB once given back", megabytes());
+        drop(staying);
+    }
 
     #[test]
     fn game_names_become_plain_folder_names() {
