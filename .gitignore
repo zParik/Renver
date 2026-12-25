@@ -23,6 +23,10 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Notes and drafts stay local. Only the README is published.
+# Notes and drafts stay local. Only these are published.
 *.md
 !README.md
+!CONTRIBUTING.md
+!AI_GUIDELINES.md
+!AGENTS.md
+!.github/pull_request_template.md

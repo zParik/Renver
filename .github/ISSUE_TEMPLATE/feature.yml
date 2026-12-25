@@ -1,0 +1,25 @@
+name: Feature request
+description: Something new that Renver should do
+labels: [feature request]
+body:
+  - type: markdown
+    attributes:
+      value: Fill in what you can; every field is optional. Write in your own language if you like, and add an English translation at the bottom. Machine translation is fine. If AI writes this for you, every field is required and the [AI guidelines](https://github.com/zParik/Renver/blob/main/AI_GUIDELINES.md) apply.
+  - type: textarea
+    id: what
+    attributes:
+      label: What should Renver do, and what would you use it for?
+  - type: input
+    id: system
+    attributes:
+      label: System and graphics card, if it matters
+  - type: input
+    id: searched
+    attributes:
+      label: Words you searched for duplicates with
+  - type: checkboxes
+    id: ai
+    attributes:
+      label: AI
+      options:
+        - label: AI wrote this or part of it. Every field is filled in, and I followed the AI guidelines.

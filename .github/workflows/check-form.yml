@@ -1,0 +1,59 @@
+name: Check form
+
+# Asks for the empty fields of an issue or pull request that AI wrote. What
+# people wrote themselves is left alone. Code of a pull request is never run:
+# the checkout is the main branch.
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: check-form-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'zParik/Renver' && github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KIND: ${{ github.event.issue && 'issue' || 'pull' }}
+      NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+      BODY: ${{ github.event.issue.body || github.event.pull_request.body }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/check-form
+          persist-credentials: false
+      - run: |
+          empty=$(python3 -I .github/check-form/check.py)
+          mark='<!-- check-form -->'
+          comments=repos/$GH_REPO/issues/$NUMBER/comments
+          old=$(gh api --paginate "$comments" --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$mark\"))) | .id" | head -1)
+          if [ -z "$empty" ]; then
+            if [ -n "$old" ]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/comments/$old"
+              gh api -X DELETE "repos/$GH_REPO/issues/$NUMBER/labels/needs%20info" || true
+            fi
+            exit 0
+          fi
+          text=$(printf '%s\nThis was written with AI, so every field is required ([AI guidelines](https://github.com/%s/blob/main/AI_GUIDELINES.md)). Still empty:\n\n%s\n\nEdit the text above to fill them in. This comment then goes away by itself.' \
+            "$mark" "$GH_REPO" "$(printf '%s\n' "$empty" | sed 's/^/- /; s/:$//')")
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$old" -f body="$text" --silent
+          else
+            gh api "$comments" -f body="$text" --silent
+          fi
+          gh api "repos/$GH_REPO/issues/$NUMBER/labels" -f 'labels[]=needs info' --silent
+          echo "::error::Fields are empty: $(printf '%s' "$empty" | tr '\n' ' ')"
+          exit 1

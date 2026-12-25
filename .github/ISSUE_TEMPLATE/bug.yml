@@ -1,0 +1,36 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Fill in what you can; every field is optional. Write in your own language if you like, and add an English translation at the bottom. Machine translation is fine. If AI writes this for you, every field is required and the [AI guidelines](https://github.com/zParik/Renver/blob/main/AI_GUIDELINES.md) apply.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+  - type: input
+    id: system
+    attributes:
+      label: System and graphics card
+      placeholder: Arch Linux with Hyprland, RTX 4070 / Windows 11, RX 6800
+  - type: input
+    id: version
+    attributes:
+      label: Renver version
+      description: "`nvr --version` on Linux"
+  - type: textarea
+    id: log
+    attributes:
+      label: Output or log
+      description: On Linux, what `nvr status` prints. On Windows, the log from the tray menu. Remove what is private.
+  - type: input
+    id: searched
+    attributes:
+      label: Words you searched for duplicates with
+  - type: checkboxes
+    id: ai
+    attributes:
+      label: AI
+      options:
+        - label: AI wrote this or part of it. Every field is filled in, and I followed the AI guidelines.
