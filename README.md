@@ -65,8 +65,9 @@ Works:
 - On Hyprland, KDE Plasma and GNOME, the daemon registers the save key and the
   panel key itself.
 
-No drop in frame rate has been noticed in these games on NVIDIA. For graphics
-that are part of the processor it was measured, see
+Renver costs a few percent of the frame rate when the graphics card is the limit,
+and next to nothing when the processor is. See
+[What it costs](#what-it-costs). For graphics that are part of the processor see
 [AMD and Intel graphics](#amd-and-intel-graphics).
 
 Does not work yet:
@@ -242,6 +243,25 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 
 With an NVIDIA card you also need the proprietary driver (`nvidia-utils` on
 Arch), which provides NVENC and CUDA.
+
+### What it costs
+
+Measured on 25 December 2026 with version 0.2.2-alpha and the benchmarks that
+the games bring along, on a laptop with an RTX 5060 and a Core i7-14700HX.
+Renver recorded the game's window at 2560x1440 and 60 FPS in H.264, without a
+clip being saved. Each number is the average of 2 to 4 runs.
+
+| Game | Score without Renver | Score with Renver | Difference |
+|------|------|------|------|
+| Age of Empires II, limited by the processor | 1312 | 1308 | -0.3% |
+| World War Z, High | 12104 | 11676 | -3.5% |
+| War Thunder, Movie | 5813 | 5475 | -5.8% |
+
+The two runs of Age of Empires II differ from each other by more than that. In
+the other two games the card drew the same power with and without Renver, about
+62 and 68 W, and its clock was about 5% lower with it. A card with power to spare
+may lose less; that has not been measured. In Age of Empires II the card drew 9 W
+more with Renver.
 
 ### AMD and Intel graphics
 
