@@ -226,7 +226,7 @@ impl Recorder {
             let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
             mux::Writer::open(first, &video.params, fps, &audio, path, true)
         };
-        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), open, done));
+        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), open, done)?);
         Ok(path)
     }
 

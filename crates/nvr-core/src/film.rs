@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use crate::files::free_space;
 use crate::mux::Writer;
 use crate::ring::{Packet, Ring};
 
@@ -16,6 +17,20 @@ use crate::ring::{Packet, Ring};
 /// rate and the tracks. Past that the film ends, so that a stuck disk never
 /// fills the memory or holds up the encoder.
 const WAITING: usize = 4096;
+
+/// A film may take the disk down to this many bytes and no further, so that
+/// clips, games and the system keep room.
+const KEPT_FREE: u64 = 10_000_000_000;
+
+/// How often the free space is looked at while a film is written.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// Why a film cannot go on with `free` bytes on the disk. A disk that does not
+/// say how much it has is taken at its word once it is full.
+fn too_full(free: Option<u64>) -> Option<String> {
+    let free = free.filter(|free| *free < KEPT_FREE)?;
+    Some(format!("only {:.1} GB are free on the disk, and a recording leaves {} GB", free as f64 / 1e9, KEPT_FREE / 1_000_000_000))
+}
 
 enum Piece {
     Video(Packet),
@@ -62,8 +77,11 @@ impl Film {
     /// on. `open` makes the file for the first frame. It has its final name
     /// from the start, and can be played up to about the last second even if
     /// the computer goes off meanwhile. `done` gets the outcome once the file
-    /// is complete.
-    pub fn start(ring: &mut Ring, path: PathBuf, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String> + Send + 'static, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) -> Self {
+    /// is complete. A disk that is nearly full gets no film.
+    pub fn start(ring: &mut Ring, path: PathBuf, open: impl FnOnce(&Packet, &Path) -> Result<Writer, String> + Send + 'static, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) -> Result<Self, String> {
+        if let Some(reason) = path.parent().and_then(|dir| too_full(free_space(dir))) {
+            return Err(reason);
+        }
         let (pieces, inbox) = sync_channel(WAITING);
         let late = Arc::new(AtomicBool::new(false));
         ring.tap(Tap { pieces, late: late.clone() });
@@ -77,7 +95,7 @@ impl Film {
             };
             done(result);
         });
-        Self { path, started: Instant::now(), thread }
+        Ok(Self { path, started: Instant::now(), thread })
     }
 
     pub fn path(&self) -> &Path {
@@ -113,9 +131,18 @@ fn run(inbox: Receiver<Piece>, path: &Path, open: impl FnOnce(&Packet, &Path) ->
         // Nothing in it could be played.
         let _ = std::fs::remove_file(path);
     })?;
+    let mut looked = Instant::now();
+    let mut full = None;
     let write = || {
         writer.video(&first)?;
         for piece in inbox {
+            if looked.elapsed() >= LOOK {
+                looked = Instant::now();
+                full = path.parent().and_then(|dir| too_full(free_space(dir)));
+                if full.is_some() {
+                    break;
+                }
+            }
             match piece {
                 Piece::Video(packet) => writer.video(&packet)?,
                 Piece::Sound(track, packet) => writer.sound(track, &packet)?,
@@ -123,7 +150,9 @@ fn run(inbox: Receiver<Piece>, path: &Path, open: impl FnOnce(&Packet, &Path) ->
         }
         Ok(())
     };
-    write().and_then(|()| writer.finish()).map_err(|error: String| format!("{error}. What came before that is in {}", path.display()))
+    write().and_then(|()| writer.finish()).map_err(|error: String| format!("{error}. What came before that is in {}", path.display()))?;
+    // The file is complete, only shorter than the player wanted.
+    full.map_or(Ok(()), |reason| Err(format!("{reason}, so it ends early: {}", path.display())))
 }
 
 #[cfg(test)]
@@ -180,9 +209,16 @@ mod tests {
     fn a_film_of_nothing_says_so() {
         let mut ring = Ring::new(5, 0);
         let (tell, told) = std::sync::mpsc::channel();
-        let film = Film::start(&mut ring, PathBuf::from("none.mp4"), |_, _| unreachable!(), move |result| tell.send(result).unwrap());
+        let film = Film::start(&mut ring, PathBuf::from("none.mp4"), |_, _| unreachable!(), move |result| tell.send(result).unwrap()).unwrap();
         ring.untap();
         film.wait();
         assert_eq!(told.recv().unwrap(), Err("nothing was recorded".to_string()));
+    }
+
+    #[test]
+    fn a_disk_that_is_nearly_full_gets_no_film() {
+        assert_eq!(too_full(Some(KEPT_FREE)), None);
+        assert_eq!(too_full(None), None);
+        assert_eq!(too_full(Some(9_940_000_000)).unwrap(), "only 9.9 GB are free on the disk, and a recording leaves 10 GB");
     }
 }

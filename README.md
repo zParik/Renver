@@ -376,6 +376,9 @@ The video goes to the disk as it comes and does not pile up in memory. Only the
 list of its frames does, with about 50 MB an hour. A drive formatted as FAT32
 holds no file over 4 GB, which is about 27 minutes.
 
+A recording leaves 10 GB free on the drive it goes to. With less than that it
+does not start, and one that runs is completed and ends. Clips can still be saved.
+
 The input overlay is in a recording if it goes into the picture. With "A file of
 its own" only clips get that file, and a recording shows no keys.
 
