@@ -593,7 +593,6 @@ impl Config {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn the_usual_record_key_gives_way_to_keys_set_before_it() {
         let taken = default_record_key();
@@ -604,6 +603,7 @@ mod tests {
         assert_eq!(Config::parse("record_key = \"\"").unwrap().record_key(), None);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn the_save_key_keeps_off_the_one_that_maximizes_windows() {
         assert_eq!(["Hyprland", "KDE", "", "ubuntu:GNOME", "X-Cinnamon"].map(save_key_on), ["ALT+F10", "ALT+F10", "ALT+F10", "CTRL+F10", "CTRL+F10"]);

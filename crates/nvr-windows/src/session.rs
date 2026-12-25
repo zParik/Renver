@@ -46,6 +46,8 @@ const DESKTOP_FOLDER: &str = "Desktop";
 pub enum Event {
     /// Write the buffer to a clip.
     Save,
+    /// Start recording to a file, or end the recording that runs.
+    Film,
     Quit,
     /// Record the program with this path now, whatever the config says.
     RecordUntilClosed(PathBuf),
@@ -75,6 +77,8 @@ pub struct State {
     pub detail: String,
     /// Seconds in the buffer, while something is recorded.
     pub buffered: Option<u32>,
+    /// Seconds in the file that the player records, if there is one.
+    pub filmed: Option<u32>,
     /// The settings of the config file, and those a recording runs with.
     pub config: Config,
     pub applied: Config,
@@ -121,7 +125,7 @@ pub trait Ui: Send + Sync {
     fn state(&self, state: &State);
     /// The hotkeys in the order of `Action::ALL`, at start and when one of them
     /// changes. A state always comes before them.
-    fn keys(&self, keys: [Option<Combo>; 2]);
+    fn keys(&self, keys: [Option<Combo>; 3]);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +380,16 @@ enum Stage {
     Running(Recorder),
 }
 
+/// Whether the player records to a file. `whole` says that this alone is why
+/// anything is recorded, and then it is the whole display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filming {
+    No,
+    /// It starts as soon as the recording runs.
+    Due { whole: bool },
+    Runs { whole: bool },
+}
+
 struct Session {
     ui: Arc<dyn Ui>,
     notes: Sender<Note>,
@@ -393,6 +407,7 @@ struct Session {
     follow: Follow,
     attempts: Attempts,
     stage: Stage,
+    film: Filming,
     /// Counts the games, to tell a start that nobody waits for any more.
     round: u64,
     /// The processes that are recorded.
@@ -402,7 +417,7 @@ struct Session {
     saves: usize,
     /// What the player was last told.
     state: State,
-    keys: Option<[Option<Combo>; 2]>,
+    keys: Option<[Option<Combo>; 3]>,
     /// The settings of the last recording that was started.
     recorded_with: Config,
     /// Whether a game is followed. Read by the thread that keeps the list.
@@ -477,6 +492,7 @@ impl Session {
             held: Vec::new(),
             refused: Vec::new(),
             saves: 0,
+            film: Filming::No,
             state: State::default(),
             keys: None,
             recorded_with: Config::default(),
@@ -488,6 +504,7 @@ impl Session {
     fn take(&mut self, note: Note) {
         match note {
             Note::From(Event::Save) => self.save(),
+            Note::From(Event::Film) => self.film(),
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
             Note::From(Event::StopCapturing) => self.stop_capturing(),
             Note::From(Event::Autodetect(exe, on)) => self.autodetect(&exe.to_string_lossy(), on),
@@ -538,22 +555,27 @@ impl Session {
         self.report();
         // `Config` has checked the keys.
         let config = &self.settings.config;
-        let keys = [&config.save_key, &config.overlay_key].map(|key| Combo::parse(key).ok().flatten());
+        let keys = [config.save_key(), config.overlay_key(), config.record_key()];
         if self.keys.as_ref() != Some(&keys) {
             self.ui.keys(keys.clone());
             self.keys = Some(keys);
         }
     }
 
+    /// Whether something is recorded whether or not a game runs.
+    fn all_the_time(&self) -> bool {
+        self.settings.config.always() || matches!(self.film, Filming::Due { whole: true } | Filming::Runs { whole: true })
+    }
+
     /// Whether to record a whole display: all the time, except while the player
     /// has chosen a program.
     fn whole(&self) -> bool {
-        self.settings.config.always() && !self.follow.by_hand()
+        self.all_the_time() && !self.follow.by_hand()
     }
 
     /// Whether there is something to record.
     fn wanted(&self) -> bool {
-        self.settings.config.always() || self.follow.game().is_some()
+        self.all_the_time() || self.follow.game().is_some()
     }
 
     /// Tells a running recording what to record.
@@ -659,7 +681,7 @@ impl Session {
         }
         self.attempts.reset();
         // One that goes on all the time holds what was before the game too.
-        if !self.settings.config.always() {
+        if !self.all_the_time() {
             self.round += 1;
             self.stop_running();
         }
@@ -683,6 +705,7 @@ impl Session {
             }
             self.stop(recorder);
         }
+        self.follow_film();
         // The config file can go back to games while none runs.
         if !self.wanted() && matches!(self.stage, Stage::Running(_)) {
             self.stop_running();
@@ -725,6 +748,7 @@ impl Session {
             text: self.describe(),
             detail: self.detail(),
             buffered: recorder.map(Recorder::buffered),
+            filmed: recorder.and_then(Recorder::filmed),
             config: config.clone(),
             applied: recorder.map_or(config, |_| &self.recorded_with).clone(),
             input_problem: recorder.and_then(Recorder::input_problem),
@@ -813,6 +837,67 @@ impl Session {
             recorder.stop();
             let _ = notes.send(Note::Stopped);
         });
+    }
+
+    /// Starts recording to a file, or ends the recording that runs. It holds
+    /// what clips hold at the moment, and the whole display without a game.
+    fn film(&mut self) {
+        if self.film != Filming::No {
+            if let Stage::Running(recorder) = &mut self.stage {
+                recorder.end_film();
+            }
+            self.film = Filming::No;
+            return;
+        }
+        self.film = Filming::Due { whole: !self.wanted() };
+        // A reason to try now, also after a failure.
+        self.attempts.reset();
+    }
+
+    /// Starts the file that is due once the recording runs, and notices one
+    /// that ended with its recording or by itself.
+    fn follow_film(&mut self) {
+        match (self.film, &mut self.stage) {
+            (Filming::Due { whole }, Stage::Running(recorder)) => {
+                let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
+                self.saves += 1;
+                let folder = self.follow.game().map_or(DESKTOP_FOLDER, |game| game.name.as_str());
+                let started = recorder.film(folder, move |result| {
+                    // Dropped once the player knows.
+                    let _saving = saving;
+                    match result {
+                        Ok(path) => {
+                            log!("recorded {}", path.display());
+                            ui.saved(&path, None);
+                        }
+                        Err(error) => {
+                            log!("a problem with the recording: {error}");
+                            ui.tell(&format!("There is a problem with the recording: {error}."));
+                        }
+                    }
+                });
+                match started {
+                    Ok(path) => {
+                        log!("recording to {}", path.display());
+                        self.film = Filming::Runs { whole };
+                        self.ui.tell("Recording started");
+                    }
+                    Err(error) => {
+                        self.film = Filming::No;
+                        self.ui.tell(&format!("Cannot record to a file: {error}"));
+                    }
+                }
+            }
+            // The player was told why nothing is recorded.
+            (Filming::Due { .. }, Stage::Idle) if self.attempts.failure.is_some() => self.film = Filming::No,
+            // The game closed before its recording ran.
+            (Filming::Due { whole: false }, Stage::Idle) if !self.settings.config.always() && self.follow.game().is_none() => {
+                self.film = Filming::No;
+            }
+            (Filming::Runs { .. }, Stage::Running(recorder)) if recorder.filmed().is_some() => {}
+            (Filming::Runs { .. }, _) => self.film = Filming::No,
+            _ => {}
+        }
     }
 
     fn save(&mut self) {
@@ -1295,7 +1380,7 @@ mod tests {
             self.add(format!("state {}", state.text));
         }
 
-        fn keys(&self, keys: [Option<Combo>; 2]) {
+        fn keys(&self, keys: [Option<Combo>; 3]) {
             self.add(format!("keys {}", keys.map(|key| key.map(|key| key.to_string()).unwrap_or_default()).join(" ")));
         }
     }
@@ -1351,7 +1436,7 @@ mod tests {
     fn a_save_without_a_game_fails_once() {
         let (notes, _) = told("save", "save_key = \"CTRL+F8\"\n", vec![Event::Save, Event::Quit]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F8 CTRL+F9"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F8 CTRL+F9 CTRL+F11"]);
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
     }
 
@@ -1360,7 +1445,7 @@ mod tests {
         let (notes, _) = told("broken", "fps = 1000\n", vec![Event::Save, Event::Save, Event::Quit]);
         let told = notes.starting("tell");
         assert!(told.len() == 1 && told[0].contains("fps must be between 1 and 240, not 1000"), "{told:?}");
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11"]);
     }
 
     #[test]
@@ -1471,7 +1556,7 @@ mod tests {
         let state = session.state();
         assert_eq!((state.config.duration_secs, state.config.fps), (45, Config::default().fps));
         assert_eq!(session.round, round, "the recording started over");
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9", "keys CTRL+F10 ALT+Z"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11", "keys CTRL+F10 ALT+Z CTRL+F11"]);
     }
 
     #[test]

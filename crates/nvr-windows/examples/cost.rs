@@ -69,7 +69,7 @@ impl Ui for Quiet {
     fn state(&self, state: &State) {
         self.0.lock().unwrap().push(state.text.clone());
     }
-    fn keys(&self, _: [Option<Combo>; 2]) {}
+    fn keys(&self, _: [Option<Combo>; 3]) {}
 }
 
 fn measure(codec: &str, fps: &str, loops: &str, size: &str, more: &str) {

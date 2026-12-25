@@ -70,7 +70,7 @@ impl Ui for Notes {
         self.add(format!("state {}", state.text));
     }
 
-    fn keys(&self, _: [Option<Combo>; 2]) {}
+    fn keys(&self, _: [Option<Combo>; 3]) {}
 }
 
 /// A session with a config file of its own, ended when dropped.
@@ -178,6 +178,34 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     assert_eq!(notes.wait(0, 1, "failed "), ["failed no game is running"]);
     session.quit();
     assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_recording_without_a_game_holds_the_display_and_ends_when_asked() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    let mut session = Session::start(&folder, "");
+    let notes = session.notes.clone();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(notes.count("state Recording"), 0, "no game runs");
+    session.send(Event::Film);
+    notes.wait(0, 1, "tell Recording started");
+    std::thread::sleep(Duration::from_secs(4));
+    let from = notes.all().len();
+    session.send(Event::Film);
+    let file = PathBuf::from(&notes.wait(from, 1, "saved ")[0]["saved ".len()..]);
+    assert_eq!(file.parent().unwrap(), folder.0.join("clips").join("Desktop"));
+    assert!(file.file_name().unwrap().to_str().unwrap().starts_with("Recording_"));
+    assert!(std::fs::metadata(&file).unwrap().len() > 10_000);
+    notes.wait(from, 1, "state Not recording");
+    // One that still runs is completed when Renver quits.
+    let from = notes.all().len();
+    session.send(Event::Film);
+    notes.wait(from, 1, "tell Recording started");
+    std::thread::sleep(Duration::from_secs(3));
+    session.quit();
+    assert_eq!(notes.all()[from..].iter().filter(|note| note.starts_with("saved ")).count(), 1, "{:#?}", notes.all());
 }
 
 #[test]

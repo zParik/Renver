@@ -154,6 +154,8 @@ fn defaults() -> String {
 #save_key = \"{}\"
 # The key that opens the settings panel over the game.
 #overlay_key = \"{}\"
+# The key that starts and stops a recording.
+#record_key = \"{}\"
 
 # Programs that are recorded although Renver does not know them as games, and
 # programs that never are. Write a file name, or a full path in single quotes:
@@ -170,6 +172,7 @@ fn defaults() -> String {
         tracks.join(", "),
         config.save_key,
         config.overlay_key,
+        config.record_key,
     );
     text.replace('\n', "\r\n")
 }
@@ -607,7 +610,7 @@ mod tests {
         // With the marks taken away, each line is the default.
         let settings: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix('#')).filter(|line| !line.starts_with(' ') && !line.is_empty()).collect();
         assert_eq!(Config::parse(&settings.join("\n")).unwrap(), Config::default());
-        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "overlay_key", "games", "not_games"] {
+        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "overlay_key", "record_key", "games", "not_games"] {
             assert_eq!(settings.iter().filter(|line| line.starts_with(&format!("{key} = "))).count(), 1, "{key}");
         }
 

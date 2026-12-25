@@ -72,7 +72,7 @@ enum News {
     Failed(String),
     Tell(String),
     State(State),
-    Keys([Option<Combo>; 2]),
+    Keys([Option<Combo>; 3]),
     /// The session is over.
     Ended,
 }
@@ -111,7 +111,7 @@ impl Ui for Link {
         self.send(News::State(state.clone()));
     }
 
-    fn keys(&self, keys: [Option<Combo>; 2]) {
+    fn keys(&self, keys: [Option<Combo>; 3]) {
         self.send(News::Keys(keys));
     }
 }
@@ -143,8 +143,8 @@ struct App {
     menu_open: Cell<bool>,
     /// The hotkeys as the config file has them, in the order of `Action::ALL`,
     /// and which of them belong to another program.
-    keys: RefCell<[Option<Combo>; 2]>,
-    taken: Cell<[bool; 2]>,
+    keys: RefCell<[Option<Combo>; 3]>,
+    taken: Cell<[bool; 3]>,
     /// The settings panel, from when it was first opened.
     panel: RefCell<Option<Handle>>,
     quitting: Cell<bool>,
@@ -311,6 +311,7 @@ impl App {
                 self.last_press.set(last);
             }
             Action::Overlay => self.switch_panel(),
+            Action::Record => self.send(Event::Film),
         }
     }
 
@@ -416,7 +417,7 @@ impl App {
     }
 
     /// Gives these hotkeys to Renver in place of the ones it had.
-    fn set_keys(&self, keys: [Option<Combo>; 2]) {
+    fn set_keys(&self, keys: [Option<Combo>; 3]) {
         let before = self.keys.replace(keys.clone());
         let changed = || Action::ALL.into_iter().filter(|action| before[*action as usize] != keys[*action as usize]);
         // Both first, because one may take over the keys of the other.
@@ -501,6 +502,7 @@ impl App {
         let clips = self.state.borrow().clips.clone();
         match choice {
             Choice::Save => self.send(Event::Save),
+            Choice::Film => self.send(Event::Film),
             Choice::Record(exe) => self.send(Event::RecordUntilClosed(exe)),
             Choice::Stop => self.send(Event::StopCapturing),
             Choice::Autodetect(exe, on) => self.send(Event::Autodetect(exe, on)),
@@ -665,6 +667,7 @@ fn key_taken(action: Action, key: &Combo) -> String {
     let way_out = match action {
         Action::Save => "Set save_key in the config file, or save from the tray menu.",
         Action::Overlay => "Set overlay_key in the config file to open the settings panel.",
+        Action::Record => "Set record_key in the config file, or record from the tray menu.",
     };
     format!("{key} is used by another program. {way_out}")
 }
@@ -792,7 +795,7 @@ mod tests {
         for waits in [true, false] {
             let (events, wishes) = mpsc::channel();
             let app = App::new(events).unwrap();
-            app.keys.replace(["CTRL+F10", "CTRL+F9"].map(|key| Combo::parse(key).unwrap()));
+            app.keys.replace(["CTRL+F10", "CTRL+F9", "CTRL+F11"].map(|key| Combo::parse(key).unwrap()));
             let (panel, heard) = Handle::idle(waits);
             app.panel.replace(Some(panel));
             app.handle(WM_HOTKEY, WPARAM(1), LPARAM(0));

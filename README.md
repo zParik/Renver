@@ -98,8 +98,8 @@ draw the game. In PowerShell, without administrator rights:
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
-The same line updates it. `CTRL+F10` saves a clip and `CTRL+F9` opens the
-settings over the game. Uninstall it under Settings > Apps. Your clips and
+The same line updates it. `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a
+recording, and `CTRL+F9` opens the settings over the game. Uninstall it under Settings > Apps. Your clips and
 settings stay. The options are at the top of
 [the script](packaging/windows/install.ps1).
 
@@ -355,6 +355,22 @@ then gives the reason on its `source:` line, for example:
 source: the whole screen, because this desktop cannot record one window: only Hyprland can be asked which window is the game's
 ```
 
+### Recording from start to stop
+
+`ALT+F9`, "Record" in the settings panel or `nvr record` starts a recording, and
+the same again ends it. It goes to `Recording_DATE_TIME.mp4` in the folder of the
+game, however long it gets. Clips can still be saved meanwhile.
+
+It holds what clips hold: the game's window during a game. With "All the time",
+or when no game runs, it holds the whole display. A recording of a game ends
+about 10 seconds after the game closes.
+
+Renver writes the video that it encodes for the buffer anyway, so a recording
+needs no second encoder. It takes disk space: about 150 MB a minute at the usual
+20 Mbit/s. If the computer crashes, the file can be played up to about the last
+2 seconds. Changing the display, frame rate, bitrate, codec or audio tracks ends
+a recording. Auto-compress leaves recordings alone.
+
 ### Where clips go
 
 ```
@@ -462,12 +478,14 @@ closes it, and so does Esc.
 | Auto-compress | Off or on, the size, CPU or GPU, and keep or discard the original |
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
+| Record key    | Click it, then press the new combination                  |
 
 "More options" holds the colors of the input overlay: held keys, the other keys,
 their letters and the mouse. Picking one turns on the custom theme.
 
 The panel also shows whether the daemon is recording and for which game, and
-has a "Save clip" button that does what `nvr save` does. "Report a bug" opens
+has a "Save clip" button that does what `nvr save` does and a "Record" button
+for `nvr record`. "Report a bug" opens
 the issue page on GitHub in your browser.
 
 "Display" is there when a whole display is recorded and the computer has more
@@ -565,11 +583,12 @@ notification.
 ### Hotkeys
 
 Wayland gives applications no global hotkeys, so the compositor has to run
-`nvr save` and `nvr overlay` when the keys are pressed.
+`nvr save`, `nvr record` and `nvr overlay` when the keys are pressed.
 
 | Hotkey    | Config key    | Default   | Runs          |
 |-----------|---------------|-----------|---------------|
 | Save clip | `save_key`    | `ALT+F10` | `nvr save`    |
+| Record    | `record_key`  | `ALT+F9`  | `nvr record`  |
 | Panel     | `overlay_key` | `ALT+Z`   | `nvr overlay` |
 
 A combination is any of `CTRL`, `ALT`, `SHIFT` and `SUPER`, then one key
@@ -577,7 +596,7 @@ name such as `F10`, `Z` or `space`, joined by `+`. An empty string turns the
 hotkey off.
 
 GNOME, Cinnamon, MATE, XFCE and Unity use `ALT+F10` to maximize a window. There
-the save key is `CTRL+F10` until you choose another one.
+the save key is `CTRL+F10` and the record key `CTRL+F9` until you choose others.
 
 Renver does not replace a shortcut of yours or of the desktop. If one of the
 combinations is in use, the daemon registers nothing for that hotkey and
@@ -585,7 +604,7 @@ combinations is in use, the daemon registers nothing for that hotkey and
 
 #### Hyprland
 
-The daemon registers both hotkeys through Hyprland's control socket when it
+The daemon registers the hotkeys through Hyprland's control socket when it
 starts and removes them when it exits. Your Hyprland config needs one line,
 the one that starts the daemon.
 
@@ -837,6 +856,7 @@ output_dir = "~/Videos/clips"   # each game gets a subfolder here
 audio_tracks = ["game", "background"]   # "mic" and "discord" can be added
 save_key = "ALT+F10"      # hotkey for nvr save, "" for none; CTRL+F10 on GNOME
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
+record_key = "ALT+F9"     # hotkey that starts and stops a recording, "" for none
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
 input_overlay_own_track = false    # true: a separate video file beside the clip

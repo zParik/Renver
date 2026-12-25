@@ -8,7 +8,7 @@ fn info(recording: bool) -> Info {
         recording,
         game: if recording { "Hollow Knight".to_string() } else { String::new() },
         status: if recording { "1920x1080 at 60 FPS, 12 of 60 s" } else { "Not recording, no game is running" }.to_string(),
-        keys: ["save key CTRL+F10: registered with Windows".to_string(), "overlay key CTRL+F9: used by another program".to_string()],
+        keys: ["save key CTRL+F10: registered with Windows".to_string(), "overlay key CTRL+F9: used by another program".to_string(), "record key CTRL+F11: registered with Windows".to_string()],
         known_tracks: Some(Track::ALL.to_vec()),
         record: Some("games".to_string()),
         buffered: recording.then_some(12),

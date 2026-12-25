@@ -37,7 +37,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 enum News {
     State(Box<State>),
     /// Which of the hotkeys belong to another program.
-    Taken([bool; 2]),
+    Taken([bool; 3]),
     /// What came of something, and whether that is a problem.
     Note(String, bool),
     /// The keys of a hotkey were pressed while the panel waits for new ones.
@@ -92,7 +92,7 @@ impl Handle {
 
     /// Which of the hotkeys belong to another program, in the order of
     /// `Action::ALL`.
-    pub fn taken(&self, taken: [bool; 2]) {
+    pub fn taken(&self, taken: [bool; 3]) {
         self.link.send(News::Taken(taken));
     }
 
@@ -115,7 +115,7 @@ impl Handle {
 /// Opens the panel over the window `over`, which gets the keyboard back in the
 /// end. `front` is the program there, if it is one that can be recorded.
 /// `failed` hears, on another thread, why there is no panel.
-pub fn open(over: isize, front: Option<Program>, state: State, taken: [bool; 2], events: Sender<Event>, failed: impl FnOnce(String) + Send + 'static) -> Result<Handle, String> {
+pub fn open(over: isize, front: Option<Program>, state: State, taken: [bool; 3], events: Sender<Event>, failed: impl FnOnce(String) + Send + 'static) -> Result<Handle, String> {
     let (sender, news) = mpsc::channel();
     let link = Link { news: sender, window: Arc::default() };
     let takes_keys = Arc::new(AtomicBool::new(false));
@@ -173,7 +173,7 @@ struct Overlay {
     panel: Panel,
     front: Option<Front>,
     state: State,
-    taken: [bool; 2],
+    taken: [bool; 3],
     /// Those that were there when the panel opened.
     displays: Vec<Display>,
     /// The program that `Effect::Capture`, `Effect::Remember` and
@@ -190,7 +190,7 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new(front: Option<Front>, state: State, taken: [bool; 2], events: Sender<Event>, news: Receiver<News>, link: Link, takes_keys: Arc<AtomicBool>) -> Self {
+    fn new(front: Option<Front>, state: State, taken: [bool; 3], events: Sender<Event>, news: Receiver<News>, link: Link, takes_keys: Arc<AtomicBool>) -> Self {
         let panel = Panel::new(state.config.clone());
         let displays = displays::list().into_iter().map(|found| found.display).collect();
         let mut overlay = Self { panel, front, state, taken, displays, target: None, events, news, link, takes_keys, apply_at: None, returns_focus: true };
@@ -264,6 +264,7 @@ impl Overlay {
                     self.panel.set_note("saving the clip", false);
                     self.send(Event::Save);
                 }
+                Effect::Film => self.send(Event::Film),
                 Effect::CancelCopies => self.send(Event::CancelCopies),
                 Effect::Capture(_) => {
                     if let Some(exe) = self.target.clone() {
@@ -321,7 +322,7 @@ impl Overlay {
 /// What the panel shows of the session, and the program that "Detect next time"
 /// is about: the picked one, or else the one below the panel, or else the one
 /// that is recorded.
-fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option<PathBuf>) {
+fn info(state: &State, front: Option<&Front>, taken: [bool; 3]) -> (Info, Option<PathBuf>) {
     let program = state.program.as_ref();
     let picked = program.filter(|program| program.by_hand);
     // Without a program below, the row is about the recorded one. It has no
@@ -346,7 +347,7 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         game: program.map(|program| program.name.clone()).unwrap_or_default(),
         // The headline says it already.
         status: state.detail.strip_prefix("Recording ").unwrap_or(&state.detail).to_string(),
-        keys: [key(Action::Save, state.config.save_key()), key(Action::Overlay, state.config.overlay_key())],
+        keys: [key(Action::Save, state.config.save_key()), key(Action::Overlay, state.config.overlay_key()), key(Action::Record, state.config.record_key())],
         fps: Some(state.applied.fps),
         bitrate_mbps: Some(state.applied.bitrate_mbps),
         codec: Some(state.applied.codec.clone()),
@@ -357,6 +358,7 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         source: Some(if state.whole { "screen" } else { "window" }.to_string()),
         monitor: state.applied.monitor.clone(),
         buffered: state.buffered,
+        film: Some(state.filmed),
         capture: Some(true),
         inputs: Some(true),
         colors: true,
@@ -462,7 +464,7 @@ mod tests {
         let (events, wishes) = mpsc::channel();
         let (sender, news) = mpsc::channel();
         let link = Link { news: sender, window: Arc::default() };
-        (Overlay::new(front, state, [false; 2], events, news, link, Arc::default()), wishes)
+        (Overlay::new(front, state, [false; 3], events, news, link, Arc::default()), wishes)
     }
 
     /// The events in words, with an answer to each change.
@@ -473,6 +475,7 @@ mod tests {
             Event::RecordUntilClosed(exe) => format!("record {}", exe.display()),
             Event::StopCapturing => "stop".to_string(),
             Event::CancelCopies => "cancel copies".to_string(),
+            Event::Film => "film".to_string(),
             Event::Autodetect(exe, on) => format!("detect {} {on}", exe.display()),
             Event::Change(config, scope, done) => {
                 let _ = done(Ok("settings applied".to_string()));
@@ -487,46 +490,46 @@ mod tests {
         let mut state = recorded(PAINT, false, true);
         state.applied = Config { fps: 30, record: "always".to_string(), ..Config::default() };
         state.config = Config { record: "always".to_string(), ..Config::default() };
-        let (info, _) = info(&state, None, [false, true]);
+        let (info, _) = info(&state, None, [false, true, false]);
         assert!(info.recording);
         assert_eq!((info.game.as_str(), info.status.as_str(), info.buffered), ("Paint", "1920x1080 at 60 FPS, 12 of 60 s", Some(12)));
         assert_eq!((info.fps, info.known_tracks.as_deref()), (Some(30), Some(&Track::ALL[..])));
         // What the file says, or a change of something else would replace it.
         assert_eq!(info.record.as_deref(), Some("always"));
-        assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program"]);
+        assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program", "record key CTRL+F11: registered with Windows"]);
         assert_eq!((info.capture, info.picked, info.window), (Some(true), None, Some((0, "Paint".to_string()))));
 
         let quiet = State { detail: "Not recording, no game is running".to_string(), config: Config { save_key: String::new(), ..Config::default() }, ..State::default() };
-        let (info, _) = super::info(&quiet, None, [false; 2]);
+        let (info, _) = super::info(&quiet, None, [false; 3]);
         assert!(!info.recording && info.game.is_empty());
         assert_eq!((info.status.as_str(), info.keys[0].as_str()), ("Not recording, no game is running", "save key: not set"));
     }
 
     #[test]
     fn the_two_buttons_are_about_the_program_below() {
-        let (paint, target) = info(&State::default(), front(PAINT).as_ref(), [false; 2]);
+        let (paint, target) = info(&State::default(), front(PAINT).as_ref(), [false; 3]);
         assert_eq!((paint.window, paint.picked, paint.remembered), (Some((0x1234, "Paint".to_string())), None, Some(false)));
         assert_eq!(target, Some(PathBuf::from(PAINT)));
 
         let known = State { games: vec!["c:/tools/paint.EXE".to_string()], ..State::default() };
-        assert_eq!(info(&known, front(PAINT).as_ref(), [false; 2]).0.remembered, Some(true));
+        assert_eq!(info(&known, front(PAINT).as_ref(), [false; 3]).0.remembered, Some(true));
         // One of the same name is another program.
-        assert_eq!(info(&known, front(OTHER_PAINT).as_ref(), [false; 2]).0.remembered, Some(false));
+        assert_eq!(info(&known, front(OTHER_PAINT).as_ref(), [false; 3]).0.remembered, Some(false));
 
         // Renver found it without being told, so there is nothing to remember.
-        assert_eq!(info(&recorded(PAINT, false, false), front(PAINT).as_ref(), [false; 2]).0.remembered, None);
+        assert_eq!(info(&recorded(PAINT, false, false), front(PAINT).as_ref(), [false; 3]).0.remembered, None);
     }
 
     #[test]
     fn a_picked_program_goes_before_the_one_below() {
-        let (info, target) = info(&recorded(OTHER_PAINT, true, false), front(PAINT).as_ref(), [false; 2]);
+        let (info, target) = info(&recorded(OTHER_PAINT, true, false), front(PAINT).as_ref(), [false; 3]);
         assert_eq!((info.picked.as_deref(), info.window, info.remembered), (Some("Paint"), None, Some(false)));
         assert_eq!(target, Some(PathBuf::from(OTHER_PAINT)));
     }
 
     #[test]
     fn without_a_program_there_are_no_buttons() {
-        let (info, target) = info(&State::default(), None, [false; 2]);
+        let (info, target) = info(&State::default(), None, [false; 3]);
         assert_eq!((info.window, info.picked, info.remembered, target), (None, None, None, None));
     }
 
@@ -535,20 +538,20 @@ mod tests {
         let name = |info: &super::Info| info.window.as_ref().map(|(_, name)| name.clone());
         let mut state = recorded(OTHER_PAINT, false, true);
         state.games = vec![OTHER_PAINT.to_string()];
-        let (listed, target) = info(&state, None, [false; 2]);
+        let (listed, target) = info(&state, None, [false; 3]);
         assert_eq!((name(&listed).as_deref(), listed.picked, listed.remembered), (Some("Paint"), None, Some(true)));
         assert_eq!(target, Some(PathBuf::from(OTHER_PAINT)));
 
         // Taken out of `games`, it can be put back.
         let program = state.program.take().map(|program| Recorded { in_games: false, ..program });
-        assert_eq!(info(&State { program, ..State::default() }, None, [false; 2]).0.remembered, Some(false));
+        assert_eq!(info(&State { program, ..State::default() }, None, [false; 3]).0.remembered, Some(false));
 
         // One found through Steam has nothing to turn off.
-        let (steam, _) = info(&recorded(OTHER_PAINT, false, false), None, [false; 2]);
+        let (steam, _) = info(&recorded(OTHER_PAINT, false, false), None, [false; 3]);
         assert_eq!((name(&steam).as_deref(), steam.remembered), (Some("Paint"), None));
 
         // Another program below goes first.
-        let (other, target) = info(&recorded(OTHER_PAINT, false, true), front(PAINT).as_ref(), [false; 2]);
+        let (other, target) = info(&recorded(OTHER_PAINT, false, true), front(PAINT).as_ref(), [false; 3]);
         assert_eq!((other.window.map(|(id, _)| id), other.remembered), (Some(0x1234), Some(false)));
         assert_eq!(target, Some(PathBuf::from(PAINT)));
     }
@@ -575,7 +578,7 @@ mod tests {
     fn a_program_that_was_forgotten_while_recorded_can_be_remembered_again() {
         let mut state = recorded(PAINT, false, true);
         state.program.as_mut().unwrap().in_games = false;
-        assert_eq!(info(&state, front(PAINT).as_ref(), [false; 2]).0.remembered, Some(false));
+        assert_eq!(info(&state, front(PAINT).as_ref(), [false; 3]).0.remembered, Some(false));
     }
 
     #[test]

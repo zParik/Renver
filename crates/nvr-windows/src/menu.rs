@@ -9,6 +9,8 @@ use crate::session::State;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Save,
+    /// Start recording to a file, or end the recording that runs.
+    Film,
     /// Capture this program until it closes.
     Record(PathBuf),
     Stop,
@@ -36,7 +38,7 @@ pub fn entries(state: &State, front: Option<&Path>, name: impl Fn(&Path) -> Stri
     let item = |text: &str, choice| Entry::Item { text: shown(text), choice };
     let recorded = state.program.as_ref();
     let picked = recorded.filter(|program| program.by_hand).map(|program| Path::new(&program.exe));
-    let mut menu = vec![Entry::Grey(shown(&state.text)), Entry::Line, item("Save clip", Choice::Save), Entry::Line];
+    let mut menu = vec![Entry::Grey(shown(&state.text)), Entry::Line, item("Save clip", Choice::Save), item(if state.filmed.is_some() { "Stop recording" } else { "Start recording" }, Choice::Film), Entry::Line];
 
     menu.push(match (picked, front) {
         (Some(exe), _) => item(&format!("Stop capturing {}", name(exe)), Choice::Stop),
@@ -131,6 +133,7 @@ mod tests {
             [
                 "(Not recording, no game is running)",
                 "Save clip",
+                "Start recording",
                 "Capture Paint until it closes",
                 "Detect Paint next time",
                 "Open clips folder",
@@ -145,6 +148,7 @@ mod tests {
             choices(menu),
             [
                 Choice::Save,
+                Choice::Film,
                 Choice::Record(PAINT.into()),
                 Choice::Autodetect(PAINT.into(), true),
                 Choice::Clips,
@@ -160,7 +164,7 @@ mod tests {
     #[test]
     fn without_a_program_there_is_nothing_to_record() {
         let menu = menu("", None, &[], None);
-        assert_eq!(shown(&menu)[2..4], ["(Capture a program until it closes)", "Open clips folder"]);
+        assert_eq!(shown(&menu)[3..5], ["(Capture a program until it closes)", "Open clips folder"]);
         assert!(!choices(menu).iter().any(|choice| matches!(choice, Choice::Record(_))));
     }
 
@@ -169,8 +173,8 @@ mod tests {
         for (games, text) in [(&[][..], "Detect osu! next time"), (&["osu!.exe"], "Stop detecting osu!")] {
             // Another program is in front meanwhile.
             let menu = menu("", recorded(true, !games.is_empty()), games, Some(PAINT));
-            assert_eq!(shown(&menu)[2..4], ["Stop capturing osu!", text]);
-            assert_eq!(choices(menu)[1..3], [Choice::Stop, Choice::Autodetect(OSU.into(), games.is_empty())]);
+            assert_eq!(shown(&menu)[3..5], ["Stop capturing osu!", text]);
+            assert_eq!(choices(menu)[2..4], [Choice::Stop, Choice::Autodetect(OSU.into(), games.is_empty())]);
         }
     }
 
@@ -178,17 +182,17 @@ mod tests {
     fn both_entries_are_about_the_program_in_front() {
         // It is remembered, but not captured at the moment.
         let texts = shown(&menu("", None, &["PAINT.exe"], Some(PAINT)));
-        assert_eq!(texts[2..4], ["Capture Paint until it closes", "Stop detecting Paint"]);
+        assert_eq!(texts[3..5], ["Capture Paint until it closes", "Stop detecting Paint"]);
         // A game was found, and another program is in front.
         let texts = shown(&menu("", recorded(false, false), &[], Some(PAINT)));
-        assert_eq!(texts[2..4], ["Capture Paint until it closes", "Detect Paint next time"]);
+        assert_eq!(texts[3..5], ["Capture Paint until it closes", "Detect Paint next time"]);
     }
 
     #[test]
     fn a_program_that_was_forgotten_while_recorded_can_be_remembered_again() {
         for front in [Some(OSU), None] {
             let forgotten = recorded(false, true).map(|program| Recorded { in_games: false, ..program });
-            assert_eq!(shown(&menu("", forgotten, &[], front))[3], "Detect osu! next time");
+            assert_eq!(shown(&menu("", forgotten, &[], front))[4], "Detect osu! next time");
         }
     }
 
@@ -196,7 +200,7 @@ mod tests {
     fn a_program_that_was_remembered_can_be_forgotten() {
         for front in [Some(OSU), None] {
             let menu = menu("", recorded(false, true), &[OSU], front);
-            assert_eq!(shown(&menu)[3], "Stop detecting osu!");
+            assert_eq!(shown(&menu)[4], "Stop detecting osu!");
             assert_eq!(choices(menu).into_iter().find(|choice| matches!(choice, Choice::Autodetect(..))), Some(Choice::Autodetect(OSU.into(), false)));
         }
     }
@@ -204,14 +208,14 @@ mod tests {
     #[test]
     fn a_remembered_program_can_be_forgotten_while_another_is_in_front() {
         let menu = menu("", recorded(false, true), &[OSU], Some(PAINT));
-        assert_eq!(shown(&menu)[2..5], ["Capture Paint until it closes", "Detect Paint next time", "Stop detecting osu!"]);
-        assert_eq!(choices(menu)[3], Choice::Autodetect(OSU.into(), false));
+        assert_eq!(shown(&menu)[3..6], ["Capture Paint until it closes", "Detect Paint next time", "Stop detecting osu!"]);
+        assert_eq!(choices(menu)[4], Choice::Autodetect(OSU.into(), false));
     }
 
     #[test]
     fn a_game_that_was_found_is_not_offered_for_detection() {
         let texts = shown(&menu("", recorded(false, false), &[], Some(r"c:\games/osu!/OSU!.exe")));
-        assert_eq!(texts[2..4], ["Capture OSU! until it closes", "Open clips folder"]);
+        assert_eq!(texts[3..5], ["Capture OSU! until it closes", "Open clips folder"]);
     }
 
     #[test]
@@ -220,6 +224,6 @@ mod tests {
         let menu = menu(&format!("Tom & Jerry: {}", "é".repeat(500)), None, &[], Some(r"C:\Q&A.exe"));
         let texts = shown(&menu);
         assert!(texts[0].starts_with("(Tom && Jerry: é") && texts[0].ends_with("é…)") && texts[0].chars().count() < 120, "{}", texts[0]);
-        assert_eq!(texts[2..4], ["Capture Q&&A until it closes", "Detect Q&&A next time"]);
+        assert_eq!(texts[3..5], ["Capture Q&&A until it closes", "Detect Q&&A next time"]);
     }
 }

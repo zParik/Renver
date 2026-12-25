@@ -60,7 +60,7 @@ fn press_escape() {
 /// Opens the panel over `below`, and gives its window once it has the keyboard.
 fn open(below: HWND) -> (Handle, HWND) {
     let front = Program { window: below.0 as isize, pid: std::process::id(), exe: std::env::current_exe().unwrap() };
-    let panel = overlay::open(below.0 as isize, Some(front), State::default(), [false; 2], mpsc::channel().0, |error| panic!("{error}")).unwrap();
+    let panel = overlay::open(below.0 as isize, Some(front), State::default(), [false; 3], mpsc::channel().0, |error| panic!("{error}")).unwrap();
     wait("the panel has the keyboard", || panel_window().is_some_and(|window| window == in_front()));
     (panel, panel_window().unwrap())
 }

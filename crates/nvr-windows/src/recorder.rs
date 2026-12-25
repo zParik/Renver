@@ -9,10 +9,11 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::config::{Config, InputOverlay, Track};
-use crate::ring::Ring;
+use crate::ring::{Packet, Ring, Snapshot};
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
 use nvr_core::files::free_path;
+use nvr_core::film::Film;
 use nvr_core::inputs::track;
 use crate::{audio, log, mux, paths, video};
 
@@ -83,6 +84,9 @@ pub struct Recorder {
     threads: Vec<JoinHandle<()>>,
     output_dir: PathBuf,
     window_secs: u32,
+    /// The recording to a file, and those that are being completed.
+    film: Option<Film>,
+    ending: Vec<Film>,
 }
 
 impl Recorder {
@@ -117,6 +121,8 @@ impl Recorder {
                 threads,
                 output_dir: paths::clips(config),
                 window_secs: config.duration_secs,
+                film: None,
+                ending: Vec::new(),
             }),
             Err(error) => {
                 shared.stop.store(true, Ordering::Relaxed);
@@ -193,7 +199,7 @@ impl Recorder {
             let result = snapshot.and_then(|snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-                let path = clip_path(&dir);
+                let path = file_path(&dir, "Replay");
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
                 mux::write(&snapshot, &video.params, video.fps, &audio, &path)?;
                 // The clip is worth more than this file.
@@ -206,11 +212,59 @@ impl Recorder {
         });
     }
 
-    /// Ends the recording and waits until its threads are done.
+    /// Starts to write everything from now on to a new file in the folder of
+    /// `game`, until `end_film` or `stop`. `done` gets the outcome once it is
+    /// complete, and is dropped without a call if there is no file.
+    pub fn film(&mut self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) -> Result<PathBuf, String> {
+        self.end_film();
+        let dir = self.output_dir.join(folder_name(game));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let path = file_path(&dir, "Recording");
+        let overlay = self.shared.input_overlay.lock().unwrap().clone();
+        let keys = overlay.as_ref().is_some_and(|overlay| overlay.own_track);
+        let (layout, colors) = InputOverlay::look(overlay.as_ref());
+        let (fps, height) = (self.video.fps, self.video.size.1);
+        let (video, audio) = (self.video.clone(), self.audio.clone());
+        let open = move |first: &Packet, path: &Path| {
+            let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
+            mux::Writer::open(first, &video.params, fps, &audio, path, true)
+        };
+        let done = move |result: Result<PathBuf, String>, seen: Snapshot| {
+            if let (true, Ok(path)) = (keys, &result)
+                && let Err(error) = track::save(&seen, fps, height, &layout, colors, path)
+            {
+                log!("the recording has no file with the keys: {error}");
+            }
+            done(result);
+        };
+        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), keys, open, done));
+        Ok(path)
+    }
+
+    /// Seconds in the file that is being recorded, if there is one.
+    pub fn filmed(&self) -> Option<u32> {
+        self.film.as_ref().filter(|film| film.runs()).map(Film::secs)
+    }
+
+    /// Ends the recording to a file, which is completed in the background.
+    pub fn end_film(&mut self) {
+        self.ending.retain(Film::runs);
+        if let Some(film) = self.film.take() {
+            self.shared.ring.lock().unwrap().untap();
+            self.ending.push(film);
+        }
+    }
+
+    /// Ends the recording and waits until its threads are done, and the file
+    /// that is recorded is complete.
     pub fn stop(mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
+        }
+        self.end_film();
+        for film in self.ending.drain(..) {
+            film.wait();
         }
     }
 }
@@ -252,11 +306,12 @@ pub fn folder_name(game: &str) -> String {
     }
 }
 
-/// `Replay_2026-01-31_18-04-59.mp4` in `dir`, by local time.
-pub fn clip_path(dir: &Path) -> PathBuf {
+/// A new file in `dir` with the local time after `kind`, like
+/// `Replay_2026-01-31_18-04-59.mp4`.
+pub fn file_path(dir: &Path, kind: &str) -> PathBuf {
     let now = log::local_time();
     let stem = format!(
-        "Replay_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        "{kind}_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
     );
     free_path(dir, &stem)
@@ -271,7 +326,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::mux::AUDIO_SAMPLE_RATE;
-    use super::{CodecParams, Recorder, Shared, clip_path, folder_name, free_path};
+    use super::{CodecParams, Recorder, Shared, file_path, folder_name, free_path};
     use crate::config::Track;
     use crate::ring::Packet;
     use crate::video::VideoInfo;
@@ -327,6 +382,8 @@ mod tests {
             threads: Vec::new(),
             output_dir: folder.0.clone(),
             window_secs: 300,
+            film: None,
+            ending: Vec::new(),
         }
     }
 
@@ -491,7 +548,7 @@ mod tests {
 
     #[test]
     fn clips_are_named_after_the_local_time() {
-        let path = clip_path(&std::env::temp_dir().join("renver-no-such-folder"));
+        let path = file_path(&std::env::temp_dir().join("renver-no-such-folder"), "Replay");
         let name = path.file_name().unwrap().to_str().unwrap();
         let name = name.strip_suffix(".mp4").unwrap();
         let shape: String = name.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
