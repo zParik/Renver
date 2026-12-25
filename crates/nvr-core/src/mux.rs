@@ -82,45 +82,109 @@ pub fn write(snapshot: &Snapshot, video: &CodecParams, fps: u32, audio: &[AudioT
 }
 
 fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32, audio: &[AudioTrack], path: &Path) -> Result<(), String> {
-    let name = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "invalid output path".to_string())?;
-    let video_base = ffi::AVRational { num: 1, den: fps as i32 };
-    let audio_base = ffi::AVRational { num: 1, den: AUDIO_SAMPLE_RATE as i32 };
-    // Audio timestamps are in samples. This is where the clip starts on that scale.
-    let audio_start = first.time_us * AUDIO_SAMPLE_RATE as i64 / 1_000_000;
+    let mut writer = Writer::open(first, video, fps, audio, path, false)?;
+    // Interleave by time, so players never have to seek between tracks.
+    let mut next_audio = vec![0usize; audio.len()];
+    for packet in &snapshot.video {
+        for (track, next) in next_audio.iter_mut().enumerate() {
+            while let Some(sound) = snapshot.audio[track].get(*next).filter(|sound| sound.time_us <= packet.time_us) {
+                *next += 1;
+                writer.sound(track, sound)?;
+            }
+        }
+        writer.video(packet)?;
+    }
+    writer.finish()
+}
 
-    // SAFETY: the muxer is driven in the order libavformat requires, and
-    // every packet payload outlives the write call that borrows it.
-    unsafe {
-        let mut output = Output(ptr::null_mut());
-        check(ffi::avformat_alloc_output_context2(&mut output.0, ptr::null(), c"mp4".as_ptr(), name.as_ptr()), "cannot create MP4 writer")?;
-        let context = output.0;
+/// An MP4 file that is being written.
+pub struct Writer {
+    output: Output,
+    packet: *mut ffi::AVPacket,
+    /// Owned by `output`: the video first, then the audio tracks.
+    streams: Vec<*mut ffi::AVStream>,
+    video_base: ffi::AVRational,
+    /// Where the file starts on the scales of the video and of the sound.
+    video_start: i64,
+    audio_start: i64,
+    /// Packets come as they are made, and not in the order of their times.
+    live: bool,
+}
 
-        let add_stream = |params: &CodecParams, base: ffi::AVRational| -> Result<*mut ffi::AVStream, String> {
-            let stream = ffi::avformat_new_stream(context, ptr::null());
-            if stream.is_null() {
+// SAFETY: the pointers are owned by the writer, and nothing else uses them.
+unsafe impl Send for Writer {}
+
+const AUDIO_BASE: ffi::AVRational = ffi::AVRational { num: 1, den: AUDIO_SAMPLE_RATE as i32 };
+
+impl Writer {
+    /// Starts the file `path` with the frame `first`. A `live` one takes
+    /// packets while they are made, and can be played without `finish`.
+    pub fn open(first: &Packet, video: &CodecParams, fps: u32, audio: &[AudioTrack], path: &Path, live: bool) -> Result<Self, String> {
+        let name = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "invalid output path".to_string())?;
+        let video_base = ffi::AVRational { num: 1, den: fps as i32 };
+        // SAFETY: the muxer is driven in the order libavformat requires.
+        unsafe {
+            let mut output = Output(ptr::null_mut());
+            check(ffi::avformat_alloc_output_context2(&mut output.0, ptr::null(), c"mp4".as_ptr(), name.as_ptr()), "cannot create MP4 writer")?;
+            let context = output.0;
+
+            let add_stream = |params: &CodecParams, base: ffi::AVRational| -> Result<*mut ffi::AVStream, String> {
+                let stream = ffi::avformat_new_stream(context, ptr::null());
+                if stream.is_null() {
+                    return Err("out of memory".to_string());
+                }
+                check(ffi::avcodec_parameters_copy((*stream).codecpar, params.as_ptr()), "cannot describe stream")?;
+                (*stream).time_base = base;
+                Ok(stream)
+            };
+            let mut streams = vec![add_stream(video, video_base)?];
+            for track in audio {
+                let stream = add_stream(track.params, AUDIO_BASE)?;
+                let title = CString::new(track.title).unwrap();
+                // Players show one of these two as the name of the track.
+                for key in [c"title", c"handler_name"] {
+                    ffi::av_dict_set(&mut (*stream).metadata, key.as_ptr(), title.as_ptr(), 0);
+                }
+                streams.push(stream);
+            }
+            check(ffi::avio_open(&mut (*context).pb, name.as_ptr(), ffi::AVIO_FLAG_WRITE as i32), "cannot create clip file")?;
+            let mut options = ptr::null_mut();
+            if live {
+                // Playable at any time, and an ordinary MP4 once complete.
+                ffi::av_dict_set(&mut options, c"movflags".as_ptr(), c"hybrid_fragmented+frag_keyframe".as_ptr(), 0);
+            }
+            let header = ffi::avformat_write_header(context, &mut options);
+            ffi::av_dict_free(&mut options);
+            check(header, "cannot write clip header")?;
+            let packet = ffi::av_packet_alloc();
+            if packet.is_null() {
                 return Err("out of memory".to_string());
             }
-            check(ffi::avcodec_parameters_copy((*stream).codecpar, params.as_ptr()), "cannot describe stream")?;
-            (*stream).time_base = base;
-            Ok(stream)
-        };
-        let video_stream = add_stream(video, video_base)?;
-        let mut audio_streams = Vec::new();
-        for track in audio {
-            let stream = add_stream(track.params, audio_base)?;
-            let title = CString::new(track.title).unwrap();
-            // Players show one of these two as the name of the track.
-            for key in [c"title", c"handler_name"] {
-                ffi::av_dict_set(&mut (*stream).metadata, key.as_ptr(), title.as_ptr(), 0);
-            }
-            audio_streams.push(stream);
+            // Audio timestamps are in samples.
+            let audio_start = first.time_us * AUDIO_SAMPLE_RATE as i64 / 1_000_000;
+            Ok(Self { output, packet, streams, video_base, video_start: first.pts, audio_start, live })
         }
-        check(ffi::avio_open(&mut (*context).pb, name.as_ptr(), ffi::AVIO_FLAG_WRITE as i32), "cannot create clip file")?;
-        check(ffi::avformat_write_header(context, ptr::null_mut()), "cannot write clip header")?;
+    }
 
-        let mut av_packet = ffi::av_packet_alloc();
-        let emit = |packet: &Packet, pts: i64, base: ffi::AVRational, stream: *mut ffi::AVStream| -> Result<(), String> {
-            let out = &mut *av_packet;
+    pub fn video(&mut self, packet: &Packet) -> Result<(), String> {
+        self.emit(packet, packet.pts - self.video_start, self.video_base, 0)
+    }
+
+    /// Adds sound to the audio track `track`. What began before the first
+    /// video frame is cut off.
+    pub fn sound(&mut self, track: usize, packet: &Packet) -> Result<(), String> {
+        if packet.pts < self.audio_start {
+            return Ok(());
+        }
+        self.emit(packet, packet.pts - self.audio_start, AUDIO_BASE, track + 1)
+    }
+
+    fn emit(&mut self, packet: &Packet, pts: i64, base: ffi::AVRational, stream: usize) -> Result<(), String> {
+        // SAFETY: the payload outlives the call that borrows it: without a
+        // buffer of its own, libavformat copies what it keeps for later.
+        unsafe {
+            let (context, stream) = (self.output.0, self.streams[stream]);
+            let out = &mut *self.packet;
             out.data = packet.data.as_ptr() as *mut u8;
             out.size = packet.data.len() as i32;
             out.pts = pts;
@@ -128,35 +192,25 @@ fn write_file(snapshot: &Snapshot, first: &Packet, video: &CodecParams, fps: u32
             out.duration = packet.duration;
             out.stream_index = (*stream).index;
             out.flags = if packet.key { ffi::AV_PKT_FLAG_KEY as i32 } else { 0 };
-            ffi::av_packet_rescale_ts(av_packet, base, (*stream).time_base);
-            check(ffi::av_write_frame(context, av_packet), "cannot write clip data").map(|_| ())
-        };
-
-        // Interleave by time, so players never have to seek between tracks.
-        let mut next_audio = vec![0usize; audio_streams.len()];
-        let mut result = Ok(());
-        'video: for packet in &snapshot.video {
-            for (track, stream) in audio_streams.iter().enumerate() {
-                let packets = &snapshot.audio[track];
-                while let Some(sound) = packets.get(next_audio[track]).filter(|sound| sound.time_us <= packet.time_us) {
-                    next_audio[track] += 1;
-                    // Sound that began before the first video frame is cut off.
-                    if sound.pts >= audio_start {
-                        result = emit(sound, sound.pts - audio_start, audio_base, *stream);
-                        if result.is_err() {
-                            break 'video;
-                        }
-                    }
-                }
-            }
-            result = emit(packet, packet.pts - first.pts, video_base, video_stream);
-            if result.is_err() {
-                break;
-            }
+            ffi::av_packet_rescale_ts(self.packet, base, (*stream).time_base);
+            let code = match self.live {
+                true => ffi::av_interleaved_write_frame(context, self.packet),
+                false => ffi::av_write_frame(context, self.packet),
+            };
+            check(code, "cannot write clip data").map(|_| ())
         }
-        ffi::av_packet_free(&mut av_packet);
-        result?;
-        check(ffi::av_write_trailer(context), "cannot finish clip file")?;
     }
-    Ok(())
+
+    /// Completes the file.
+    pub fn finish(self) -> Result<(), String> {
+        // SAFETY: the header was written when this was made.
+        unsafe { check(ffi::av_write_trailer(self.output.0), "cannot finish clip file").map(|_| ()) }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `open` and freed once.
+        unsafe { ffi::av_packet_free(&mut self.packet) }
+    }
 }

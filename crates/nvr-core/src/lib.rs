@@ -5,6 +5,7 @@ pub mod compress;
 pub mod config;
 pub mod ffi;
 pub mod files;
+pub mod film;
 pub mod hotkeys;
 pub mod inputs;
 pub mod keys;

@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::film::Tap;
 use crate::inputs::Shown;
 
 /// One encoded packet.
@@ -40,6 +41,8 @@ pub struct Ring {
     /// Bytes of encoded data currently held, kept up to date with every
     /// packet that comes and goes.
     bytes: usize,
+    /// Takes everything that comes in while a film is recorded.
+    tap: Option<Tap>,
 }
 
 impl Ring {
@@ -50,7 +53,28 @@ impl Ring {
             audio: (0..audio_tracks).map(|_| VecDeque::new()).collect(),
             inputs: VecDeque::new(),
             bytes: 0,
+            tap: None,
         }
+    }
+
+    /// Passes everything on to `tap` from now on, beginning with what came
+    /// since the last keyframe, in place of any tap before it.
+    pub fn tap(&mut self, tap: Tap) {
+        let mut open = true;
+        if let Some(group) = self.groups.back() {
+            let start = group[0].time_us;
+            open = group.iter().all(|packet| tap.video(packet));
+            for (index, track) in self.audio.iter().enumerate() {
+                let first = track.partition_point(|packet| packet.time_us < start);
+                open = open && track.range(first..).all(|packet| tap.sound(index, packet));
+            }
+        }
+        self.tap = open.then_some(tap);
+    }
+
+    /// Passes nothing on any more.
+    pub fn untap(&mut self) {
+        self.tap = None;
     }
 
     /// Changes the length of the buffer. A shorter one takes effect with the
@@ -68,6 +92,11 @@ impl Ring {
         } else {
             // Nothing can be decoded before the first keyframe.
             return;
+        }
+        if let (Some(tap), Some(packet)) = (&self.tap, self.groups.back().and_then(|group| group.last())) {
+            if !tap.video(packet) {
+                self.tap = None;
+            }
         }
         self.bytes += size;
         // Drop the oldest group while the rest still covers the whole window.
@@ -98,6 +127,9 @@ impl Ring {
         // Audio from before the first video frame can never be part of a clip.
         if self.groups.front().is_some_and(|group| packet.time_us >= group[0].time_us) {
             self.bytes += packet.data.len();
+            if self.tap.as_ref().is_some_and(|tap| !tap.sound(track, &packet)) {
+                self.tap = None;
+            }
             self.audio[track].push_back(packet);
         }
     }
