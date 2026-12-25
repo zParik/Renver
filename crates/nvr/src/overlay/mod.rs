@@ -19,13 +19,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use panel::{Daemon, Effect, Info, Panel};
+use nvr_core::voice::{self, Dictation, Recording, Told};
+use panel::{Daemon, Effect, Info, Panel, Spoken};
 use backend::Options;
 use surface::{App, Damage, Flow, Frame, Input, Key, KeyPress};
 
 use crate::config::{Config, Scope};
 use crate::ipc;
 use crate::keys::Mods;
+use crate::voice::capture;
 
 /// How often the panel asks the daemon what it is doing.
 const POLL: Duration = Duration::from_secs(1);
@@ -48,6 +50,11 @@ enum Reply {
     Saved(Result<String, String>),
     /// To a request that changes what the daemon does.
     Done(Result<String, String>),
+    /// From the thread that records the phrase, with the number of its
+    /// recording.
+    Phrase(u32, Told),
+    /// To `hush`. Nothing follows from it.
+    Hushed,
 }
 
 /// The socket that makes `nvr overlay` a switch: while a panel is open it
@@ -104,6 +111,10 @@ struct Overlay {
     polling: bool,
     /// Requests that have to reach the daemon even when the panel closes.
     reloads: Vec<JoinHandle<()>>,
+    /// What records the phrase. The number tells its messages from those of
+    /// a recording that was stopped.
+    recording: Option<Dictation>,
+    recordings: u32,
     close_at: Option<Instant>,
     /// Key presses from the developer setting, until the panel is shown.
     script: Vec<Input>,
@@ -119,8 +130,23 @@ impl Overlay {
         let (woken, waker) = pair.map_err(|e| format!("cannot create a socket pair: {e}"))?;
         let (answer, replies) = mpsc::channel();
         let now = Instant::now();
-        let mut overlay =
-            Self { panel: Panel::new(config), switch, replies, answer, woken, waker, apply_at: None, poll_at: now, polling: false, reloads: Vec::new(), close_at: lifetime.map(|lifetime| now + lifetime), script };
+        let mut overlay = Self {
+            panel: Panel::new(config),
+            switch,
+            replies,
+            answer,
+            woken,
+            waker,
+            apply_at: None,
+            poll_at: now,
+            polling: false,
+            reloads: Vec::new(),
+            recording: None,
+            recordings: 0,
+            close_at: lifetime.map(|lifetime| now + lifetime),
+            script,
+        };
+        overlay.panel.set_phrase(kept());
         // The first frame should show the daemon's state, not a guess.
         overlay.poll();
         if let Ok(reply) = overlay.replies.recv_timeout(FIRST_ANSWER) {
@@ -180,7 +206,45 @@ impl Overlay {
                 self.note(answer);
                 self.poll();
             }
+            // From a recording that was stopped since.
+            Reply::Phrase(number, _) if number != self.recordings || self.recording.is_none() => {}
+            Reply::Phrase(_, Told::Step(step)) => {
+                self.hush();
+                self.panel.set_phrase(Spoken::Recording(step));
+            }
+            Reply::Hushed => {}
+            Reply::Phrase(_, Told::Takes(takes)) => {
+                self.recording = None;
+                let kept = voice::keep(&voice::path(), &takes);
+                // The daemon listens for the new phrase from now on.
+                if kept.is_ok() {
+                    self.reloads.push(self.ask("retune", |answer| Reply::Applied(None, answer)));
+                }
+                self.panel.set_phrase(Spoken::of(kept));
+            }
+            Reply::Phrase(_, Told::Failed(error)) => {
+                self.recording = None;
+                self.panel.set_phrase(Spoken::Failed(error));
+            }
         }
+    }
+
+    /// Keeps the daemon from saving a clip for some seconds when it hears
+    /// the phrase: it is said to be recorded. Asked again with each step.
+    fn hush(&self) {
+        self.ask("hush", |_| Reply::Hushed);
+    }
+
+    /// Records the phrase with the microphone. The panel hears of each step.
+    fn record_phrase(&mut self) {
+        self.hush();
+        self.recordings += 1;
+        let (answer, waker, number) = (self.answer.clone(), self.waker.clone(), self.recordings);
+        self.panel.set_phrase(Spoken::Recording(Recording::new().step()));
+        self.recording = Some(Dictation::start(capture, move |told| {
+            let _ = answer.send(Reply::Phrase(number, told));
+            let _ = (&*waker).write(&[0]);
+        }));
     }
 
     fn note(&mut self, answer: Result<String, String>) {
@@ -232,6 +296,11 @@ impl Overlay {
                 Effect::Remember(name) => self.reloads.push(self.ask(format!("remember {name}"), Reply::Done)),
                 Effect::Forget(name) => self.reloads.push(self.ask(format!("forget {name}"), Reply::Done)),
                 Effect::Release => self.reloads.push(self.ask("release", Reply::Done)),
+                Effect::RecordPhrase => self.record_phrase(),
+                Effect::StopPhrase => {
+                    self.recording = None;
+                    self.panel.set_phrase(kept());
+                }
                 // The browser opens below the panel, so the panel goes.
                 Effect::Report => match Command::new("xdg-open").arg(REPORT).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
                     Ok(_) => return Flow::Close,
@@ -250,10 +319,16 @@ impl Overlay {
         if let Some((_, scope)) = self.apply_at {
             self.apply(scope, false);
         }
+        self.recording = None;
         for reload in self.reloads {
             let _ = reload.join();
         }
     }
+}
+
+/// What there is of the phrase that saves a clip, by its file.
+fn kept() -> Spoken {
+    Spoken::of(voice::load(&voice::path()))
 }
 
 impl App for Overlay {

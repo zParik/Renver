@@ -53,6 +53,9 @@ Works:
   [The input overlay](#the-input-overlay).
 - An optional small copy of every clip that fits Discord's upload limit. See
   [Small copies](#small-copies).
+- An optional phrase that you say to save a clip, with no key pressed. It is
+  experimental. See
+  [Saving a clip with your voice](#saving-a-clip-with-your-voice).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
@@ -82,6 +85,14 @@ Not tried yet:
 - Games with a native Wayland window.
 - Discord clients other than the official one.
 - Hotkeys with a classic `hyprland.conf`, and after `hyprctl reload`.
+- The spoken phrase with more than one voice and one microphone. On Windows it
+  has run under Wine only.
+
+Experimental, and not promised as a feature:
+
+- Automatic clips: the last seconds are saved when something happens in a
+  game, such as a kill, a death or a win. Nothing is written yet, and every
+  game needs its own code for it.
 
 ## Windows (early test)
 
@@ -487,12 +498,15 @@ closes it, and so does Esc.
 | Audio tracks  | `game`, `background`, `mic` and `discord`, each on or off |
 | Input overlay | Off or on, its place on a small screen, and its theme     |
 | Auto-compress | Off or on, the size, CPU or GPU, and keep or discard the original |
+| Clip by voice | Off or on, the phrase to say, and how strict it is         |
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
 | Record key    | Click it, then press the new combination                  |
 
 "More options" holds the colors of the input overlay: held keys, the other keys,
-their letters and the mouse. Picking one turns on the custom theme.
+their letters and the mouse. Picking one turns on the custom theme. "Clip by
+voice" is on that page too, see
+[Saving a clip with your voice](#saving-a-clip-with-your-voice).
 
 The panel also shows whether the daemon is recording and for which game, and
 has a "Save clip" button that does what `nvr save` does and a "Record" button
@@ -525,8 +539,8 @@ removes the hotkey.
 
 The settings fall into two groups.
 
-Buffer length, the input overlay, the small copies and the two hotkeys apply
-at once. A change is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
+Buffer length, the input overlay, the small copies, the spoken phrase and the
+hotkeys apply at once. A change is written to `~/.config/nvr/config.toml` 0.3 seconds after the last
 adjustment, and recording goes on. A shorter buffer drops its oldest part.
 
 Display, frame rate, bitrate, codec and audio tracks need a new recording, and a new
@@ -675,6 +689,49 @@ The panel shows the same lines under the hotkeys.
 | GNOME                              | Run on 46, as a window over the game                     | Registered by the daemon                    |
 | Cinnamon                           | Not run                                                  | Registered by the daemon, not tried         |
 | X11                                | No. `nvr overlay` needs a Wayland session.               | Bind `nvr save` in your window manager      |
+
+### Saving a clip with your voice
+
+"Clip by voice" on the "More options" page of the settings panel saves a clip
+when you say a phrase, the way the save key does. It is off by default.
+
+The panel marks it "Experimental". It has been measured with a synthetic voice
+and tried with one real voice and one microphone, and it can save a clip that
+nobody asked for.
+
+Turn it on and press "Record phrase". The panel takes the phrase three times.
+Each take gives you 1.5 seconds to get ready and 3 seconds to speak, and a dot
+lights up while you speak. Say the phrase the same way each time. A take is
+asked for again when nothing in it was louder than the room, when the phrase
+lasted less than 0.3 or more than 2 seconds, or when it was more than 1.4
+times as long or as short as the first take. "Record again" replaces the
+phrase.
+
+Renver does not know words. It compares the sound of the microphone with the
+three takes, so a sound that is close to the phrase saves a clip too. A phrase
+of three or four syllables, such as "clip it now", does that less often than
+one of two. "Strictness" moves the limit: "Strict" saves fewer clips by
+mistake, and "Loose" misses the phrase less often.
+
+After a clip, the phrase saves the next one once 5 seconds have passed without
+it. Said several times in a row, it saves one clip.
+
+It was measured with a speech synthesizer (espeak-ng), pink noise behind the
+voice and the "Normal" strictness. "Clip it now" was said 42 times at 7 speeds
+and 3 pitches, half of them inside a sentence, and saved a clip 42 times. Ten
+minutes of other speech saved no clip with the noise at -48 dB, and 1 with the
+noise at -34 dB. The shorter "clip it" saved 3 there. With takes in the quiet
+and noise at -34 dB afterwards, 2 of the 42 were heard, so record the phrase
+where you play.
+
+The microphone is open while "Clip by voice" is on and a recording runs, and
+while the panel records the phrase. Renver does not open it for the phrase at
+any other time. The sound is compared in memory and sent nowhere. The three
+takes are the only sound that is stored, in the file `voice-phrase` beside
+`config.toml`.
+
+When the microphone cannot be used, the row says why. After an update the row
+reads "Restart the daemon to use this" until the daemon is started again.
 
 ## Audio tracks
 
@@ -883,6 +940,8 @@ compress = false          # make a small copy of every clip
 compress_size_mb = 10     # largest size of that copy: 10, 50 or 500
 compress_encoder = "cpu"  # cpu looks better, gpu is faster
 keep_original = true      # false deletes the clip once its copy is ready
+voice_clip = false        # save a clip when you say your phrase
+voice_clip_strictness = "normal"   # strict, normal or loose
 # monitor = "HDMI-A-1"    # the display to record; default: the largest active one
 ```
 

@@ -31,5 +31,6 @@ pub mod shell;
 pub mod sources;
 pub mod tray;
 pub mod video;
+pub mod voice;
 pub mod wasapi;
 pub mod window;

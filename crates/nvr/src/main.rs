@@ -23,6 +23,7 @@ mod overlay;
 mod recorder;
 mod toplevel;
 mod video;
+mod voice;
 mod window;
 
 use nvr_core::{compress, config, ffi, keys, mux, ring, size};
@@ -41,6 +42,7 @@ use std::time::{Duration, Instant};
 use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use nvr_core::inputs::layout::Layout;
+use nvr_core::voice::Listening;
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
 use window::remembered::{self, Remembered};
@@ -77,6 +79,8 @@ enum Event {
     Scan(Option<String>),
     /// The compositor may have dropped the hotkeys.
     HotkeysDropped,
+    /// The microphone heard the phrase that saves a clip.
+    Heard,
     /// The daemon was told to stop.
     Quit,
 }
@@ -194,6 +198,9 @@ struct Daemon {
     told: Option<Source>,
     /// Makes the small copies of saved clips.
     compressor: Compressor,
+    /// Listens for the phrase that saves a clip, while that is on and a
+    /// recording runs.
+    listening: Listening,
 }
 
 /// What `told` becomes when a recording holds `source`, and whether the user
@@ -421,6 +428,39 @@ impl Daemon {
                 eprintln!("nvr: {why}, recording stopped");
             }
         }
+        self.listen();
+    }
+
+    /// Listens for the phrase that saves a clip while it is on and a
+    /// recording runs. The microphone is left alone at any other time.
+    fn listen(&mut self) {
+        let on = self.config.voice_clip && self.recorder.is_some();
+        self.listening.follow(on.then(|| self.config.voice_clip_strictness.tolerance()), |line| eprintln!("nvr: {line}"));
+    }
+
+    /// Writes the replay buffer to a clip and tells the user what came of
+    /// it. A client that waits on `stream` is told too. Does nothing while
+    /// nothing records.
+    fn save(&self, mut stream: Option<UnixStream>) {
+        let Some(recorder) = &self.recorder else { return };
+        let (queue, small) = (self.compressor.queue(), compress::Settings::of(&self.config));
+        recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), move |result| match result {
+            Ok(path) => {
+                if let Some(stream) = &mut stream {
+                    let _ = writeln!(stream, "saved {}", path.display());
+                }
+                notify(format!("Replay saved: {}", path.display()));
+                if let Some(small) = small {
+                    queue.add(path, small);
+                }
+            }
+            Err(error) => {
+                if let Some(stream) = &mut stream {
+                    let _ = writeln!(stream, "error: {error}");
+                }
+                notify(format!("Replay not saved: {error}"));
+            }
+        });
     }
 
     /// One line on what the daemon is doing.
@@ -455,6 +495,8 @@ impl Daemon {
         let restart = self.config.needs_restart(&config);
         self.config = config;
         self.hotkeys.apply(wanted_keys(&self.config));
+        // The phrase may be another one now.
+        self.listening.renew();
         let restarted = restart && !stops && self.recorder.is_some();
         if restarted {
             self.recorder.take().unwrap().stop();
@@ -524,6 +566,12 @@ impl Daemon {
                 info += &format!("\nrecord_key={}\nfilm={filmed}", self.hotkeys.line(Action::Record));
                 // Says that this daemon knows the settings for small copies.
                 info += &format!("\ncolors=known\ncompress=known\ncopies={}", self.compressor.count());
+                // Says that this daemon knows the phrase that saves a clip,
+                // and why it does not listen for it although it is on.
+                info += "\nvoice=known";
+                if let Some(problem) = self.listening.problem() {
+                    info += &format!("\nvoice_problem={problem}");
+                }
                 if let Some(recorder) = &self.recorder {
                     info += &format!("\nbuffered={}", recorder.buffered_secs());
                     if let Some(problem) = recorder.input_problem() {
@@ -566,27 +614,17 @@ impl Daemon {
                 count => format!("cancelled {count} small copies, the clips are kept"),
             },
             "save" => match &self.recorder {
-                Some(recorder) => {
-                    let (queue, small) = (self.compressor.queue(), compress::Settings::of(&self.config));
-                    recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), move |result| match result {
-                        Ok(path) => {
-                            let _ = writeln!(stream, "saved {}", path.display());
-                            notify(format!("Replay saved: {}", path.display()));
-                            if let Some(small) = small {
-                                queue.add(path, small);
-                            }
-                        }
-                        Err(error) => {
-                            let _ = writeln!(stream, "error: {error}");
-                            notify(format!("Replay not saved: {error}"));
-                        }
-                    });
-                    return;
-                }
+                // The reply follows when the clip is written.
+                Some(_) => return self.save(Some(stream)),
                 None => format!("error: {}", idle_reason(&self.failure)),
             },
             "record" => self.record(),
             "release" => self.release(),
+            // The panel records the phrase: saying it there is no wish for a clip.
+            "hush" => {
+                self.listening.hush();
+                "not listening for the phrase for a moment".to_string()
+            }
             _ => {
                 let done = match command.split_once(' ') {
                     Some(("capture", id)) => self.capture(id),
@@ -625,16 +663,23 @@ fn daemon(always: bool) -> Result<(), String> {
             let _ = events.send(Event::HotkeysDropped);
         })
     };
-    std::thread::spawn(move || loop {
-        let _ = events.send(Event::Scan(detect::running_game()));
-        std::thread::sleep(SCAN_INTERVAL);
-    });
+    {
+        let events = events.clone();
+        std::thread::spawn(move || loop {
+            let _ = events.send(Event::Scan(detect::running_game()));
+            std::thread::sleep(SCAN_INTERVAL);
+        });
+    }
 
     let compressor = Compressor::start(compress::list_path(), config.output_dir(), |text| {
         eprintln!("nvr: {text}");
         notify(text);
     });
-    let mut daemon = Daemon { config, always, recorder: None, filming: false, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
+    let listening = {
+        let events = events.clone();
+        Listening::new(nvr_core::voice::path(), voice::capture, move || drop(events.send(Event::Heard)))
+    };
+    let mut daemon = Daemon { config, always, recorder: None, filming: false, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor, listening };
     daemon.hotkeys.apply(wanted_keys(&daemon.config));
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));
@@ -644,11 +689,16 @@ fn daemon(always: bool) -> Result<(), String> {
             Event::Scan(running) => daemon.scan(running),
             Event::Command(command, stream) => daemon.command(&command, stream),
             Event::HotkeysDropped => daemon.hotkeys.refresh(),
+            Event::Heard => {
+                eprintln!("nvr: heard the phrase that saves a clip");
+                daemon.save(None);
+            }
             Event::Quit => break,
         }
     }
     // First, so that an encoder which got the same signal is no failure.
     daemon.compressor.cancel();
+    daemon.listening.renew();
     daemon.hotkeys.clear();
     let _ = std::fs::remove_file(&path);
     if let Some(recorder) = daemon.recorder.take() {

@@ -17,3 +17,4 @@ pub mod ring;
 pub mod still;
 pub mod size;
 pub mod tools;
+pub mod voice;

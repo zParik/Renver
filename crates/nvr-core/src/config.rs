@@ -139,6 +139,39 @@ impl Encoder {
     }
 }
 
+/// How near to the recorded phrase the sound of the microphone has to come.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Strictness {
+    /// Fewer clips by mistake, and the phrase is missed more often.
+    Strict,
+    Normal,
+    /// The phrase is missed less often, and more clips are saved by mistake.
+    Loose,
+}
+
+impl Strictness {
+    pub const ALL: [Self; 3] = [Self::Strict, Self::Normal, Self::Loose];
+
+    /// The name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Strictness::Strict => "strict",
+            Strictness::Normal => "normal",
+            Strictness::Loose => "loose",
+        }
+    }
+
+    /// As `voice::Listener::new` takes it.
+    pub fn tolerance(self) -> f32 {
+        match self {
+            Strictness::Strict => 1.2,
+            Strictness::Normal => crate::voice::TOLERANCE,
+            Strictness::Loose => 1.8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -199,6 +232,13 @@ pub struct Config {
     /// Keep the clip itself once its small copy is there. Without `compress`
     /// a clip is always kept.
     pub keep_original: bool,
+    /// Save a clip when the microphone hears the phrase that was recorded in
+    /// the settings panel. The microphone is used for this only while a
+    /// recording runs.
+    pub voice_clip: bool,
+    /// How near to that phrase the sound has to come: `strict`, `normal` or
+    /// `loose`.
+    pub voice_clip_strictness: Strictness,
     /// Programs that count as games although they are not recognised as one:
     /// file names such as `osu!.exe`, or full paths.
     #[cfg(windows)]
@@ -227,8 +267,8 @@ pub enum Scope {
     /// When to record, and nothing else.
     Mode,
     /// The settings a running recording takes as it goes: the buffer length,
-    /// the two hotkeys, the input overlay and the small copies. Every other
-    /// key of the file is left alone.
+    /// the two hotkeys, the input overlay, the small copies and the spoken
+    /// phrase. Every other key of the file is left alone.
     InPlace,
     /// Every setting the panel edits.
     All,
@@ -312,6 +352,8 @@ impl Default for Config {
             compress_size_mb: 10,
             compress_encoder: Encoder::Cpu,
             keep_original: true,
+            voice_clip: false,
+            voice_clip_strictness: Strictness::Normal,
             #[cfg(windows)]
             games: Vec::new(),
             #[cfg(windows)]
@@ -488,7 +530,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 23] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 25] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -513,6 +555,8 @@ impl Config {
             ("compress_size_mb", Value::from(self.compress_size_mb as i64), Scope::InPlace),
             ("compress_encoder", Value::from(self.compress_encoder.key()), Scope::InPlace),
             ("keep_original", Value::from(self.keep_original), Scope::InPlace),
+            ("voice_clip", Value::from(self.voice_clip), Scope::InPlace),
+            ("voice_clip_strictness", Value::from(self.voice_clip_strictness.key()), Scope::InPlace),
         ]
     }
 
@@ -551,6 +595,7 @@ impl Config {
             expected.input_overlay_color_mouse = self.input_overlay_color_mouse;
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
             (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
+            (expected.voice_clip, expected.voice_clip_strictness) = (self.voice_clip, self.voice_clip_strictness);
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
@@ -691,6 +736,21 @@ mod tests {
         let written = on.merged_into("# mine\nfps = 30\n", Scope::InPlace).unwrap();
         assert_eq!(written, "# mine\nfps = 30\ncompress = true\ncompress_size_mb = 50\ncompress_encoder = \"gpu\"\nkeep_original = false\n");
         assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("compress"));
+    }
+
+    #[test]
+    fn the_spoken_phrase_is_off_until_asked_for_and_changes_in_place() {
+        let config = Config::default();
+        assert_eq!((config.voice_clip, config.voice_clip_strictness), (false, Strictness::Normal));
+        assert_eq!(Config::parse("voice_clip_strictness = \"strict\"").unwrap().voice_clip_strictness, Strictness::Strict);
+        assert!(Config::parse("voice_clip_strictness = \"deaf\"").is_err());
+        assert!(Strictness::Strict.tolerance() < Strictness::Normal.tolerance() && Strictness::Normal.tolerance() < Strictness::Loose.tolerance());
+        let on = Config { voice_clip: true, voice_clip_strictness: Strictness::Loose, ..config.clone() };
+        assert!(!config.needs_restart(&on));
+        let written = on.merged_into("# mine\nfps = 30\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "# mine\nfps = 30\nvoice_clip = true\nvoice_clip_strictness = \"loose\"\n");
+        // A file for a version from before the phrase stays one.
+        assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("voice"));
     }
 
     #[test]
