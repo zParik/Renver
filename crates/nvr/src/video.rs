@@ -21,6 +21,7 @@ use crate::ring::Packet;
 use crate::size::video_size;
 use crate::toplevel::WindowCapture;
 use crate::window::{self, Tracker, Watcher};
+use nvr_core::log;
 use nvr_core::still::Still;
 
 /// What the video thread reports once it is recording.
@@ -221,13 +222,13 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             let mut told = shared.input_problem.lock().unwrap();
             if *told != problem {
                 if let Some(problem) = &problem {
-                    eprintln!("nvr: no input overlay: {problem}");
+                    log!("no input overlay: {problem}");
                 }
                 *told = problem;
             }
             drop(told);
             if source != recorded {
-                eprintln!("nvr: recording {}", source.words());
+                log!("recording {}", source.words());
                 *shared.source.lock().unwrap() = source.clone();
                 recorded = source;
             }

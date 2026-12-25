@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use crate::config::{self, Config, Encoder, Track};
 use crate::files::free_path;
+use crate::log;
 #[cfg(not(windows))]
 pub use system::list_path;
 
@@ -110,7 +111,7 @@ impl Waiting {
             config::write_whole(&self.list, &lines)
         };
         if let Err(error) = written {
-            eprintln!("nvr: cannot write {}: {error}", self.list.display());
+            log!("cannot write {}: {error}", self.list.display());
         }
     }
 }

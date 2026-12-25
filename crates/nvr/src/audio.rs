@@ -27,6 +27,7 @@ use crate::mux::{CodecParams, AUDIO_SAMPLE_RATE};
 use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::window::Picked;
+use nvr_core::log;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;
 const CHANNELS: usize = 2;
@@ -319,7 +320,7 @@ impl Graph {
                 Ok(link) => {
                     self.links.insert((out, input), link);
                 }
-                Err(error) => eprintln!("nvr: cannot capture an application's sound: {error}"),
+                Err(error) => log!("cannot capture an application's sound: {error}"),
             }
         }
     }
@@ -411,7 +412,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
             let shared = shared.clone();
             move |id, _, _, message| {
                 if id == pw::core::PW_ID_CORE {
-                    eprintln!("nvr: lost the connection to PipeWire: {message}");
+                    log!("lost the connection to PipeWire: {message}");
                     shared.stop.store(true, Ordering::Relaxed);
                 }
             }
@@ -521,7 +522,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                             }
                         }
                     }
-                    StreamState::Error(message) => eprintln!("nvr: {title} audio track failed: {message}"),
+                    StreamState::Error(message) => log!("{title} audio track failed: {message}"),
                     _ => {}
                 }
             })
@@ -544,7 +545,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
                         samples.extend(bytes.chunks_exact(4).map(|sample| f32::from_le_bytes(sample.try_into().unwrap())));
                         samples.truncate(samples.len() - samples.len() % CHANNELS);
                         if let Err(error) = state.borrow_mut().on_samples(now, &samples) {
-                            eprintln!("nvr: {title} audio track failed: {error}");
+                            log!("{title} audio track failed: {error}");
                             shared.stop.store(true, Ordering::Relaxed);
                         }
                     }
@@ -580,7 +581,7 @@ pub fn run(tracks: &[Track], shared: &Arc<Shared>, ready: &mut Option<Sender<Res
             let now = clock_position(&shared);
             for state in &states {
                 if let Err(error) = state.borrow_mut().on_tick(now) {
-                    eprintln!("nvr: audio encoding failed: {error}");
+                    log!("audio encoding failed: {error}");
                     shared.stop.store(true, Ordering::Relaxed);
                 }
             }

@@ -26,7 +26,7 @@ mod video;
 mod voice;
 mod window;
 
-use nvr_core::{compress, config, ffi, keys, mux, ring, size};
+use nvr_core::{compress, config, ffi, keys, log, mux, ring, size};
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -135,6 +135,20 @@ fn quit_on_signals(events: Sender<Event>) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// Ends the process when the main thread panics. Without it the process stays,
+/// records nothing and answers nothing: the libraries of the graphics card wait
+/// at the exit for threads that still encode.
+fn end_on_panic() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        usual(panic);
+        if std::thread::current().name() == Some("main") {
+            // SAFETY: ends the process without the exit handlers.
+            unsafe { libc::_exit(101) };
+        }
+    }));
 }
 
 /// What reading the config file again leads to.
@@ -252,7 +266,7 @@ impl Daemon {
             Some(recorder) => recorder.film(game.as_deref().unwrap_or(DESKTOP_FOLDER), |result| match result {
                 Ok(path) => notify(format!("Recording saved: {}", path.display())),
                 Err(error) => {
-                    eprintln!("nvr: a problem with the recording: {error}");
+                    log!("a problem with the recording: {error}");
                     notify(format!("Recording problem: {error}"));
                 }
             }),
@@ -296,7 +310,7 @@ impl Daemon {
         let id = u64::from_str_radix(id, 16).map_err(|_| "capture needs the number of a window")?;
         let window = window::desktop()?.windows()?.into_iter().find(|window| window.id == id && window.pid != 0).ok_or("that window is closed")?;
         let name = window.name.clone();
-        eprintln!("nvr: capturing the window of {name} until it closes");
+        log!("capturing the window of {name} until it closes");
         (self.picked, self.by_itself) = (Some(window), false);
         self.game = Some(name.clone());
         self.last_game = Instant::now();
@@ -345,7 +359,7 @@ impl Daemon {
         // A list that cannot be read says nothing about the windows.
         let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows()) else { return };
         if let Some(window) = self.picked.take_if(|window| Picked::of(window).find(&windows).is_none()) {
-            eprintln!("nvr: the captured window of {} closed", window.name);
+            log!("the captured window of {} closed", window.name);
         }
         if game_runs && self.by_itself {
             self.picked = None;
@@ -354,7 +368,7 @@ impl Daemon {
             self.picked = self.remembered.due(&windows);
             self.by_itself = self.picked.is_some();
             if let Some(window) = &self.picked {
-                eprintln!("nvr: {} opened, capturing its window until it closes", window.name);
+                log!("{} opened, capturing its window until it closes", window.name);
             }
         }
     }
@@ -380,12 +394,12 @@ impl Daemon {
         }
         match Recorder::start(&self.config, self.aim()) {
             Ok(started) => {
-                eprintln!("nvr: {}", started.status());
+                log!("{}", started.status());
                 self.recorder = Some(started);
                 self.failure = None;
             }
             Err(error) => {
-                eprintln!("nvr: cannot record: {error}");
+                log!("cannot record: {error}");
                 // Tell the user once, not on every retry.
                 if self.failure.as_ref() != Some(&error) {
                     notify(format!("Cannot record: {error}"));
@@ -425,7 +439,7 @@ impl Daemon {
             self.failure = None;
             if let Some(recorder) = self.recorder.take() {
                 recorder.stop();
-                eprintln!("nvr: {why}, recording stopped");
+                log!("{why}, recording stopped");
             }
         }
         self.listen();
@@ -435,7 +449,7 @@ impl Daemon {
     /// recording runs. The microphone is left alone at any other time.
     fn listen(&mut self) {
         let on = self.config.voice_clip && self.recorder.is_some();
-        self.listening.follow(on.then(|| self.config.voice_clip_strictness.tolerance()), |line| eprintln!("nvr: {line}"));
+        self.listening.follow(on.then(|| self.config.voice_clip_strictness.tolerance()), |line| log!("{line}"));
     }
 
     /// Writes the replay buffer to a clip and tells the user what came of
@@ -640,6 +654,7 @@ impl Daemon {
 }
 
 fn daemon(always: bool) -> Result<(), String> {
+    end_on_panic();
     let config = Config::load()?;
     let path = ipc::socket_path();
     let listener = ipc::claim(&path)?.ok_or("the daemon is already running")?;
@@ -672,7 +687,7 @@ fn daemon(always: bool) -> Result<(), String> {
     }
 
     let compressor = Compressor::start(compress::list_path(), config.output_dir(), |text| {
-        eprintln!("nvr: {text}");
+        log!("{text}");
         notify(text);
     });
     let listening = {
@@ -682,7 +697,7 @@ fn daemon(always: bool) -> Result<(), String> {
     let mut daemon = Daemon { config, always, recorder: None, filming: false, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor, listening };
     daemon.hotkeys.apply(wanted_keys(&daemon.config));
     for action in Action::ALL {
-        eprintln!("nvr: {}", daemon.hotkeys.line(action));
+        log!("{}", daemon.hotkeys.line(action));
     }
     for event in inbox {
         match event {
@@ -690,7 +705,7 @@ fn daemon(always: bool) -> Result<(), String> {
             Event::Command(command, stream) => daemon.command(&command, stream),
             Event::HotkeysDropped => daemon.hotkeys.refresh(),
             Event::Heard => {
-                eprintln!("nvr: heard the phrase that saves a clip");
+                log!("heard the phrase that saves a clip");
                 daemon.save(None);
             }
             Event::Quit => break,
@@ -797,7 +812,7 @@ fn finish(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("nvr: {error}");
+            log!("{error}");
             ExitCode::FAILURE
         }
     }

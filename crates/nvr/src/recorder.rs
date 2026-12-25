@@ -15,6 +15,7 @@ use crate::ring::{Packet, Ring};
 use nvr_core::film::Film;
 use nvr_core::files::free_path;
 use nvr_core::inputs::track;
+use nvr_core::log;
 use crate::video;
 use crate::window::{Aim, Source};
 
@@ -158,7 +159,7 @@ impl Recorder {
                     mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path)?;
                     // The clip is worth more than this file.
                     if let Err(error) = track::save(&snapshot, streams.video.fps, streams.video.height, &layout, colors, &path) {
-                        eprintln!("nvr: the clip has no file with the keys: {error}");
+                        log!("the clip has no file with the keys: {error}");
                     }
                     Ok(path)
                 });
@@ -250,7 +251,7 @@ fn spawn<T: Send + 'static>(
                 Some(ready) => {
                     let _ = ready.send(Err(error));
                 }
-                None => eprintln!("nvr: {what} stopped: {error}"),
+                None => log!("{what} stopped: {error}"),
             }
             shared.stop.store(true, Ordering::Relaxed);
         }

@@ -12,6 +12,7 @@ mod hyprland;
 mod kde;
 
 use crate::keys::Combo;
+use nvr_core::log;
 pub use nvr_core::hotkeys::Action;
 
 /// What became of a hotkey that a backend was asked to register.
@@ -138,7 +139,7 @@ impl Hotkeys {
             (Some(backend), Some(combo)) => {
                 let outcome = backend.register(action, combo, &command);
                 if outcome != Outcome::Registered {
-                    eprintln!("nvr: {}", Self::describe(Some(backend.name()), self.desktop, action, Some(combo), Some(&outcome)));
+                    log!("{}", Self::describe(Some(backend.name()), self.desktop, action, Some(combo), Some(&outcome)));
                 }
                 Some(outcome)
             }

@@ -11,6 +11,9 @@ pub mod inputs;
 pub mod keys;
 #[cfg(windows)]
 pub mod log;
+#[cfg(not(windows))]
+#[path = "log/linux.rs"]
+pub mod log;
 pub mod mux;
 pub mod overlay;
 pub mod ring;
