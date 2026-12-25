@@ -53,7 +53,8 @@ Works:
   [The input overlay](#the-input-overlay).
 - An optional small copy of every clip that fits Discord's upload limit. See
   [Small copies](#small-copies).
-- An optional phrase that you say to save a clip, with no key pressed. See
+- An optional phrase that you say to save a clip, with no key pressed. It is
+  experimental. See
   [Saving a clip with your voice](#saving-a-clip-with-your-voice).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
@@ -656,6 +657,10 @@ The panel shows the same lines under the two hotkeys.
 
 "Clip by voice" on the "More options" page of the settings panel saves a clip
 when you say a phrase, the way the save key does. It is off by default.
+
+The panel marks it "Experimental". It has been measured with a synthetic voice
+and tried with one real voice and one microphone, and it can save a clip that
+nobody asked for.
 
 Turn it on and press "Record phrase". The panel takes the phrase three times.
 Each take gives you 1.5 seconds to get ready and 3 seconds to speak, and a dot

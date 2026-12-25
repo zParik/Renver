@@ -265,6 +265,8 @@ const BACK: &str = "Back";
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// Says beside the switch of the phrase that it is a trial.
+const EXPERIMENTAL: &str = "Experimental";
 /// What the phrase that saves a clip is for, beside its switch.
 const VOICE: &str = "Say your phrase to save a clip. Renver uses the microphone for it while it records.";
 /// What the strictness changes, beside its choices.
@@ -1669,10 +1671,11 @@ impl Panel {
             _ => None,
         };
         let x = after(sketch, Stop::Voice);
-        match &problem {
-            Some(problem) => sketch.beside(x, y, &[(problem, PALE_PINK)]),
-            None => sketch.beside(x, y, &[(VOICE, GREY)]),
-        }
+        let about = match &problem {
+            Some(problem) => (problem.as_str(), PALE_PINK),
+            None => (VOICE, GREY),
+        };
+        sketch.beside(x, y, &[(EXPERIMENTAL, WHITE), about]);
         y += ROW;
         if !self.voices() {
             return y;
@@ -2345,7 +2348,7 @@ mod tests {
     fn the_phrase_is_off_at_first_and_its_settings_show_once_it_is_on() {
         let mut panel = more();
         assert!(panel.shown(Stop::Voice) && !panel.shown(Stop::Phrase) && !panel.shown(Stop::Strictness));
-        assert!(texts(&panel).contains(&VOICE.to_string()));
+        assert!(texts(&panel).contains(&VOICE.to_string()) && texts(&panel).contains(&EXPERIMENTAL.to_string()));
         assert_eq!(click(&mut panel, Control::Voice(true)), [Effect::Apply(Scope::InPlace)]);
         assert!(panel.config.voice_clip && panel.shown(Stop::Phrase) && panel.shown(Stop::Strictness));
         assert!(click(&mut panel, Control::Voice(true)).is_empty(), "nothing changed");
@@ -2436,6 +2439,7 @@ mod tests {
         click(&mut panel, Control::Voice(true));
         let why = "The microphone cannot be used: no such device.".to_string();
         assert!(texts(&panel).contains(&why) && !texts(&panel).contains(&VOICE.to_string()));
+        assert!(texts(&panel).contains(&EXPERIMENTAL.to_string()), "it stays beside the reason");
         // A reason that the panel found too is not said twice.
         panel.set_phrase(Spoken::Failed("the microphone cannot be used: no such device".to_string()));
         assert_eq!(texts(&panel).iter().filter(|text| **text == why).count(), 1);
