@@ -8,6 +8,7 @@ use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
     WaitForSingleObject,
@@ -50,6 +51,11 @@ unsafe impl Send for Known {}
 /// made every second beside a game.
 static KNOWN: Mutex<BTreeMap<u32, Known>> = Mutex::new(BTreeMap::new());
 
+/// How long a process has run before what it says is kept, in units of 100 ns.
+/// Wine gives one that is still being started a time that is not its own, far
+/// in the future, and such an answer would stay.
+const SETTLED: u64 = 2 * 10_000_000;
+
 /// All processes. Empty if Windows does not list them.
 pub fn list() -> Vec<Process> {
     // SAFETY: the snapshot is closed when dropped.
@@ -59,6 +65,8 @@ pub fn list() -> Vec<Process> {
     let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let mut found = Vec::new();
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: takes no arguments.
+    let settled = units(unsafe { GetSystemTimeAsFileTime() }).saturating_sub(SETTLED);
     // Long enough for any path Windows allows, and one for all processes.
     let mut path = vec![0u16; 32_768];
     // SAFETY: the snapshot is open, and the entry says how large it is.
@@ -72,7 +80,7 @@ pub fn list() -> Vec<Process> {
             }
             None => match details(pid, &mut path) {
                 // Only a whole answer is kept: what is missing may come later.
-                Some((process, created, Some(exe))) if created != 0 => {
+                Some((process, created, Some(exe))) if (1..=settled).contains(&created) => {
                     known.insert(pid, Known { _process: process, created, exe: exe.clone(), listed: true });
                     (created, Some(exe))
                 }
@@ -298,7 +306,7 @@ mod tests {
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, RECT, WIN32_ERROR};
     use windows::core::Error;
 
-    use super::{Held, KNOWN, NotHeld, Process, Tree, class_of, covers, list};
+    use super::{Held, KNOWN, NotHeld, Process, SETTLED, Tree, class_of, covers, list};
 
     fn process(pid: u32, parent: u32, created: u64) -> Process {
         Process { pid, parent, created, exe: String::new() }
@@ -372,10 +380,14 @@ mod tests {
         let mut child = Command::new("cmd.exe").args(["/c", "set /p x="]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let pid = child.id();
         let find = || list().into_iter().find(|process| process.pid == pid);
+        let kept = || KNOWN.lock().unwrap().contains_key(&pid);
+        // Not while it is new: then it is asked about each time.
+        assert!(find().is_some() && !kept());
+        std::thread::sleep(std::time::Duration::from_millis(SETTLED / 10_000 + 100));
+        // Then once more, and from then on from what is kept.
         let first = find().unwrap();
         assert!(first.created != 0 && first.exe.to_lowercase().ends_with(r"\cmd.exe"), "{first:?}");
-        // The second time from what is kept of the first.
-        assert!(KNOWN.lock().unwrap().contains_key(&pid));
+        assert!(kept());
         assert_eq!(find(), Some(first));
         child.kill().unwrap();
         child.wait().unwrap();
