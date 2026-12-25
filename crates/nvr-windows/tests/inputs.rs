@@ -115,4 +115,72 @@ fn keys_are_held_only_while_the_game_is_in_front() {
     let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()])), Layout::built_in().inputs()).unwrap();
     send(A, true);
     wait("a second reader hears A", || reader.held() == a);
+
+    // One for a layout without a mouse reads the keyboards alone.
+    drop(reader);
+    send(A, false);
+    let layout = Layout::parse("[[key]]\nkey = \"A\"\nx = 0\ny = 0").unwrap();
+    let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()])), layout.inputs()).unwrap();
+    send(A, true);
+    wait("a reader without a mouse hears A", || reader.held() == a);
+}
+
+/// Says what a mouse that moves costs the thread that reads it, with
+/// `cargo test -- --ignored`. The movement is made up.
+#[test]
+#[ignore = "measures"]
+fn a_moving_mouse_is_measured() {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+    use windows::core::BOOL;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> BOOL;
+        fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> BOOL;
+    }
+    // The processor cycles of this thread, and of all others of the process.
+    let used = || {
+        // Windows adds what a thread used to its process when the thread stops.
+        std::thread::sleep(Duration::from_millis(1));
+        let (mut all, mut own) = (0, 0);
+        // SAFETY: both handles are of this process, and each call writes one number.
+        unsafe {
+            assert!(QueryProcessCycleTime(GetCurrentProcess(), &mut all).as_bool() && QueryThreadCycleTime(GetCurrentThread(), &mut own).as_bool());
+        }
+        (own as f64, all as f64 - own as f64)
+    };
+    // SAFETY: the texts end with a zero, and the window is of this thread.
+    let game = unsafe {
+        CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Mouse"), WS_POPUP | WS_VISIBLE, 50, 50, 640, 360, None, None, None, None).unwrap()
+    };
+    to_front(game);
+    // One step to the right and one back, each a report of its own. Returns
+    // the time the other threads were busy.
+    let moves = |count: u32, every: Duration| {
+        let (start, before) = (Instant::now(), used());
+        for step in 0..count {
+            let mi = MOUSEINPUT { dx: if step % 2 == 0 { 1 } else { -1 }, dwFlags: MOUSEEVENTF_MOVE, ..Default::default() };
+            // SAFETY: the size is that of the struct.
+            unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], size_of::<INPUT>() as i32) };
+            // Without sleeping: Windows rounds a sleep up. This thread is busy
+            // all the time, which tells how long a cycle is.
+            while start.elapsed() < every * (step + 1) {
+                std::hint::spin_loop();
+            }
+        }
+        let (took, after) = (start.elapsed(), used());
+        took.mul_f64(((after.1 - before.1) / (after.0 - before.0)).max(0.0))
+    };
+    let layouts = [("the built-in layout", Layout::built_in()), ("a layout without a mouse", Layout::parse("[[key]]\nkey = \"W\"\nx = 0\ny = 0").unwrap())];
+    for every in [Duration::from_millis(1), Duration::from_micros(125)] {
+        let alone = moves(4000, every);
+        for (name, layout) in &layouts {
+            let reader = Reader::start(Arc::new(Mutex::new(vec![std::process::id()])), layout.inputs()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let with = moves(4000, every);
+            eprintln!("a report every {every:?}, {name}: {:?} a report, {:?} without a reader", with / 4000, alone / 4000);
+            drop(reader);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
 }

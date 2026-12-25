@@ -133,19 +133,22 @@ impl Change {
     }
 }
 
+/// The buttons of a mouse: the kernel's code, and the flags of an event for its
+/// press and its release.
+const BUTTONS: [(u16, u32, u32); 5] = [
+    (0x110, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP),
+    (0x111, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP),
+    (0x112, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP),
+    (0x113, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP),
+    (0x114, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP),
+];
+
 /// `buttons` and `turn` are the button flags and data of the event. `moved` is
 /// empty for a device that reports places instead of movement.
 fn mouse(buttons: u16, turn: u16, moved: Option<(i32, i32)>) -> Option<Change> {
-    let all = [
-        (0x110, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP),
-        (0x111, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP),
-        (0x112, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP),
-        (0x113, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP),
-        (0x114, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP),
-    ];
     let buttons = u32::from(buttons);
     let mut change = Change::default();
-    for (code, down, up) in all {
+    for (code, down, up) in BUTTONS {
         let bit = bit(code).unwrap_or_default();
         change.down |= if buttons & down != 0 { bit } else { 0 };
         change.up |= if buttons & up != 0 { bit } else { 0 };
@@ -215,26 +218,37 @@ impl Drop for Window {
     }
 }
 
-/// The keyboards and mice, reported to a window until dropped.
-struct Registration;
+/// The keyboards, and the mice if `mice` says so, reported to a window until
+/// dropped.
+struct Registration {
+    mice: bool,
+}
 
 impl Registration {
-    fn new(window: &Window) -> windows::core::Result<Self> {
-        register(RIDEV_INPUTSINK, window.0).map(|()| Self)
+    fn new(window: &Window, mice: bool) -> windows::core::Result<Self> {
+        register(RIDEV_INPUTSINK, window.0, mice).map(|()| Self { mice })
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        let _ = register(RIDEV_REMOVE, HWND::default());
+        let _ = register(RIDEV_REMOVE, HWND::default(), self.mice);
     }
 }
 
-fn register(flags: RAWINPUTDEVICE_FLAGS, window: HWND) -> windows::core::Result<()> {
-    // The numbers of the USB standard for a mouse and a keyboard.
-    let devices = [2, 6].map(|usage| RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: flags, hwndTarget: window });
+fn register(flags: RAWINPUTDEVICE_FLAGS, window: HWND, mice: bool) -> windows::core::Result<()> {
+    // The numbers of the USB standard for a keyboard and a mouse.
+    let devices = [6, 2].map(|usage| RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: flags, hwndTarget: window });
+    let devices = if mice { &devices[..] } else { &devices[..1] };
     // SAFETY: the size is that of the structs.
-    unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) }
+    unsafe { RegisterRawInputDevices(devices, size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+/// Whether a mouse is read for the inputs in `wanted`. It reports every step it
+/// moves, a thousand times a second and more, and each report wakes the thread.
+/// A layout that shows the wheel or the movement asks for a button too.
+fn with_mouse(wanted: u128) -> bool {
+    BUTTONS.iter().filter_map(|(code, ..)| bit(*code)).any(|button| wanted & button != 0)
 }
 
 /// Hands every change to `tell` until `stop` is set.
@@ -245,7 +259,7 @@ fn listen(game: &Mutex<Vec<u32>>, wanted: u128, stop: &AtomicBool, tell: impl Fn
     }
     let fail = |error: windows::core::Error| format!("Windows does not let Renver read the keys: {error}");
     let window = Window::new().map_err(fail)?;
-    let _registration = Registration::new(&window).map_err(fail)?;
+    let _registration = Registration::new(&window, with_mouse(wanted)).map_err(fail)?;
     // SAFETY: the window is of this thread, and the timer needs no function.
     if unsafe { SetTimer(Some(window.0), 1, LOOK_EVERY, None) } == 0 {
         return Err(fail(windows::core::Error::from_thread()));
@@ -408,6 +422,18 @@ mod tests {
         assert_eq!(mouse(RI_MOUSE_WHEEL as u16, -120i16 as u16, None).unwrap().wheel, WHEEL_DOWN);
         assert_eq!(mouse(0, 0, Some((-3, 100_000))).unwrap().motion, (-3, i16::MAX));
         assert_eq!((mouse(0, 0, Some((0, 0))), mouse(0, 0, None)), (None, None));
+    }
+
+    #[test]
+    fn a_mouse_is_read_only_for_a_layout_that_shows_one() {
+        use nvr_core::inputs::layout::Layout;
+        assert!(with_mouse(Layout::built_in().inputs()));
+        let layout = |text: &str| Layout::parse(text).unwrap().inputs();
+        assert!(!with_mouse(layout("[[key]]\nkey = \"W\"\nx = 0\ny = 0")));
+        // The wheel and the movement come from a mouse, and so does a button.
+        assert!(with_mouse(layout("[[key]]\nkey = \"WheelUp\"\nx = 0\ny = 0")));
+        assert!(with_mouse(layout("[mouse]\nx = 0\ny = 0\nscale = 1")));
+        assert!(with_mouse(bits(&[17, 0x114])));
     }
 
     #[test]
