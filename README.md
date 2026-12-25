@@ -302,6 +302,7 @@ Two things follow from this:
 nvr daemon            # record whenever a game is running
 nvr daemon --always   # record all the time, for this run
 nvr save              # write the replay buffer to a clip
+nvr record            # start a recording to a file, or end the one that runs
 nvr status            # show what the daemon is doing
 nvr overlay           # open the settings panel, or close it when it is open
 nvr reload            # apply an edited config file to the running daemon
@@ -467,7 +468,7 @@ closes it, and so does Esc.
 | Setting       | What the panel offers                                     |
 |---------------|-----------------------------------------------------------|
 | Record        | During games, or all the time                             |
-| Display       | Which display is recorded, where the whole display is     |
+| Display       | Which display is recorded: click its name for the list    |
 | This window   | Capture the window below the panel, now or the next time  |
 | Buffer length | 5 seconds to 5 minutes, in steps of 5 seconds             |
 | Frame rate    | 30, 60, 120, 144 or 240                                   |
@@ -485,8 +486,7 @@ their letters and the mouse. Picking one turns on the custom theme.
 
 The panel also shows whether the daemon is recording and for which game, and
 has a "Save clip" button that does what `nvr save` does and a "Record" button
-for `nvr record`. "Report a bug" opens
-the issue page on GitHub in your browser.
+for `nvr record`. "Report a bug" opens the issue page on GitHub in your browser.
 
 "Display" is there when a whole display is recorded and the computer has more
 than one: with "All the time", and on desktops where Renver cannot record a
@@ -620,8 +620,8 @@ Classic config (`hyprland.conf`):
 exec-once = nvr daemon
 ```
 
-`hyprctl binds` lists the two binds with the descriptions
-`Renver: save clip` and `Renver: open settings`.
+`hyprctl binds` lists the binds with the descriptions `Renver: save clip`,
+`Renver: start or stop recording` and `Renver: open settings`.
 
 Renver does not replace a bind of yours. If your config already uses one of
 the combinations, the daemon registers nothing for that hotkey and
@@ -640,9 +640,10 @@ A daemon that is stopped with `SIGKILL` cannot remove its binds. The next
 
 #### Other compositors
 
-On KDE Plasma and GNOME the daemon registers both hotkeys when it starts and
+On KDE Plasma and GNOME the daemon registers the hotkeys when it starts and
 removes them when it exits. They are listed in the shortcut settings of the
-desktop as `Renver: save clip` and `Renver: open settings`. KDE cannot use
+desktop as `Renver: save clip`, `Renver: start or stop recording` and
+`Renver: open settings`. KDE cannot use
 `SHIFT` together with a digit or a punctuation mark, and `nvr status` says so.
 
 Elsewhere Renver registers nothing. Start `nvr daemon` at login, then run `nvr status`
@@ -651,9 +652,10 @@ and add the line it prints for each hotkey. On Sway it prints:
 ```
 save key ALT+F10: not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save
 overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay
+record key ALT+F9: not registered, add to your Sway config: bindsym Mod1+F9 exec nvr record
 ```
 
-The panel shows the same lines under the two hotkeys.
+The panel shows the same lines under the hotkeys.
 
 | Compositor                         | Settings panel                                           | Hotkeys                                     |
 |------------------------------------|----------------------------------------------------------|---------------------------------------------|

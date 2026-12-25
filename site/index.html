@@ -50,6 +50,7 @@
   "sameAs": "https://github.com/zParik/Renver",
   "featureList": [
     "Replay buffer of 5 seconds to 5 minutes, held in memory",
+    "Recording from start to stop with a key of its own",
     "Starts by itself with Steam, Heroic, Lutris and Prism Launcher games",
     "H.264, HEVC and AV1 encoding on the graphics card, with NVENC or VA-API",
     "Separate audio tracks for the game, Discord, the microphone and everything else",
@@ -150,6 +151,9 @@
         <p>That stretch is written to an MP4, and a notification shows where it went. Recording stops about 10 seconds after the game closes.</p>
       </li>
     </ol>
+
+    <h3>Recording from start to stop</h3>
+    <p><kbd>Alt</kbd>+<kbd>F9</kbd> starts a recording and the same key ends it, for as long as you like. Without a game it records the whole monitor. Clips still work meanwhile, and the graphics card encodes once for both.</p>
 
     <h3>Which games it picks up</h3>
     <p>So far: War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and World War Z. Wallpaper Engine, SteamVR, Lossless Scaling, OBS Studio, Blender and 15 other tools that Steam lists as games do not start a recording.</p>
@@ -297,7 +301,7 @@ sudo install -m 2755 -g input nvr-input-helper -t /usr/local/bin</code></pre>
       <div class="cmd__bar"><span>PowerShell</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex</code></pre>
     </div>
-    <p>The same line updates it. <kbd>Ctrl</kbd>+<kbd>F10</kbd> saves a clip and <kbd>Ctrl</kbd>+<kbd>F9</kbd> opens the settings over the game. Uninstall it under Settings &gt; Apps. Your clips and settings stay.</p>
+    <p>The same line updates it. <kbd>Ctrl</kbd>+<kbd>F10</kbd> saves a clip, <kbd>Ctrl</kbd>+<kbd>F11</kbd> starts and stops a recording, and <kbd>Ctrl</kbd>+<kbd>F9</kbd> opens the settings over the game. Uninstall it under Settings &gt; Apps. Your clips and settings stay.</p>
     <p>Read <a href="https://github.com/zParik/Renver/blob/main/packaging/windows/install.ps1">the script</a> first if you like. It checks the download against the SHA-256 published with the release.</p>
     </div>
 
@@ -320,12 +324,12 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
   <img class="band__art" src="art/mic.png" alt="" width="1600" height="1067" loading="lazy">
   <div class="band__text">
     <h2>Run it on Linux</h2>
-    <p>Start the daemon with your session. On Hyprland it registers two keys while it runs: <kbd>Alt</kbd>+<kbd>F10</kbd> saves a clip and <kbd>Alt</kbd>+<kbd>Z</kbd> opens the settings panel. KDE Plasma and GNOME get the same keys, except that the save key on GNOME is <kbd>Ctrl</kbd>+<kbd>F10</kbd>.</p>
+    <p>Start the daemon with your session. On Hyprland it registers three keys while it runs: <kbd>Alt</kbd>+<kbd>F10</kbd> saves a clip, <kbd>Alt</kbd>+<kbd>F9</kbd> starts and stops a recording, and <kbd>Alt</kbd>+<kbd>Z</kbd> opens the settings panel. KDE Plasma and GNOME get the same keys, except that GNOME has <kbd>Ctrl</kbd>+<kbd>F10</kbd> and <kbd>Ctrl</kbd>+<kbd>F9</kbd> for the first two.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>hyprland.conf</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>exec-once = nvr daemon</code></pre>
     </div>
-    <p>On other compositors, bind <code>nvr save</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
+    <p>On other compositors, bind <code>nvr save</code>, <code>nvr record</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
 
   </div>
 </section>
