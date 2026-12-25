@@ -1,6 +1,7 @@
 //! Drawing for the settings panel: pills, rings, text and pictures, into a
 //! buffer of 32-bit pixels with premultiplied alpha.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings, Metrics};
@@ -86,29 +87,39 @@ pub enum Face {
 const WIDER_SPACE: f32 = 0.08;
 
 pub struct Fonts {
-    faces: [Font; 3],
-    /// Height of a capital letter as a share of the font size, per face.
-    caps: [f32; 3],
+    /// The fonts, and the height of their capital letters as a share of the
+    /// font size. Read when needed first, as that takes milliseconds.
+    faces: [OnceCell<(Font, f32)>; 3],
     /// Rendered glyphs by face, character and pixel size.
     glyphs: HashMap<(Face, char, u32), (Metrics, Vec<u8>)>,
 }
 
+fn font(faces: &[OnceCell<(Font, f32)>; 3], face: Face) -> &(Font, f32) {
+    faces[face as usize].get_or_init(|| {
+        let bytes: &[u8] = match face {
+            Face::Regular => include_bytes!("../../assets/Archivo-Regular.ttf"),
+            Face::SemiBold => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
+            Face::Wordmark => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
+        };
+        let font = Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
+        let capital = font.metrics('H', 1000.0).height as f32 / 1000.0;
+        (font, capital)
+    })
+}
+
 impl Fonts {
     pub fn new() -> Self {
-        let load = |bytes: &[u8]| Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
-        let faces = [
-            load(include_bytes!("../../assets/Archivo-Regular.ttf")),
-            load(include_bytes!("../../assets/Archivo-SemiBold.ttf")),
-            load(include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf")),
-        ];
-        let caps = [0, 1, 2].map(|face: usize| faces[face].metrics('H', 1000.0).height as f32 / 1000.0);
-        Self { faces, caps, glyphs: HashMap::new() }
+        Self { faces: [const { OnceCell::new() }; 3], glyphs: HashMap::new() }
+    }
+
+    fn face(&self, face: Face) -> &(Font, f32) {
+        font(&self.faces, face)
     }
 
     /// How far `character` moves the pen at `size`.
     fn advance(&self, face: Face, size: f32, character: char) -> f32 {
         let wider = if character == ' ' { WIDER_SPACE * size } else { 0.0 };
-        self.faces[face as usize].metrics(character, size).advance_width + wider
+        self.face(face).0.metrics(character, size).advance_width + wider
     }
 
     /// Width of `text` set at `size`.
@@ -118,12 +129,12 @@ impl Fonts {
 
     /// Whether `face` has a sign for all of `text`.
     pub fn has(&self, face: Face, text: &str) -> bool {
-        text.chars().all(|character| self.faces[face as usize].lookup_glyph_index(character) != 0)
+        text.chars().all(|character| self.face(face).0.lookup_glyph_index(character) != 0)
     }
 
     /// Height of a capital letter at `size`.
     pub fn cap_height(&self, face: Face, size: f32) -> f32 {
-        self.caps[face as usize] * size
+        self.face(face).1 * size
     }
 
     /// Breaks `text` at spaces into at most `lines` lines no wider than
@@ -177,7 +188,7 @@ impl Fonts {
     }
 
     fn glyph(&mut self, face: Face, character: char, pixels: f32) -> &(Metrics, Vec<u8>) {
-        let font = &self.faces[face as usize];
+        let font = &font(&self.faces, face).0;
         self.glyphs.entry((face, character, pixels.to_bits())).or_insert_with(|| font.rasterize(character, pixels))
     }
 }
@@ -521,5 +532,16 @@ mod tests {
         assert!(cut[0].ends_with('…') && fonts.width(Face::Regular, 13.0, &cut[0]) <= 300.0, "{cut:?}");
         assert_eq!(fonts.wrap(Face::Regular, 13.0, "short", 300.0, 2), ["short"]);
         assert!(fonts.wrap(Face::Regular, 13.0, "", 300.0, 2).is_empty());
+    }
+
+    /// Says how long a font takes, with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn reading_a_font_is_measured() {
+        for face in [Face::Regular, Face::SemiBold, Face::Wordmark] {
+            let (fonts, start) = (Fonts::new(), std::time::Instant::now());
+            fonts.face(face);
+            eprintln!("{face:?}: {:?}", start.elapsed());
+        }
     }
 }
