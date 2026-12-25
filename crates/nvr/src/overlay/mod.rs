@@ -224,6 +224,7 @@ impl Overlay {
                     self.panel.set_note("saving the clip", false);
                     self.ask("save", Reply::Saved);
                 }
+                Effect::Film => self.reloads.push(self.ask("record", Reply::Done)),
                 Effect::CancelCopies => {
                     self.reloads.push(self.ask("cancel-copies", Reply::Done));
                 }

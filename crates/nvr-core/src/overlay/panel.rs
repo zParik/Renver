@@ -100,6 +100,8 @@ pub enum Control {
     Apply,
     /// Drop the staged settings.
     Discard,
+    /// Starts a recording to a file, or ends it.
+    Film,
     Save,
     /// Capture the window below the panel until it closes, or stop that.
     Capture,
@@ -192,6 +194,7 @@ pub enum Stop {
     Key(Action),
     Apply,
     Discard,
+    Film,
     Save,
     Capture,
     Next,
@@ -203,7 +206,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 34] = [
+const STOPS: [Stop; 36] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -219,6 +222,7 @@ const STOPS: [Stop; 34] = [
     Stop::Track(Track::Discord),
     Stop::Key(Action::Save),
     Stop::Key(Action::Overlay),
+    Stop::Key(Action::Record),
     Stop::Inputs,
     Stop::Position,
     Stop::OwnTrack,
@@ -235,6 +239,7 @@ const STOPS: [Stop; 34] = [
     Stop::Apply,
     Stop::Discard,
     Stop::Save,
+    Stop::Film,
     Stop::More,
     Stop::Report,
     Stop::Close,
@@ -293,6 +298,8 @@ pub enum Effect {
     /// daemon start recording over, or stop it when the mode says so.
     Restart,
     SaveClip,
+    /// Start a recording to a file, or end the one that runs.
+    Film,
     /// Drop every small copy that is being made or waits.
     CancelCopies,
     /// Record the window with this number until it closes.
@@ -334,7 +341,7 @@ pub struct Info {
     pub game: String,
     pub status: String,
     /// The status line of each hotkey, in the order of `Action::ALL`.
-    pub keys: [String; 2],
+    pub keys: [String; 3],
     /// The settings the daemon records with.
     pub fps: Option<u32>,
     pub bitrate_mbps: Option<u32>,
@@ -354,6 +361,9 @@ pub struct Info {
     pub displays: Vec<Display>,
     /// Seconds in the replay buffer, while there is one.
     pub buffered: Option<u32>,
+    /// Seconds in the file that is being recorded, if there is one. A daemon
+    /// from before such recordings says nothing at all.
+    pub film: Option<Option<u32>>,
     /// What a running recording holds: a name that `hint` knows.
     pub source: Option<String>,
     /// Whether the helper of the input overlay is installed. A daemon from
@@ -389,6 +399,8 @@ impl Info {
                 Some(("status", value)) => info.status = value.to_string(),
                 Some(("save", value)) => info.keys[0] = value.to_string(),
                 Some(("overlay", value)) => info.keys[1] = value.to_string(),
+                Some(("record_key", value)) => info.keys[2] = value.to_string(),
+                Some(("film", value)) => info.film = Some(value.parse().ok()),
                 Some(("fps", value)) => info.fps = value.parse().ok(),
                 Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
                 Some(("codec", value)) => info.codec = CODECS.contains(&value).then(|| value.to_string()),
@@ -638,6 +650,14 @@ impl Sketch<'_> {
             y += 18.0;
         }
         y
+    }
+}
+
+/// Seconds as `4:09` or `1:04:09`.
+fn clock(secs: u32) -> String {
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        hours => format!("{hours}:{:02}:{:02}", secs / 60 % 60, secs % 60),
     }
 }
 
@@ -1125,7 +1145,27 @@ impl Panel {
         match action {
             Action::Save => self.config.save_key(),
             Action::Overlay => self.config.overlay_key(),
+            Action::Record => self.config.record_key(),
         }
+    }
+
+    /// Whether the panel may set the key: a daemon from before recordings
+    /// rejects a config file that names theirs.
+    fn shown_key(&self, action: Action) -> bool {
+        action != Action::Record || !matches!(&self.daemon, Daemon::Running(info) if info.film.is_none())
+    }
+
+    /// Seconds in the file that is being recorded.
+    fn filmed(&self) -> Option<u32> {
+        match &self.daemon {
+            Daemon::Running(info) => info.film.flatten(),
+            _ => None,
+        }
+    }
+
+    /// Whether there is a daemon that records to a file when it is asked.
+    fn films(&self) -> bool {
+        matches!(&self.daemon, Daemon::Running(info) if info.film.is_some())
     }
 
     fn set_key(&mut self, action: Action, combo: Option<&Combo>) {
@@ -1133,6 +1173,7 @@ impl Panel {
         match action {
             Action::Save => self.config.save_key = text,
             Action::Overlay => self.config.overlay_key = text,
+            Action::Record => self.config.record_key = text,
         }
     }
 
@@ -1234,7 +1275,7 @@ impl Panel {
             self.compose_settings(&mut sketch, y)
         };
 
-        y += 10.0;
+        y += 4.0;
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
         y += 1.0 + 22.0;
 
@@ -1270,16 +1311,32 @@ impl Panel {
         sketch.centered(Face::SemiBold, 15.0, save, ink, "Save clip");
         sketch.control(Control::Save, save);
         sketch.scene.stops.push((Stop::Save, save));
+        let mut buttons = save.right();
+        if self.films() {
+            let filmed = self.filmed();
+            let label = filmed.map_or("Record".to_string(), |secs| format!("Stop recording  {}", clock(secs)));
+            // Wide enough for the time, so that it does not grow with each second.
+            let width = fonts.width(Face::SemiBold, 15.0, if filmed.is_some() { "Stop recording  0:00:00" } else { &label }) + 44.0;
+            let film = Rect::new(buttons + 10.0, y, width, 44.0);
+            match filmed {
+                Some(_) => sketch.ring(film, 2.0, if sketch.hovers(Control::Film) { WHITE } else { PINK }),
+                None => sketch.ring(film, 1.0, if sketch.hovers(Control::Film) { WHITE } else { LINE }),
+            }
+            sketch.centered(Face::SemiBold, 15.0, film, WHITE, &label);
+            sketch.control(Control::Film, film);
+            sketch.scene.stops.push((Stop::Film, film));
+            buttons = film.right();
+        }
         let (note, ink) = match &self.note {
             Some((note, true)) => (note.as_str(), PALE_PINK),
             Some((note, false)) => (note.as_str(), WHITE),
             None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
             None => ("Esc closes this panel.", GREY),
         };
-        let lines = fonts.wrap(Face::Regular, 13.0, note, right - save.right() - 18.0, 2);
+        let lines = fonts.wrap(Face::Regular, 13.0, note, right - buttons - 18.0, 2);
         for (line, text) in lines.iter().enumerate() {
             let middle = save.middle() + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
-            sketch.text(Face::Regular, 13.0, save.right() + 18.0, middle, ink, text);
+            sketch.text(Face::Regular, 13.0, buttons + 18.0, middle, ink, text);
         }
         y += save.h + 30.0;
 
@@ -1476,9 +1533,16 @@ impl Panel {
         }
         y += ROW - CONTROL - 6.0;
 
-        for action in Action::ALL {
+        for action in Action::ALL.into_iter().filter(|action| self.shown_key(*action)) {
             let control = Control::Key(action);
-            sketch.label(y, if action == Action::Save { "Save clip key" } else { "Panel key" });
+            sketch.label(
+                y,
+                match action {
+                    Action::Save => "Save clip key",
+                    Action::Overlay => "Panel key",
+                    Action::Record => "Record key",
+                },
+            );
             let waiting = self.capture == Some(action);
             let (text, ink) = match self.key(action) {
                 _ if waiting => ("Press the new keys".to_string(), PALE_PINK),
@@ -1496,7 +1560,8 @@ impl Panel {
             y += CONTROL + 6.0;
             let note = match waiting {
                 true => Some(("Esc cancels. Backspace removes the key.".to_string(), false)),
-                false => self.key_note(action),
+                // That a key works needs no words.
+                false => self.key_note(action).filter(|(_, problem)| *problem),
             };
             if let Some((note, problem)) = note {
                 y = sketch.note(COLUMN, y, right - COLUMN, if problem { PALE_PINK } else { GREY }, &note);
@@ -1818,6 +1883,7 @@ impl Panel {
                 self.note = None;
             }
             Control::Save => effects.push(Effect::SaveClip),
+            Control::Film => effects.push(Effect::Film),
             Control::Capture => effects.extend(self.capture_offer().0),
             Control::Next => effects.extend(self.next_offer()),
             Control::Report => effects.push(Effect::Report),
@@ -1894,7 +1960,7 @@ impl Panel {
 
     /// Whether `stop` is on the panel at the moment.
     fn shown(&self, stop: Stop) -> bool {
-        let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::More | Stop::Report | Stop::Close);
+        let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::Film | Stop::More | Stop::Report | Stop::Close);
         match stop {
             Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
@@ -1904,6 +1970,8 @@ impl Panel {
             Stop::Record => self.lock().is_none(),
             Stop::Display => !self.displays().is_empty(),
             Stop::Capture => self.capture_offer().0.is_some(),
+            Stop::Film => self.films(),
+            Stop::Key(action) => self.shown_key(action),
             Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
             Stop::Inputs => self.inputs_hint().is_none(),
@@ -1928,7 +1996,6 @@ impl Panel {
     /// A key press while a hotkey waits for its new keys.
     fn capture_key(&mut self, action: Action, press: KeyPress, effects: &mut Vec<Effect>) {
         let bare = press.mods == Mods::default();
-        let other = Action::ALL[1 - action as usize];
         let combo = match press.key {
             Key::Escape if bare => {
                 self.capture = None;
@@ -1938,8 +2005,10 @@ impl Panel {
             _ => match Combo::new(press.mods, &press.name) {
                 Err(_) => return self.note = Some(("That key cannot be a hotkey.".to_string(), true)),
                 Ok(combo) if combo.blocks_typing() => return self.note = Some(("Add CTRL, ALT or SUPER, or use a function key.".to_string(), true)),
-                Ok(combo) if self.key(other).as_ref() == Some(&combo) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
-                Ok(combo) => Some(combo),
+                Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.key(*other).as_ref() == Some(&combo)) {
+                    Some(other) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
+                    None => Some(combo),
+                },
             },
         };
         self.capture = None;
@@ -1985,6 +2054,7 @@ impl Panel {
                     Some(Stop::Apply) => Control::Apply,
                     Some(Stop::Discard) => Control::Discard,
                     Some(Stop::Save) => Control::Save,
+                    Some(Stop::Film) => Control::Film,
                     Some(Stop::Close) => Control::Close,
                     Some(Stop::Cancel) => Control::Cancel,
                     Some(Stop::Capture) => Control::Capture,
@@ -2079,7 +2149,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
+            "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -2119,6 +2189,32 @@ mod tests {
     }
 
     const TWO: [&str; 2] = ["HDMI-A-3 LC27G5xT", "eDP-1 Built-in screen"];
+
+    #[test]
+    fn the_record_button_starts_a_film_and_shows_how_long_it_is() {
+        let mut panel = panel();
+        assert!(texts(&panel).contains(&"Record".to_string()));
+        assert_eq!(click(&mut panel, Control::Film), [Effect::Film]);
+        shot("record", &mut panel, 1.0);
+        let Daemon::Running(mut info) = running(true) else { unreachable!() };
+        let width = |panel: &Panel| panel.scene.stop(Stop::Film).unwrap().w;
+        info.film = Some(Some(249));
+        panel.set_daemon(Daemon::Running(info.clone()));
+        assert!(texts(&panel).contains(&"Stop recording  4:09".to_string()));
+        shot("record-runs", &mut panel, 1.0);
+        let before = width(&panel);
+        info.film = Some(Some(3849));
+        panel.set_daemon(Daemon::Running(info.clone()));
+        assert!(texts(&panel).contains(&"Stop recording  1:04:09".to_string()));
+        assert_eq!(width(&panel), before);
+        panel.focus = Some(Stop::Film);
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Film]);
+        // A daemon from before recordings rejects a config with their key.
+        info.film = None;
+        panel.set_daemon(Daemon::Running(info));
+        assert!(!panel.shown(Stop::Film) && !panel.shown(Stop::Key(Action::Record)));
+        assert!(panel.scene.hit_of(Control::Film).is_none() && panel.scene.hit_of(Control::Key(Action::Record)).is_none());
+    }
 
     #[test]
     fn the_display_is_chosen_only_where_the_whole_screen_is_recorded() {
@@ -2281,6 +2377,7 @@ mod tests {
         expected.extend([false, true].map(Control::Inputs));
         expected.extend([false, true].map(Control::Compress));
         expected.extend(Action::ALL.map(Control::Key));
+        expected.push(Control::Film);
         for control in &expected {
             let (x, y) = middle(&panel, *control);
             let (x, y) = panel.to_panel(x, y);
@@ -2358,7 +2455,7 @@ mod tests {
         let right = [Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original];
         for (stop, rect) in &panel.scene.stops {
             match stop {
-                Stop::Save | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
+                Stop::Save | Stop::Film | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
                 stop if right.contains(stop) => assert!(rect.x == RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
@@ -2540,6 +2637,7 @@ mod tests {
         info.keys = [
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, your Hyprland config already binds ALT+Z".to_string(),
+            String::new(),
         ];
         panel.set_daemon(Daemon::Running(info));
         let mut texts = 0;
@@ -2686,7 +2784,7 @@ mod tests {
         assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
         // A recording runs, so all of that is staged, and the two buttons
         // for staged settings sit between the hotkeys and "Save clip".
-        for _ in 0..8 {
+        for _ in 0..9 {
             panel.input(key(Key::Tab));
         }
         assert_eq!(panel.focus, Some(Stop::Apply));
@@ -2695,6 +2793,8 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.focus, Some(Stop::Save));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::SaveClip]);
+        panel.input(key(Key::Tab));
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::Film]);
         panel.input(key(Key::Tab));
         assert!(panel.input(key(Key::Enter)).is_empty() && panel.more);
         assert!(panel.input(key(Key::Enter)).is_empty() && !panel.more);
@@ -2760,7 +2860,7 @@ mod tests {
         let mut panel = panel();
         assert_eq!(panel.key_note(Action::Save), Some(("Registered with Hyprland".to_string(), false)));
         let before = panel.scene.height;
-        let mut info = Info::parse("state=idle\nsave=save key: not set");
+        let mut info = Info::parse("state=idle\nfilm=\nsave=save key: not set");
         info.keys[1] = "overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string();
         panel.set_daemon(Daemon::Running(info));
         assert_eq!(panel.key_note(Action::Save), None);
@@ -3429,6 +3529,7 @@ mod tests {
         info.keys = [
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay".to_string(),
+            String::new(),
         ];
         panel.set_daemon(Daemon::Running(info));
         panel.config = Config { duration_secs: 45, fps: 75, bitrate_mbps: 1, codec: "av1".to_string(), audio_tracks: vec![Track::Mic], ..Config::default() };

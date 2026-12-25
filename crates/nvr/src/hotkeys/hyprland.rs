@@ -231,7 +231,7 @@ mod tests {
             }
             self.sent.lock().unwrap().push(request.to_string());
             if let Some(code) = request.strip_prefix("/eval ").filter(|_| self.lua) {
-                for name in ["save", "overlay"] {
+                for name in ["save", "overlay", "record"] {
                     if code.contains(&format!("renver_binds.{name}:remove()")) {
                         binds.retain(|bind| bind.handle.as_deref() != Some(name));
                     }

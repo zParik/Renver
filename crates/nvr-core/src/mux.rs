@@ -167,7 +167,13 @@ impl Writer {
     }
 
     pub fn video(&mut self, packet: &Packet) -> Result<(), String> {
-        self.emit(packet, packet.pts - self.video_start, self.video_base, 0)
+        self.emit(packet, packet.pts - self.video_start, self.video_base, 0)?;
+        if self.live && packet.key {
+            // What came before this frame is in the file from here on, however
+            // little it is. SAFETY: `open` opened the file.
+            unsafe { ffi::avio_flush((*self.output.0).pb) };
+        }
+        Ok(())
     }
 
     /// Adds sound to the audio track `track`. What began before the first

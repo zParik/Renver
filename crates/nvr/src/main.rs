@@ -46,12 +46,13 @@ use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
   --always   record all the time for this run, whatever the config says
   save       write the replay buffer to a clip
+  record     start recording to a file, or stop and save it
   status     show what the daemon is doing
   overlay    open the settings panel, or close it when it is open
   reload     apply the config file to the running daemon
@@ -171,6 +172,8 @@ struct Daemon {
     /// the config says.
     always: bool,
     recorder: Option<Recorder>,
+    /// The user records the whole screen to a file, which no game started.
+    filming: bool,
     /// Why the last attempt to record failed, while that game still runs.
     failure: Option<String>,
     /// The game that clips are filed under. It outlives the game by
@@ -206,17 +209,66 @@ fn announce(told: Option<Source>, source: &Source) -> (Option<Source>, bool) {
     }
 }
 
+/// The keys that `config` sets, in the order of `Action::ALL`.
+fn wanted_keys(config: &Config) -> [Option<keys::Combo>; 3] {
+    [config.save_key(), config.overlay_key(), config.record_key()]
+}
+
 impl Daemon {
     /// True when there is something to record: all the time by `--always`
-    /// or by the config, else while a game runs.
+    /// or by the config, while the user records to a file, else while a game
+    /// runs.
     fn wanted(&self) -> bool {
-        self.always || self.config.always() || self.game.is_some()
+        self.all_the_time() || self.game.is_some()
+    }
+
+    /// The whole screen is recorded, and not when a game says so.
+    fn all_the_time(&self) -> bool {
+        self.always || self.config.always() || self.filming
+    }
+
+    /// Starts recording to a file, or ends the recording that runs. It holds
+    /// what clips hold at the moment, and the whole screen without a game.
+    fn record(&mut self) -> String {
+        if self.recorder.as_ref().is_some_and(|recorder| recorder.filmed().is_some()) {
+            self.recorder.as_mut().unwrap().end_film();
+            self.filming = false;
+            self.follow("recording to a file ended");
+            self.steer();
+            return "recording stopped, saving it".to_string();
+        }
+        self.filming = !self.wanted();
+        self.retry_at = Instant::now();
+        self.start_if_due();
+        let game = self.game.clone();
+        let started = match &mut self.recorder {
+            Some(recorder) => recorder.film(game.as_deref().unwrap_or(DESKTOP_FOLDER), |result| match result {
+                Ok(path) => notify(format!("Recording saved: {}", path.display())),
+                Err(error) => notify(format!("Recording problem: {error}")),
+            }),
+            None => Err(idle_reason(&self.failure)),
+        };
+        match started {
+            Ok(path) => {
+                notify("Recording started".to_string());
+                format!("recording to {}", path.display())
+            }
+            Err(error) => {
+                // `start_if_due` has told the user why nothing records.
+                if self.recorder.is_some() {
+                    notify(format!("Cannot record to a file: {error}"));
+                }
+                self.filming = false;
+                self.follow("nothing is recorded to a file");
+                format!("error: {error}")
+            }
+        }
     }
 
     /// What a recording holds: the picked window while there is one, else
     /// the game's window whenever it is the game that decides when to record.
     fn aim(&self) -> Aim {
-        let always = self.always || self.config.always();
+        let always = self.all_the_time();
         let picked = self.picked.as_ref().filter(|_| !(always && self.by_itself)).map(Picked::of);
         Aim { one_window: picked.is_some() || !always, picked }
     }
@@ -339,6 +391,8 @@ impl Daemon {
             self.recorder.take().unwrap().stop();
             self.retry_at = Instant::now() + RETRY_DELAY;
         }
+        // A recording to a file can end by itself, for one on a full disk.
+        self.filming &= self.recorder.as_ref().is_some_and(|recorder| recorder.filmed().is_some());
         self.look_at_windows(running.is_some());
         let running = self.picked.as_ref().map(|window| window.name.clone()).or(running);
         if running.is_some() {
@@ -394,13 +448,14 @@ impl Daemon {
     /// running recording is never stopped: the settings that would stop it
     /// keep their running values until the next `reload`.
     fn reload(&mut self, restart: bool) -> Result<String, String> {
-        let Reload { config, held, kept, stops } = plan(self.always, self.recorder.is_some(), self.game.is_some(), restart, &self.config, Config::load()?);
+        let Reload { config, held, kept, stops } = plan(self.always || self.filming, self.recorder.is_some(), self.game.is_some(), restart, &self.config, Config::load()?);
         let restart = self.config.needs_restart(&config);
         self.config = config;
-        self.hotkeys.apply(self.config.save_key(), self.config.overlay_key());
+        self.hotkeys.apply(wanted_keys(&self.config));
         let restarted = restart && !stops && self.recorder.is_some();
         if restarted {
             self.recorder.take().unwrap().stop();
+            self.filming = false;
         }
         if let Some(recorder) = &mut self.recorder {
             recorder.retune(&self.config);
@@ -460,6 +515,10 @@ impl Daemon {
                 for display in displays {
                     info += &format!("\ndisplay={} {}", display.name, display.label);
                 }
+                // The seconds in the file that is being recorded. The empty
+                // line says that this daemon can.
+                let filmed = self.recorder.as_ref().and_then(Recorder::filmed).map(|secs| secs.to_string()).unwrap_or_default();
+                info += &format!("\nrecord_key={}\nfilm={filmed}", self.hotkeys.line(Action::Record));
                 // Says that this daemon knows the settings for small copies.
                 info += &format!("\ncolors=known\ncompress=known\ncopies={}", self.compressor.count());
                 if let Some(recorder) = &self.recorder {
@@ -523,6 +582,7 @@ impl Daemon {
                 }
                 None => format!("error: {}", idle_reason(&self.failure)),
             },
+            "record" => self.record(),
             "release" => self.release(),
             _ => {
                 let done = match command.split_once(' ') {
@@ -571,8 +631,8 @@ fn daemon(always: bool) -> Result<(), String> {
         eprintln!("nvr: {text}");
         notify(text);
     });
-    let mut daemon = Daemon { config, always, recorder: None, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
-    daemon.hotkeys.apply(daemon.config.save_key(), daemon.config.overlay_key());
+    let mut daemon = Daemon { config, always, recorder: None, filming: false, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor };
+    daemon.hotkeys.apply(wanted_keys(&daemon.config));
     for action in Action::ALL {
         eprintln!("nvr: {}", daemon.hotkeys.line(action));
     }
@@ -663,6 +723,7 @@ fn main() -> ExitCode {
         ["daemon"] => daemon(false),
         ["daemon", "--always"] => daemon(true),
         ["save"] => client("save"),
+        ["record"] => client("record"),
         ["status"] => client("status"),
         // A hotkey starts the panel, and then nobody reads its error output.
         ["overlay"] => overlay::run().inspect_err(|error| notify_and_wait(&format!("The settings panel did not open: {error}"))),

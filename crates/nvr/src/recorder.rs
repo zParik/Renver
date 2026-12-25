@@ -11,7 +11,8 @@ use std::time::Instant;
 use crate::audio;
 use crate::config::{Config, InputOverlay, Track};
 use crate::mux::{self, CodecParams};
-use crate::ring::Ring;
+use crate::ring::{Packet, Ring, Snapshot};
+use nvr_core::film::Film;
 use nvr_core::files::free_path;
 use nvr_core::inputs::track;
 use crate::video;
@@ -47,6 +48,9 @@ pub struct Recorder {
     threads: Vec<JoinHandle<()>>,
     output_dir: PathBuf,
     window_secs: u32,
+    /// The recording to a file, and those that are being completed.
+    film: Option<Film>,
+    ending: Vec<Film>,
 }
 
 impl Recorder {
@@ -78,7 +82,7 @@ impl Recorder {
             Ok(Streams { video, audio: tracks.iter().copied().zip(params).collect() })
         })();
         match streams {
-            Ok(streams) => Ok(Self { shared, streams: Arc::new(streams), threads, output_dir: config.output_dir(), window_secs: config.duration_secs }),
+            Ok(streams) => Ok(Self { shared, streams: Arc::new(streams), threads, output_dir: config.output_dir(), window_secs: config.duration_secs, film: None, ending: Vec::new() }),
             Err(error) => {
                 shared.stop.store(true, Ordering::Relaxed);
                 for thread in threads {
@@ -149,7 +153,7 @@ impl Recorder {
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
                 .and_then(|()| {
-                    let path = clip_path(&dir);
+                    let path = file_path(&dir, c"Replay_%Y-%m-%d_%H-%M-%S");
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
                     mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path)?;
                     // The clip is worth more than this file.
@@ -162,10 +166,58 @@ impl Recorder {
         });
     }
 
-    pub fn stop(self) {
+    /// Starts to write everything from now on to a new file in the folder of
+    /// `game`, until `end_film` or `stop`. Returns the file. `done` gets the
+    /// outcome once it is complete.
+    pub fn film(&mut self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) -> Result<PathBuf, String> {
+        self.end_film();
+        let dir = self.output_dir.join(folder_name(game));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let path = file_path(&dir, c"Recording_%Y-%m-%d_%H-%M-%S");
+        let overlay = self.shared.input_overlay.lock().unwrap().clone();
+        let keys = overlay.as_ref().is_some_and(|overlay| overlay.own_track);
+        let (layout, colors) = InputOverlay::look(overlay.as_ref());
+        let (fps, height) = (self.streams.video.fps, self.streams.video.height);
+        let streams = self.streams.clone();
+        let open = move |first: &Packet, path: &Path| {
+            let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
+            mux::Writer::open(first, &streams.video.params, fps, &audio, path, true)
+        };
+        let done = move |result: Result<PathBuf, String>, seen: Snapshot| {
+            if let (true, Ok(path)) = (keys, &result) {
+                if let Err(error) = track::save(&seen, fps, height, &layout, colors, path) {
+                    eprintln!("nvr: the recording has no file with the keys: {error}");
+                }
+            }
+            done(result);
+        };
+        self.film = Some(Film::start(&mut self.shared.ring.lock().unwrap(), path.clone(), keys, open, done));
+        Ok(path)
+    }
+
+    /// Seconds in the file that is being recorded, if there is one.
+    pub fn filmed(&self) -> Option<u32> {
+        self.film.as_ref().filter(|film| film.runs()).map(Film::secs)
+    }
+
+    /// Ends the recording to a file, which is completed in the background.
+    pub fn end_film(&mut self) {
+        self.ending.retain(Film::runs);
+        if let Some(film) = self.film.take() {
+            self.shared.ring.lock().unwrap().untap();
+            self.ending.push(film);
+        }
+    }
+
+    /// Ends the session, and waits for a recording to a file to be complete.
+    pub fn stop(mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        for thread in self.threads {
+        for thread in std::mem::take(&mut self.threads) {
             let _ = thread.join();
+        }
+        self.end_film();
+        for film in self.ending {
+            film.wait();
         }
     }
 }
@@ -210,8 +262,9 @@ pub fn folder_name(game: &str) -> String {
     if name.is_empty() { "Unknown".to_string() } else { name.to_string() }
 }
 
-/// `Replay_2026-01-31_18-04-59.mp4` in `dir`, by local time.
-fn clip_path(dir: &Path) -> PathBuf {
+/// A new file in `dir` that `name` gives the local time, like
+/// `Replay_2026-01-31_18-04-59.mp4`.
+fn file_path(dir: &Path, name: &std::ffi::CStr) -> PathBuf {
     let mut text = [0u8; 64];
     // SAFETY: `tm` is filled by `localtime_r` before use, and `strftime`
     // writes at most `text.len()` bytes.
@@ -219,7 +272,7 @@ fn clip_path(dir: &Path) -> PathBuf {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
-        libc::strftime(text.as_mut_ptr().cast(), text.len(), c"Replay_%Y-%m-%d_%H-%M-%S".as_ptr(), &tm)
+        libc::strftime(text.as_mut_ptr().cast(), text.len(), name.as_ptr(), &tm)
     };
     let stem = String::from_utf8_lossy(&text[..len]).into_owned();
     free_path(dir, &stem)

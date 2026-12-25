@@ -166,6 +166,8 @@ pub struct Config {
     pub save_key: String,
     /// Key combination that opens the settings panel. Empty for none.
     pub overlay_key: String,
+    /// Key combination that starts and stops a recording. Empty for none.
+    pub record_key: String,
     /// Draw the keys and mouse buttons that are held into the video. The
     /// screen does not show them.
     pub input_overlay: bool,
@@ -239,11 +241,18 @@ const SAVE_KEY: &str = "ALT+F10";
 const SAVE_KEY_BESIDE_MAXIMIZE: &str = "CTRL+F10";
 #[cfg(not(windows))]
 const OVERLAY_KEY: &str = "ALT+Z";
+#[cfg(not(windows))]
+const RECORD_KEY: &str = "ALT+F9";
+/// On the same desktops, some of which take ALT+F9 to hide a window.
+#[cfg(not(windows))]
+const RECORD_KEY_BESIDE_MAXIMIZE: &str = "CTRL+F9";
 // NVIDIA's overlay takes ALT+F10 and ALT+Z on Windows.
 #[cfg(windows)]
 const SAVE_KEY: &str = "CTRL+F10";
 #[cfg(windows)]
 const OVERLAY_KEY: &str = "CTRL+F9";
+#[cfg(windows)]
+const RECORD_KEY: &str = "CTRL+F11";
 
 /// The save key for the desktop that `XDG_CURRENT_DESKTOP` names.
 #[cfg(not(windows))]
@@ -256,6 +265,17 @@ fn save_key_on(desktop: &str) -> &'static str {
 #[cfg(not(windows))]
 fn default_save_key() -> String {
     save_key_on(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()).to_string()
+}
+
+/// The record key for the desktop, beside the save key.
+#[cfg(not(windows))]
+fn default_record_key() -> String {
+    if default_save_key() == SAVE_KEY { RECORD_KEY } else { RECORD_KEY_BESIDE_MAXIMIZE }.to_string()
+}
+
+#[cfg(windows)]
+fn default_record_key() -> String {
+    RECORD_KEY.to_string()
 }
 
 #[cfg(windows)]
@@ -277,6 +297,7 @@ impl Default for Config {
             audio_tracks: vec![Track::Game, Track::Background],
             save_key: default_save_key(),
             overlay_key: OVERLAY_KEY.to_string(),
+            record_key: default_record_key(),
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_own_track: false,
@@ -381,6 +402,7 @@ impl Config {
         }
         let save = Combo::parse(&config.save_key).map_err(|e| format!("save_key: {e}"))?;
         let overlay = Combo::parse(&config.overlay_key).map_err(|e| format!("overlay_key: {e}"))?;
+        Combo::parse(&config.record_key).map_err(|e| format!("record_key: {e}"))?;
         if save.is_some() && save == overlay {
             return Err(format!("save_key and overlay_key are both {}", config.save_key));
         }
@@ -395,6 +417,14 @@ impl Config {
     /// The combination that opens the settings panel, if one is set.
     pub fn overlay_key(&self) -> Option<Combo> {
         Combo::parse(&self.overlay_key).ok().flatten()
+    }
+
+    /// The combination that starts and stops a recording, if one is set. The
+    /// usual one gives way to the same keys set for something else before
+    /// there were recordings.
+    pub fn record_key(&self) -> Option<Combo> {
+        let combo = Combo::parse(&self.record_key).ok().flatten();
+        combo.filter(|combo| Some(combo) != self.save_key().as_ref() && Some(combo) != self.overlay_key().as_ref())
     }
 
     /// The input overlay, if it is on.
@@ -458,7 +488,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 22] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 23] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -469,6 +499,7 @@ impl Config {
             ("audio_tracks", Value::Array(self.audio_tracks.iter().map(|track| track.key()).collect()), Scope::All),
             ("save_key", Value::from(self.save_key.as_str()), Scope::InPlace),
             ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
+            ("record_key", Value::from(self.record_key.as_str()), Scope::InPlace),
             ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
             ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
             ("input_overlay_own_track", Value::from(self.input_overlay_own_track), Scope::InPlace),
@@ -515,6 +546,7 @@ impl Config {
             (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
             (expected.input_overlay_color_held, expected.input_overlay_color_held_letter) = (self.input_overlay_color_held, self.input_overlay_color_held_letter);
             (expected.input_overlay_color_idle, expected.input_overlay_color_letter) = (self.input_overlay_color_idle, self.input_overlay_color_letter);
+            expected.record_key.clone_from(&self.record_key);
             expected.input_overlay_own_track = self.input_overlay_own_track;
             expected.input_overlay_color_mouse = self.input_overlay_color_mouse;
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
@@ -562,6 +594,16 @@ mod tests {
     use super::*;
 
     #[cfg(not(windows))]
+    #[test]
+    fn the_usual_record_key_gives_way_to_keys_set_before_it() {
+        let taken = default_record_key();
+        assert_eq!(Config::default().record_key().unwrap().to_string(), taken);
+        assert_eq!(Config::parse(&format!("save_key = \"{taken}\"")).unwrap().record_key(), None);
+        assert_eq!(Config::parse(&format!("overlay_key = \"{taken}\"")).unwrap().record_key(), None);
+        assert!(Config::parse("record_key = \"HYPER+Z\"").unwrap_err().starts_with("record_key: "));
+        assert_eq!(Config::parse("record_key = \"\"").unwrap().record_key(), None);
+    }
+
     #[test]
     fn the_save_key_keeps_off_the_one_that_maximizes_windows() {
         assert_eq!(["Hyprland", "KDE", "", "ubuntu:GNOME", "X-Cinnamon"].map(save_key_on), ["ALT+F10", "ALT+F10", "ALT+F10", "CTRL+F10", "CTRL+F10"]);
