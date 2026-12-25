@@ -2,7 +2,7 @@
 //! frame. The library is loaded at run time so the program still starts on
 //! machines without an NVIDIA driver.
 
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 
 use libloading::Library;
 
@@ -31,6 +31,32 @@ struct Memcpy2D {
     dst_pitch: usize,
     width_in_bytes: usize,
     height: usize,
+}
+
+/// The setting of CUDA that keeps a program from raising the performance state
+/// of the card. NVIDIA's driver knows it from version 580 on.
+const NO_BOOST: &str = "CUDA_DISABLE_PERF_BOOST";
+
+/// What `NO_BOOST` is to be set to, given what it holds `now`. A value that
+/// the user chose stays.
+fn no_boost(now: Option<&OsStr>) -> Option<&'static str> {
+    now.is_none().then_some("1")
+}
+
+/// Leaves the performance state of the card to the driver while Renver
+/// records. By itself CUDA holds the card in its highest state for as long as
+/// a program uses it. A game at the power limit of the card then loses what
+/// the faster memory takes: the driver had slowed the memory down to have more
+/// power for drawing.
+///
+/// # Safety
+/// No other thread runs yet. Changing the environment beside a thread that
+/// reads it is not safe.
+pub unsafe fn keep_performance_state() {
+    if let Some(value) = no_boost(std::env::var_os(NO_BOOST).as_deref()) {
+        // SAFETY: the caller vouches that this is the only thread.
+        unsafe { std::env::set_var(NO_BOOST, value) };
+    }
 }
 
 pub struct Cuda {
@@ -140,5 +166,17 @@ impl Cuda {
             (self.pop)(&mut std::ptr::null_mut());
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_performance_state_is_left_alone_unless_the_user_says_otherwise() {
+        assert_eq!(no_boost(None), Some("1"));
+        assert_eq!(no_boost(Some(OsStr::new("0"))), None);
+        assert_eq!(no_boost(Some(OsStr::new("1"))), None);
     }
 }

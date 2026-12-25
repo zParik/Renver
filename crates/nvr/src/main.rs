@@ -777,6 +777,8 @@ fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Ar
 }
 
 fn main() -> ExitCode {
+    // SAFETY: this is the only thread so far.
+    unsafe { cuda::keep_performance_state() };
     // File names need not be valid text.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|command| command == "compress") {
