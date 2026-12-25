@@ -649,8 +649,6 @@ impl Compositor {
             }
             keep
         });
-        // SAFETY: the context is current.
-        unsafe { glFlush() };
         Ok(())
     }
 
@@ -698,7 +696,6 @@ impl nvr_core::inputs::Compositor for Compositor {
             glUniform1f(self.opaque, 0.0);
             glEnable(GL_BLEND);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            glFlush();
         }
     }
 }
@@ -726,7 +723,221 @@ impl Drop for Compositor {
 
 #[cfg(test)]
 mod tests {
-    use super::has_alpha;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    use nvr_core::config::{Colors, InputOverlay};
+    use nvr_core::inputs::layout::Layout;
+    use nvr_core::inputs::{Overlay, Reader, Shown, State};
+    use nvr_input_helper::bit;
+
+    use super::*;
+    use crate::card::Card;
+    use crate::config::Config;
+    use crate::encoder::Encoder;
+    use crate::gbm::{Buffer, Gbm};
+    use crate::mux::Writer;
+    use crate::ring::Packet;
+    use crate::size::video_size;
+
+    /// A reader that nothing reports to: the test says what the overlay shows.
+    struct Nobody(Mutex<State>);
+
+    impl Reader for Nobody {
+        fn state(&self) -> &Mutex<State> {
+            &self.0
+        }
+    }
+
+    /// `buffer` as a plane at `at` on the screen.
+    fn plane(buffer: &Buffer, at: (i32, i32)) -> Plane {
+        let meta = PlaneMeta {
+            objects: 1,
+            width: buffer.width,
+            height: buffer.height,
+            fourcc: buffer.fourcc,
+            modifier: buffer.modifier,
+            pitches: [buffer.stride, 0, 0, 0],
+            offsets: [buffer.offset, 0, 0, 0],
+            crtc_x: at.0,
+            crtc_y: at.1,
+            crtc_w: buffer.width,
+            crtc_h: buffer.height,
+            src_x: 0,
+            src_y: 0,
+            src_w: buffer.width,
+            src_h: buffer.height,
+        };
+        Plane { meta, fds: vec![buffer.fd().try_clone().unwrap()] }
+    }
+
+    /// Fills `buffer` with `color` and with bars that lie further right for each
+    /// `step`.
+    fn paint(compositor: &mut Compositor, buffer: &Buffer, color: [f32; 4], step: u32) {
+        let texture = compositor.import(plane(buffer, (0, 0))).unwrap();
+        let (width, height) = (buffer.width as i32, buffer.height as i32);
+        // SAFETY: the context of the compositor is current, and what is bound
+        // here is bound back or deleted before the end.
+        unsafe {
+            let mut framebuffer = 0;
+            glGenFramebuffers(1, &mut framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            assert_eq!(glCheckFramebufferStatus(GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+            glViewport(0, 0, width, height);
+            glClearColor(color[0], color[1], color[2], color[3]);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            for bar in 0..12 {
+                let shade = bar as f32 / 12.0;
+                glScissor((bar * width / 12 + step as i32 * width / 48) % width, bar * height / 12, width / 24, height / 12);
+                glClearColor(shade * color[3], (1.0 - shade) * color[3], 0.5 * color[3], color[3]);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_FRAMEBUFFER, compositor.framebuffer);
+            glViewport(0, 0, compositor.size.0 as i32, compositor.size.1 as i32);
+            glDeleteFramebuffers(1, &framebuffer);
+        }
+    }
+
+    /// The time this thread has had the processor.
+    fn busy() -> Duration {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the call fills in the one struct.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    /// The time the graphics card has drawn, and done other work, for this
+    /// process, where the driver says so, as Intel's does.
+    fn card_busy() -> [Duration; 2] {
+        let mut clients = std::collections::BTreeMap::new();
+        for file in std::fs::read_dir("/proc/self/fdinfo").into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            let Some(client) = text.lines().find_map(|line| line.strip_prefix("drm-client-id:")) else { continue };
+            let used = |drawing: bool| -> u64 {
+                let engines = text.lines().filter(|line| line.starts_with("drm-engine-") && line.ends_with(" ns") && line.starts_with("drm-engine-render:") == drawing);
+                engines.filter_map(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()
+            };
+            clients.insert(client.trim().to_string(), [used(true), used(false)]);
+        }
+        [0, 1].map(|part| Duration::from_nanos(clients.values().map(|used| used[part]).sum()))
+    }
+
+    /// Draws a made-up picture that moves, with a cursor and the input overlay
+    /// over it, and encodes it on the card in `NVR_TEST_CARD`, such as
+    /// `/dev/dri/card1`. Writes the video to `NVR_TEST_FILE`, and says what a
+    /// frame took.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_moving_picture_is_drawn_and_encoded() {
+        let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
+        let (screen, fps, frames) = ((1920, 1080), 60, 300);
+        let known = Card::new(&card);
+        let size = video_size(screen, known.is_integrated());
+        let mut compositor = Compositor::new(&card, screen, size).unwrap();
+        let mut encoder = Encoder::new(&Config::default(), &known, &compositor, fps).unwrap();
+
+        const XR24: u32 = u32::from_le_bytes(*b"XR24");
+        const AR24: u32 = u32::from_le_bytes(*b"AR24");
+        let device = Gbm::load().unwrap().device(std::fs::metadata(&card).unwrap().rdev()).unwrap();
+        // A game that takes turns with a few buffers.
+        let pictures: Vec<Buffer> = (0..4).map(|_| device.buffer(screen.0, screen.1, XR24, &[]).unwrap()).collect();
+        for (step, picture) in pictures.iter().enumerate() {
+            paint(&mut compositor, picture, [0.1, 0.2, 0.4, 1.0], step as u32);
+        }
+        let cursor = device.buffer(64, 64, AR24, &[]).unwrap();
+        paint(&mut compositor, &cursor, [0.5, 0.25, 0.0, 0.5], 0);
+
+        let setting = InputOverlay { position: [2, 97], colors: Colors::STANDARD, own_track: false, layout: Ok(Arc::new(Layout::built_in())) };
+        let mut inputs = Overlay::new(size.0, size.1);
+        assert_eq!(inputs.follow(Some(&setting), |_| Ok(Nobody(Mutex::default()))), None);
+
+        let mut packets = Vec::new();
+        let mut sink = |pts: i64, key: bool, data: &[u8]| packets.push(Packet { time_us: pts * 1_000_000 / fps as i64, pts, duration: 1, key, data: Arc::from(data) });
+        // The processor time of drawing, of the overlay and of encoding.
+        let mut parts = [Duration::ZERO; 3];
+        let (start, card_before) = (Instant::now(), card_busy());
+        for frame in 0..frames {
+            // As a recording does it, unless the test is to go as fast as it can.
+            if std::env::var_os("NVR_TEST_AT_ONCE").is_none() {
+                std::thread::sleep((Duration::from_secs(1) * frame / fps).saturating_sub(start.elapsed()));
+            }
+            let mut last = busy();
+            let mut part = |part: usize| parts[part] += busy() - std::mem::replace(&mut last, busy());
+            let at = ((frame * 8 % 1800) as i32, (frame * 4 % 1000) as i32);
+            compositor.draw(vec![plane(&pictures[frame as usize % pictures.len()], (0, 0)), plane(&cursor, at)]).unwrap();
+            part(0);
+            // W for a while, then the left button with it, and a mouse that
+            // moves all the time.
+            let held = [(17, 20..120), (0x110, 60..200)].into_iter().filter(|(_, during)| during.contains(&frame)).filter_map(|(code, _)| bit(code)).sum();
+            let shown = Shown { inputs: held, motion: [(frame % 100) as i8 - 50, (frame % 60) as i8 - 30] };
+            inputs.lay(&mut compositor, setting.position, setting.colors, Some(shown));
+            part(1);
+            encoder.encode(Some(&mut compositor), frame.into(), &mut sink).unwrap();
+            part(2);
+        }
+        let (took, busy, card) = (start.elapsed(), parts.map(|part| part / frames), card_busy());
+        let [drawing, other] = [0, 1].map(|part| (card[part] - card_before[part]) / frames);
+        // The pictures that the card was still drawing.
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(5));
+            encoder.encode(None, 0, &mut sink).unwrap();
+        }
+        let bytes: usize = packets.iter().map(|packet| packet.data.len()).sum();
+        eprintln!("{frames} frames in {took:?}. Processor for each: {busy:?} to draw, for the overlay and to encode. Card: {drawing:?} to draw and {other:?} for the rest. {} packets, {bytes} bytes", packets.len());
+        assert!(packets.len() as u32 + 8 > frames, "only {} packets", packets.len());
+        if let Ok(file) = std::env::var("NVR_TEST_FILE") {
+            let mut writer = Writer::open(&packets[0], &encoder.params().unwrap(), fps, &[], Path::new(&file), false).unwrap();
+            packets.iter().for_each(|packet| writer.video(packet).unwrap());
+            writer.finish().unwrap();
+        }
+    }
+
+    /// Keeps the card in `NVR_TEST_CARD` as busy as a heavy game does, for
+    /// `NVR_TEST_SECONDS`, and says how many pictures it drew in each.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_card_is_kept_busy() {
+        let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
+        let seconds = std::env::var("NVR_TEST_SECONDS").ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(10);
+        let compositor = Compositor::new(&card, (1920, 1080), (1920, 1080)).unwrap();
+        // SAFETY: the context of the compositor is current on this thread.
+        unsafe {
+            let mut texture = 0;
+            glGenTextures(1, &mut texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1920, 1080, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
+            smooth_texture();
+            compositor.place((1, 1), (0.0, 0.0), (1.0, 1.0));
+            glUniform4f(compositor.src, 0.0, 0.0, 1.0, 1.0);
+            glUniform1f(compositor.opaque, 0.0);
+            glEnable(GL_BLEND);
+            let picture = |layers: u32| {
+                (0..layers).for_each(|_| glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
+                let fence = Fence(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+                glFlush();
+                assert!(fence.passed(Duration::from_secs(5)));
+            };
+            // As many layers as make about 60 pictures a second.
+            let start = Instant::now();
+            (0..20).for_each(|_| picture(20));
+            let layers = (20.0 / 60.0 / (start.elapsed().as_secs_f64() / 20.0)).round().max(1.0) as u32;
+            eprintln!("{layers} layers a picture");
+            for second in 0..seconds {
+                let (start, mut pictures) = (Instant::now(), 0);
+                while start.elapsed() < Duration::from_secs(1) {
+                    picture(layers);
+                    pictures += 1;
+                }
+                eprintln!("second {second}: {pictures} pictures");
+            }
+            glDeleteTextures(1, &texture);
+        }
+    }
 
     #[test]
     fn alpha_formats_are_recognised() {
