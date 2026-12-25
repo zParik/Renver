@@ -13,6 +13,7 @@ use crate::cuda::Cuda;
 use crate::ffi::{self, check};
 use crate::gl::{Compositor, Fence, GL_TEXTURE_2D, Memory};
 use crate::mux::CodecParams;
+use nvr_core::still::Keys;
 
 /// Seconds between keyframes. A clip can be up to this much longer than asked.
 const KEYFRAME_INTERVAL_SECS: u32 = 2;
@@ -40,6 +41,7 @@ pub struct Encoder {
     packet: *mut ffi::AVPacket,
     /// Pictures of VA-API that are being drawn, the oldest first.
     waiting: VecDeque<(*mut ffi::AVFrame, Fence)>,
+    keys: Keys,
     way: Way,
 }
 
@@ -73,7 +75,7 @@ impl Encoder {
             // Same byte order as the GL_RGBA8 capture texture. NVENC converts
             // it to YUV on the GPU.
             encoder.make_frames(ffi::AV_PIX_FMT_CUDA, ffi::AV_PIX_FMT_RGB0, compositor.size(), 0)?;
-            encoder.open("nvenc", config, compositor.size(), fps, &[(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr")])?;
+            encoder.open("nvenc", config, compositor.size(), fps, &[(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr"), (c"forced-idr", c"1")])?;
             let texture = cuda.register_texture(context, compositor.texture(), GL_TEXTURE_2D)?;
             encoder.way = Way::Cuda { cuda, context, texture };
         }
@@ -99,7 +101,7 @@ impl Encoder {
     }
 
     fn empty() -> Self {
-        Self { context: ptr::null_mut(), frames: ptr::null_mut(), device: ptr::null_mut(), packet: ptr::null_mut(), waiting: VecDeque::new(), way: Way::Vaapi }
+        Self { context: ptr::null_mut(), frames: ptr::null_mut(), device: ptr::null_mut(), packet: ptr::null_mut(), waiting: VecDeque::new(), keys: Keys::default(), way: Way::Vaapi }
     }
 
     /// Gets memory for `count` pictures on the card, or as it goes for 0.
@@ -149,6 +151,7 @@ impl Encoder {
             (*context).hw_frames_ctx = ffi::av_buffer_ref(self.frames);
             (*context).gop_size = (fps * KEYFRAME_INTERVAL_SECS) as i32;
             (*context).max_b_frames = 0;
+            self.keys = Keys::new((*context).gop_size.into());
             (*context).bit_rate = bit_rate;
             (*context).rc_max_rate = bit_rate * 3 / 2;
             (*context).rc_buffer_size = (bit_rate * 2).min(i32::MAX as i64) as i32;
@@ -177,15 +180,20 @@ impl Encoder {
 
     /// Encodes what `compositor` holds as frame number `pts` and hands every
     /// finished packet to `sink`. That can be packets of earlier frames.
-    pub fn encode(&mut self, compositor: &mut Compositor, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+    /// Without a compositor the frame is spared, and only earlier ones go on.
+    pub fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
         // SAFETY: the frame comes from this encoder's own pool, so its buffer
         // has the size the copy assumes. Packets are only read while valid, and
         // a frame is freed once, by `send` or here.
         unsafe {
+            let Some(compositor) = compositor else { return self.send_drawn(&mut sink) };
             let mut frame = ffi::av_frame_alloc();
             let drawn = (|| {
                 check(ffi::av_hwframe_get_buffer(self.frames, frame, 0), "cannot get a GPU frame")?;
                 (*frame).pts = pts;
+                if self.keys.is_due(pts) {
+                    (*frame).pict_type = ffi::AV_PICTURE_TYPE_I;
+                }
                 match &self.way {
                     Way::Cuda { cuda, context, texture } => cuda.copy_texture(
                         *context,
@@ -208,6 +216,17 @@ impl Encoder {
                     return Err(error);
                 }
             }
+            self.send_drawn(&mut sink)
+        }
+    }
+
+    /// Encodes the pictures that the graphics card has finished.
+    ///
+    /// # Safety
+    /// As for `send`, whose frames come from `waiting`.
+    unsafe fn send_drawn(&mut self, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        // SAFETY: a frame in `waiting` is in no other place.
+        unsafe {
             // The encoder may only start on a frame once all of it is drawn.
             while let Some((_, fence)) = self.waiting.front() {
                 let full = self.waiting.len() > WAITING;
@@ -218,7 +237,7 @@ impl Encoder {
                     break;
                 }
                 if let Some((frame, _)) = self.waiting.pop_front() {
-                    self.send(frame, &mut sink)?;
+                    self.send(frame, sink)?;
                 }
             }
             Ok(())
@@ -235,7 +254,13 @@ impl Encoder {
             let sent = check(ffi::avcodec_send_frame(self.context, frame), "encoder rejected a frame");
             ffi::av_frame_free(&mut frame);
             sent?;
-            ffi::drain(self.context, self.packet, "encoder failed", |packet, data| sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data))
+            ffi::drain(self.context, self.packet, "encoder failed", |packet, data| {
+                let key = packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0;
+                if key {
+                    self.keys.came(packet.pts);
+                }
+                sink(packet.pts, key, data)
+            })
         }
     }
 }

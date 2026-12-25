@@ -19,7 +19,9 @@ use crate::mux::CodecParams;
 use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::size::video_size;
+use crate::toplevel::WindowCapture;
 use crate::window::{self, Tracker, Watcher};
+use nvr_core::still::Still;
 
 /// What the video thread reports once it is recording.
 pub struct VideoInfo {
@@ -129,6 +131,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     let mut recorded = window::Source::Screen;
     let mut last_tick = -1i64;
     let mut inputs = nvr_core::inputs::Overlay::new(size.0, size.1);
+    let mut still = Still::new(fps, false);
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -159,7 +162,25 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 None => None,
             };
             let mut source = tracker.source(elapsed, one_window, broken.as_ref(), picture.is_some(), wait);
-            if let (window::Source::Window, Some(plane)) = (&source, picture)
+            let overlay = shared.input_overlay.lock().unwrap().clone();
+            let problem = inputs.follow(overlay.as_ref(), inputs::Reader::start);
+            // The picture of a window is from a moment ago, and the overlay
+            // shows what was held then.
+            let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
+            let mut shown = overlay.as_ref().filter(|_| source != window::Source::Waiting).and_then(|_| inputs.shown(taken));
+            // Only a window says when it has a new picture. A buffer of the
+            // screen can hold one without a sign: a game that takes turns with
+            // two shows the same one in every second frame of its own.
+            let mut spared = match source {
+                window::Source::Window => {
+                    let news = overlay.as_ref().is_some_and(|overlay| !overlay.own_track && inputs.is_news(shown, overlay.colors));
+                    let new = windows.as_ref().is_some_and(WindowCapture::is_new);
+                    still.spares(tick, new || news || source != recorded)
+                }
+                window::Source::Waiting => still.spares(tick, source != recorded),
+                _ => false,
+            };
+            if let (window::Source::Window, Some(plane), false) = (&source, picture, spared)
                 && let Err(error) = compositor.draw(vec![plane])
             {
                 (windows, watcher, broken) = (None, None, Some(format!("the graphics driver cannot read the window's buffer: {error}").into()));
@@ -171,31 +192,27 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             match (&source, &mut screen) {
                 (window::Source::Window, _) => {}
                 (window::Source::Waiting, _) => {
-                    compositor.draw(Vec::new())?;
+                    if !spared {
+                        compositor.draw(Vec::new())?;
+                    }
                     drawn = false;
                 }
                 (_, Screen::Kms(capture)) => {
                     let planes = capture.frame()?;
                     // Nothing on screen (monitor asleep): repeat the last picture.
                     drawn = !planes.is_empty();
+                    spared = still.spares(tick, drawn || source != recorded);
                     if drawn {
                         compositor.draw(planes)?;
                     }
                 }
                 (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
             }
-            let overlay = shared.input_overlay.lock().unwrap().clone();
-            let problem = inputs.follow(overlay.as_ref(), inputs::Reader::start);
-            let mut shown = None;
-            if let (Some(overlay), true) = (&overlay, drawn) {
-                // The picture of a window is from a moment ago, and the overlay
-                // shows what was held then.
-                let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
-                if overlay.own_track {
-                    shown = inputs.shown(taken);
-                } else {
-                    inputs.draw(&mut compositor, overlay.position, overlay.colors, taken);
+            if let Some(overlay) = overlay.as_ref().filter(|overlay| !overlay.own_track) {
+                if drawn && !spared {
+                    inputs.lay(&mut compositor, overlay.position, overlay.colors, shown);
                 }
+                shown = None;
             }
             // A frame without a new picture shows what the last one did.
             if drawn || overlay.is_none() {
@@ -214,7 +231,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 *shared.source.lock().unwrap() = source.clone();
                 recorded = source;
             }
-            encoder.encode(&mut compositor, tick, |pts, key, data| {
+            encoder.encode((!spared).then_some(&mut compositor), tick, |pts, key, data| {
                 let packet = Packet { time_us: pts * 1_000_000 / fps as i64, pts, duration: 1, key, data: Arc::from(data) };
                 shared.ring.lock().unwrap().push_video(packet);
             })

@@ -25,6 +25,7 @@ use crate::ring::Packet;
 use crate::scale::{Scaler, clip_size};
 use crate::size::video_size;
 use crate::window::choose;
+use nvr_core::still::Still;
 
 /// How often the game's windows are looked through.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
@@ -390,7 +391,9 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
     let mut health = Health::default();
     let mut inputs = nvr_core::inputs::Overlay::new(scaler.size.0, scaler.size.1);
     let mut told = false;
-    let mut last_encoded = i64::MIN / 2;
+    // Graphics that are a part of the processor do nothing twice, as the game
+    // needs them. Others keep a steady frame rate while the picture moves.
+    let mut still = Still::new(fps, source.gpu.integrated);
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -437,12 +440,9 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
             scaler.forget_failure();
         }
         note_problem(shared, problem);
-        // Graphics that are a part of the processor do nothing twice, as the
-        // game needs them. A player shows the last frame until the next one.
-        let spared = source.gpu.integrated && !is_new && !scaler.relaid && tick - last_encoded < i64::from(fps) / 4;
+        let spared = still.spares(tick, is_new || scaler.relaid);
         shared.ring.lock().unwrap().push_inputs(tick * 1_000_000 / i64::from(fps), shown);
         if !spared {
-            last_encoded = tick;
             encoder.encode(
                 tick,
                 |frame| match &picture {

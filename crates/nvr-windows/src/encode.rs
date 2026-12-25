@@ -14,6 +14,7 @@ use crate::ffi::{self, check};
 use crate::gpu::{Gpu, Kind};
 use crate::mux::CodecParams;
 use crate::scale::Nv12;
+use nvr_core::still::Keys;
 
 /// As on Linux: a clip starts at a key frame, so this is how much longer than
 /// asked for it can get.
@@ -124,7 +125,7 @@ impl Context {
 /// The name of an encoder in FFmpeg and the options that are its own.
 fn encoder(kind: Kind, codec: &str) -> (String, Vec<(&'static CStr, &'static CStr)>) {
     match kind {
-        Kind::Nvidia => (format!("{codec}_nvenc"), vec![(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr")]),
+        Kind::Nvidia => (format!("{codec}_nvenc"), vec![(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr"), (c"forced-idr", c"1")]),
         Kind::Amd => {
             let mut options = vec![(c"usage", c"transcoding"), (c"quality", c"balanced"), (c"rc", c"vbr_peak"), (c"forced_idr", c"1")];
             // These encoders do not look at `max_b_frames` of the context;
@@ -136,7 +137,7 @@ fn encoder(kind: Kind, codec: &str) -> (String, Vec<(&'static CStr, &'static CSt
             (format!("{codec}_amf"), options)
         }
         Kind::Intel => (format!("{codec}_qsv"), vec![(c"preset", c"veryfast"), (c"async_depth", c"2"), (c"forced_idr", c"1")]),
-        Kind::Software => ("libx264".to_string(), vec![(c"preset", c"ultrafast"), (c"tune", c"zerolatency")]),
+        Kind::Software => ("libx264".to_string(), vec![(c"preset", c"ultrafast"), (c"tune", c"zerolatency"), (c"forced-idr", c"1")]),
     }
 }
 
@@ -245,9 +246,7 @@ pub struct Encoder {
     target: Target,
     gpu: Gpu,
     size: (u32, u32),
-    /// Frames from one key frame to the next, and the number of the last one.
-    interval: i64,
-    last_key: i64,
+    keys: Keys,
     /// What FFmpeg calls the encoder, for messages.
     name: String,
 }
@@ -322,7 +321,7 @@ impl Encoder {
             Kind::Nvidia | Kind::Amd | Kind::Intel => check(code, "it does not open").map_err(|error| not_started(&name, error))?,
             Kind::Software => check(code, &format!("cannot start the {name} encoder"))?,
         };
-        Ok(Self { context, packet, target, gpu: gpu.clone(), size, interval: i64::from(fps * KEYFRAME_INTERVAL_SECS), last_key: 0, name })
+        Ok(Self { context, packet, target, gpu: gpu.clone(), size, keys: Keys::new(i64::from(fps * KEYFRAME_INTERVAL_SECS)), name })
     }
 
     pub fn params(&self) -> Result<CodecParams, String> {
@@ -387,13 +386,8 @@ impl Encoder {
         // own to what it keeps. A packet is only read before its unref.
         unsafe {
             (*frame.0).pts = pts;
-            // The encoder counts frames, and some may have been spared. Then
-            // the next key frame would come late, and clips start at one.
-            if pts - self.last_key >= self.interval {
-                self.last_key = pts;
-                if self.gpu.integrated {
-                    (*frame.0).pict_type = ffi::AV_PICTURE_TYPE_I;
-                }
+            if self.keys.is_due(pts) {
+                (*frame.0).pict_type = ffi::AV_PICTURE_TYPE_I;
             }
             check(ffi::avcodec_send_frame(self.context.0, frame.0), &format!("the {} encoder rejected a frame", self.name))?;
             loop {
@@ -404,7 +398,11 @@ impl Encoder {
                 check(code, &format!("the {} encoder failed", self.name))?;
                 let packet = &*self.packet.0;
                 let data = std::slice::from_raw_parts(packet.data, packet.size as usize);
-                sink(packet.pts, packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0, data);
+                let key = packet.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0;
+                if key {
+                    self.keys.came(packet.pts);
+                }
+                sink(packet.pts, key, data);
                 ffi::av_packet_unref(self.packet.0);
             }
         }

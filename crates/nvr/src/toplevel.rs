@@ -226,6 +226,7 @@ pub struct WindowCapture {
     gbm: Gbm,
     device: Option<Device>,
     session: Option<Session>,
+    is_new: bool,
     /// No session starts before this time.
     retry_at: Instant,
 }
@@ -252,7 +253,7 @@ impl WindowCapture {
         let gbm = Gbm::load()?;
         let mut state = State::default();
         queue.roundtrip(&mut state).map_err(broken)?;
-        Ok(Self { queue, handle, state, names, sources, manager, dmabuf, gbm, device: None, session: None, retry_at: Instant::now() })
+        Ok(Self { queue, handle, state, names, sources, manager, dmabuf, gbm, device: None, session: None, is_new: false, retry_at: Instant::now() })
     }
 
     /// Takes what the compositor has sent, without waiting for more.
@@ -315,11 +316,18 @@ impl WindowCapture {
         self.session.as_ref().and_then(|session| session.taken)
     }
 
+    /// Whether the last call of `frame` got a picture that the one before it
+    /// did not have.
+    pub fn is_new(&self) -> bool {
+        self.is_new
+    }
+
     /// Follows `window`, or no window, and returns the newest finished
     /// picture of it. Never waits: a window with nothing new keeps its last
     /// picture. An error means that one window cannot be recorded here.
     pub fn frame(&mut self, window: Option<u64>) -> Result<Option<&Buffer>, String> {
         self.pump()?;
+        self.is_new = false;
         if self.state.refusals >= MAX_REFUSALS {
             return Err("the compositor does not take the buffers that the graphics driver makes".to_string());
         }
@@ -364,6 +372,7 @@ impl WindowCapture {
                 frame.destroy();
                 if holds_picture {
                     (session.newest, session.kept, session.taken) = (Some(slot), None, self.state.taken.take());
+                    self.is_new = true;
                 }
             }
             if session.pending.is_none() && !session.slots.is_empty() {

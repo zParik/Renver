@@ -179,9 +179,19 @@ impl<R: Reader> Overlay<R> {
     /// Draws the overlay at `position` over the frame that `compositor` holds.
     /// `taken` is as for `shown`.
     pub fn draw(&mut self, compositor: &mut impl Compositor, position: [u8; 2], colors: Colors, taken: Option<Instant>) {
-        let (Some(shown), Some(layout)) = (self.shown(taken), &self.layout) else { return };
+        self.lay(compositor, position, colors, self.shown(taken));
+    }
+
+    /// Whether `shown` differs from what was drawn last.
+    pub fn is_news(&self, shown: Option<Shown>, colors: Colors) -> bool {
+        shown.is_some_and(|shown| self.painted != Some((shown, colors)))
+    }
+
+    /// Draws the overlay as `draw` does, with `shown` in it.
+    pub fn lay(&mut self, compositor: &mut impl Compositor, position: [u8; 2], colors: Colors, shown: Option<Shown>) {
+        let fresh = self.is_news(shown, colors);
+        let (Some(shown), Some(layout)) = (shown, &self.layout) else { return };
         let (width, height) = picture::size(layout, self.frame.1);
-        let fresh = self.painted != Some((shown, colors));
         if fresh {
             let still = self.still.get_or_insert_with(|| picture::Still::new(layout.clone(), self.frame.1, colors));
             still.picture(&mut self.pixels, shown, colors);
