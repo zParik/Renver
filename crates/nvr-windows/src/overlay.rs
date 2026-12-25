@@ -25,7 +25,8 @@ use crate::keys::Combo;
 use crate::session::{Event, State};
 use crate::{displays, log, shell, tray};
 use nvr_core::overlay::{panel, surface};
-use panel::{Daemon, Display, Effect, Info, Panel};
+use nvr_core::voice::{self, Dictation, Microphone, Recording, Told};
+use panel::{Daemon, Display, Effect, Info, Panel, Spoken};
 use surface::{App, Damage, Flow, Frame, Input};
 pub use win32::CLASS;
 
@@ -45,6 +46,9 @@ enum News {
     /// The session has answered a change. With the settings of one that covers
     /// all of them.
     Changed(Option<Box<Config>>, Result<String, String>),
+    /// From the thread that records the phrase, with the number of its
+    /// recording.
+    Phrase(u32, Told),
     Close,
 }
 
@@ -185,6 +189,13 @@ struct Overlay {
     takes_keys: Arc<AtomicBool>,
     /// When the changed settings are written, and which of them.
     apply_at: Option<(Instant, Scope)>,
+    /// What records the phrase. The number tells its messages from those of
+    /// a recording that was stopped.
+    recording: Option<Dictation>,
+    recordings: u32,
+    /// What the phrase is recorded with, and the file that keeps it.
+    microphone: Microphone,
+    phrase: PathBuf,
     /// False when something else is to be in front after the panel.
     returns_focus: bool,
 }
@@ -193,9 +204,30 @@ impl Overlay {
     fn new(front: Option<Front>, state: State, taken: [bool; 2], events: Sender<Event>, news: Receiver<News>, link: Link, takes_keys: Arc<AtomicBool>) -> Self {
         let panel = Panel::new(state.config.clone());
         let displays = displays::list().into_iter().map(|found| found.display).collect();
-        let mut overlay = Self { panel, front, state, taken, displays, target: None, events, news, link, takes_keys, apply_at: None, returns_focus: true };
+        let (recording, microphone, phrase) = (None, crate::voice::capture as Microphone, voice::path());
+        let mut overlay =
+            Self { panel, front, state, taken, displays, target: None, events, news, link, takes_keys, apply_at: None, recording, recordings: 0, microphone, phrase, returns_focus: true };
         overlay.refresh();
+        overlay.show_phrase();
         overlay
+    }
+
+    /// Shows what there is of the phrase that saves a clip, by its file.
+    fn show_phrase(&mut self) {
+        self.panel.set_phrase(Spoken::of(voice::load(&self.phrase)));
+    }
+
+    /// Records the phrase with the microphone. The panel hears of each step.
+    /// The session is asked with each not to save a clip when it hears the
+    /// phrase: it is said to be recorded.
+    fn record_phrase(&mut self) {
+        self.send(Event::Hush);
+        self.recordings += 1;
+        let (link, number) = (self.link.clone(), self.recordings);
+        self.panel.set_phrase(Spoken::Recording(Recording::new().step()));
+        self.recording = Some(Dictation::start(self.microphone, move |told| {
+            link.send(News::Phrase(number, told));
+        }));
     }
 
     fn refresh(&mut self) {
@@ -229,6 +261,25 @@ impl Overlay {
             }
             // Staged settings stay staged, so the panel loses nothing.
             News::Changed(_, Err(error)) => self.panel.set_note(&error, true),
+            // From a recording that was stopped since.
+            News::Phrase(number, _) if number != self.recordings || self.recording.is_none() => {}
+            News::Phrase(_, Told::Step(step)) => {
+                self.send(Event::Hush);
+                self.panel.set_phrase(Spoken::Recording(step));
+            }
+            News::Phrase(_, Told::Takes(takes)) => {
+                self.recording = None;
+                let kept = voice::keep(&self.phrase, &takes);
+                // The session listens for the new phrase from now on.
+                if kept.is_ok() {
+                    self.send(Event::NewPhrase);
+                }
+                self.panel.set_phrase(Spoken::of(kept));
+            }
+            News::Phrase(_, Told::Failed(error)) => {
+                self.recording = None;
+                self.panel.set_phrase(Spoken::Failed(error));
+            }
             News::Close => return Flow::Close,
         }
         Flow::Idle
@@ -278,6 +329,11 @@ impl Overlay {
                     self.panel.set_note(&format!("stopped capturing {name}"), false);
                     self.send(Event::StopCapturing);
                 }
+                Effect::RecordPhrase => self.record_phrase(),
+                Effect::StopPhrase => {
+                    self.recording = None;
+                    self.show_phrase();
+                }
                 Effect::Remember(name) => self.autodetect(&format!("{name} is captured by itself the next time it opens"), true),
                 Effect::Forget(name) => self.autodetect(&format!("{name} is not captured by itself any more"), false),
                 Effect::Report => match shell::open(tray::BUG) {
@@ -311,6 +367,7 @@ impl Overlay {
     /// Sends what still waited to settle. Nobody sees the panel any more, so
     /// from here on the session has to tell the player itself what failed.
     fn finish(&mut self) {
+        self.recording = None;
         self.news = mpsc::channel().1;
         if let Some((_, scope)) = self.apply_at {
             self.apply(scope, false);
@@ -361,6 +418,8 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; 2]) -> (Info, Option
         inputs: Some(true),
         colors: true,
         input_problem: state.input_problem.clone(),
+        voice: true,
+        voice_problem: state.voice_problem.clone(),
         picked: picked.map(|program| program.name.clone()),
         window: below.filter(|_| picked.is_none()).map(|(window, name, _)| (window, name.clone())),
         remembered,
@@ -421,6 +480,7 @@ impl Handle {
                 News::Note(text, problem) => format!("note {text} {problem}"),
                 News::Press(keys) => format!("press {keys}"),
                 News::Changed(..) => "changed".to_string(),
+                News::Phrase(..) => "phrase".to_string(),
                 News::Close => "close".to_string(),
             })
         };
@@ -434,10 +494,10 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver};
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::panel::Effect;
     use super::surface::{App, Flow, Input, Key, KeyPress};
@@ -445,6 +505,7 @@ mod tests {
     use crate::config::{Config, Scope, Track};
     use crate::keys::{Combo, Mods};
     use crate::session::{Event, Recorded, State};
+    use nvr_core::voice::{self, Sound, Trouble};
 
     const PAINT: &str = r"C:\Tools\Paint.exe";
     const OTHER_PAINT: &str = r"D:\Old\Paint.exe";
@@ -473,6 +534,8 @@ mod tests {
             Event::RecordUntilClosed(exe) => format!("record {}", exe.display()),
             Event::StopCapturing => "stop".to_string(),
             Event::CancelCopies => "cancel copies".to_string(),
+            Event::NewPhrase => "new phrase".to_string(),
+            Event::Hush => "hush".to_string(),
             Event::Autodetect(exe, on) => format!("detect {} {on}", exe.display()),
             Event::Change(config, scope, done) => {
                 let _ = done(Ok("settings applied".to_string()));
@@ -480,6 +543,75 @@ mod tests {
             }
         };
         wishes.try_iter().map(word).collect()
+    }
+
+    /// Says something three times, 1.5 s after the start of each 4.5 s, as
+    /// the panel asks for it, and a little slower each time.
+    fn speaker(stop: Arc<AtomicBool>, mut sound: Sound, _: Trouble) -> Result<(), String> {
+        for slower in [1.0, 1.1, 0.9] {
+            let mut take = vec![0.0; voice::RATE * 9 / 2];
+            let mut phase = 0.0f32;
+            // A tone that glides up and down, as speech does.
+            for (index, sample) in take[voice::RATE * 2..voice::RATE * 3].iter_mut().enumerate() {
+                let pitch = 700.0 + 500.0 * (index as f32 / (1200.0 * slower)).sin();
+                phase += std::f32::consts::TAU * pitch / voice::RATE as f32;
+                *sample = 0.3 * phase.sin();
+            }
+            // In blocks, as a microphone gives it.
+            take.chunks(480).for_each(&mut sound);
+        }
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    fn silent(_: Arc<AtomicBool>, _: Sound, _: Trouble) -> Result<(), String> {
+        Err("none is connected".to_string())
+    }
+
+    /// Hears the news until the recording of the phrase has ended.
+    fn recorded_phrase(overlay: &mut Overlay) {
+        let start = Instant::now();
+        while overlay.recording.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(20), "the recording of the phrase did not end");
+            overlay.wake();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn the_phrase_is_recorded_with_the_microphone_and_the_session_hears_of_it() {
+        let folder = std::env::temp_dir().join(format!("renver-overlay-phrase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (mut overlay, wishes) = overlay(None, recorded(PAINT, false, true));
+        (overlay.microphone, overlay.phrase) = (speaker, folder.join("voice-phrase"));
+        overlay.act(vec![Effect::RecordPhrase]);
+        assert!(overlay.recording.is_some());
+        recorded_phrase(&mut overlay);
+        assert!(voice::load(&overlay.phrase).is_ok_and(|phrase| phrase.is_some_and(|phrase| (phrase.secs() - 1.0).abs() < 0.3)));
+        // The session is asked not to listen at the start and with each of
+        // the five steps, and then told of the phrase.
+        assert_eq!(sent(&wishes), [vec!["hush"; 6], vec!["new phrase"]].concat());
+
+        // Without a microphone the phrase that there is stays.
+        overlay.microphone = silent;
+        overlay.act(vec![Effect::RecordPhrase]);
+        recorded_phrase(&mut overlay);
+        assert!(voice::load(&overlay.phrase).is_ok_and(|phrase| phrase.is_some()));
+        assert_eq!(sent(&wishes), ["hush"]);
+
+        // What a stopped recording still says is not heard.
+        overlay.microphone = speaker;
+        overlay.act(vec![Effect::RecordPhrase]);
+        let stopped = overlay.recordings;
+        overlay.act(vec![Effect::StopPhrase]);
+        assert!(overlay.recording.is_none());
+        overlay.link.send(News::Phrase(stopped, voice::Told::Takes(vec![vec![0.0; 16]; 3])));
+        overlay.wake();
+        assert!(voice::load(&overlay.phrase).is_ok_and(|phrase| phrase.is_some_and(|phrase| phrase.secs() > 0.5)));
+        assert!(!sent(&wishes).contains(&"new phrase".to_string()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -495,6 +627,10 @@ mod tests {
         assert_eq!(info.record.as_deref(), Some("always"));
         assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program"]);
         assert_eq!((info.capture, info.picked, info.window), (Some(true), None, Some((0, "Paint".to_string()))));
+        // The phrase that saves a clip is offered, with what the session says of it.
+        assert!(info.voice && info.voice_problem.is_none());
+        state.voice_problem = Some("the microphone cannot be used: none is connected".to_string());
+        assert_eq!(super::info(&state, None, [false; 2]).0.voice_problem, state.voice_problem);
 
         let quiet = State { detail: "Not recording, no game is running".to_string(), config: Config { save_key: String::new(), ..Config::default() }, ..State::default() };
         let (info, _) = super::info(&quiet, None, [false; 2]);

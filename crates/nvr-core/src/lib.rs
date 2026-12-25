@@ -15,3 +15,4 @@ pub mod overlay;
 pub mod ring;
 pub mod size;
 pub mod tools;
+pub mod voice;

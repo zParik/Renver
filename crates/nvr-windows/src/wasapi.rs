@@ -30,7 +30,7 @@ use crate::mux::AUDIO_SAMPLE_RATE;
 use crate::video::Apartment;
 
 const RATE: i64 = AUDIO_SAMPLE_RATE as i64;
-const CHANNELS: usize = 2;
+pub(crate) const CHANNELS: usize = 2;
 
 /// The counter's times are given in units of 100 ns.
 const TICKS: i64 = 10_000_000;

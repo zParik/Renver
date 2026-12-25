@@ -6,11 +6,12 @@
 use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
-use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Theme, Track};
+use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Strictness, Theme, Track};
 use crate::hotkeys::Action;
 use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
+use crate::voice::{Phrase, Step, TAKES};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
@@ -89,6 +90,12 @@ pub enum Control {
     Encoder(Encoder),
     /// Keep the clip itself beside its small copy, or not.
     Original(bool),
+    /// The phrase that saves a clip off or on.
+    Voice(bool),
+    /// Record that phrase, or stop recording it.
+    Phrase,
+    /// How near to the phrase the sound has to come.
+    Strictness(Strictness),
     Key(Action),
     /// Apply the staged settings: recording starts over.
     Apply,
@@ -183,6 +190,9 @@ pub enum Stop {
     Size,
     Encoder,
     Original,
+    Voice,
+    Phrase,
+    Strictness,
     Key(Action),
     Apply,
     Discard,
@@ -197,7 +207,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 34] = [
+const STOPS: [Stop; 37] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -222,6 +232,9 @@ const STOPS: [Stop; 34] = [
     Stop::Color(Shade::Idle),
     Stop::Color(Shade::Letter),
     Stop::Color(Shade::Mouse),
+    Stop::Voice,
+    Stop::Phrase,
+    Stop::Strictness,
     Stop::Compress,
     Stop::Size,
     Stop::Encoder,
@@ -252,6 +265,12 @@ const BACK: &str = "Back";
 const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
+/// What the phrase that saves a clip is for, beside its switch.
+const VOICE: &str = "Say your phrase to save a clip. Renver uses the microphone for it while it records.";
+/// What the strictness changes, beside its choices.
+const STRICTNESS: &str = "Strict saves fewer clips by mistake. Loose misses the phrase less often.";
+/// A phrase shorter than this many seconds is told to be short.
+const SHORT_PHRASE: f32 = 0.6;
 /// The line the settings panel shows under its Record row for the `source`
 /// value of an `info` reply, and whether that source is a fallback. Each fits
 /// on one line of the panel.
@@ -298,7 +317,36 @@ pub enum Effect {
     Release,
     /// Open the page where bugs are reported.
     Report,
+    /// Record the phrase that saves a clip with the microphone, and tell the
+    /// panel of each step with `Panel::set_phrase`.
+    RecordPhrase,
+    /// Stop recording it, and tell the panel what there is of the phrase.
+    StopPhrase,
     Close,
+}
+
+/// What there is of the phrase that saves a clip.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spoken {
+    /// None is recorded yet.
+    Missing,
+    /// One is recorded and lasts this many seconds.
+    Kept(f32),
+    /// One is being recorded, and this is what the user is asked for.
+    Recording(Step),
+    /// It cannot be recorded or read, and why.
+    Failed(String),
+}
+
+impl Spoken {
+    /// What reading the file of the phrase came to.
+    pub fn of(read: Result<Option<Phrase>, String>) -> Self {
+        match read {
+            Ok(Some(phrase)) => Self::Kept(phrase.secs()),
+            Ok(None) => Self::Missing,
+            Err(error) => Self::Failed(error),
+        }
+    }
 }
 
 /// A display that can be recorded.
@@ -371,6 +419,10 @@ pub struct Info {
     /// Whether that window, or the picked one, is captured by itself the
     /// next time. Not said by an older daemon and for a window without a name.
     pub remembered: Option<bool>,
+    /// The daemon knows the phrase that saves a clip.
+    pub voice: bool,
+    /// Why it does not listen for the phrase although that is on.
+    pub voice_problem: Option<String>,
 }
 
 impl Info {
@@ -404,6 +456,8 @@ impl Info {
                 Some(("picked", value)) => info.picked = Some(value.to_string()),
                 Some(("window", value)) => info.window = value.split_once(' ').and_then(|(id, name)| Some((u64::from_str_radix(id, 16).ok()?, name.to_string()))),
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
+                Some(("voice", _)) => info.voice = true,
+                Some(("voice_problem", value)) => info.voice_problem = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -621,6 +675,17 @@ impl Sketch<'_> {
         self.scene.stops.push((stop, rect));
     }
 
+    /// Small text in up to two lines to the right of a control at `y`, from
+    /// `x` on. Each of `texts` starts a line.
+    fn beside(&mut self, x: f32, y: f32, texts: &[(&str, Color)]) {
+        let width = WIDTH - PAD - x;
+        let lines: Vec<(String, Color)> = texts.iter().flat_map(|(text, color)| self.fonts.wrap(Face::Regular, 13.0, text, width, 3 - texts.len()).into_iter().map(|line| (line, *color))).collect();
+        for (line, (text, color)) in lines.iter().enumerate() {
+            let middle = y + CONTROL / 2.0 + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
+            self.text(Face::Regular, 13.0, x, middle, *color, text);
+        }
+    }
+
     /// Small text in up to three lines below `y`. Returns where it ends.
     fn note(&mut self, x: f32, mut y: f32, width: f32, color: Color, text: &str) -> f32 {
         for line in self.fonts.wrap(Face::Regular, 13.0, text, width, 3) {
@@ -712,6 +777,8 @@ pub struct Panel {
     more: bool,
     /// The hotkey that waits for the user to press its new keys.
     capture: Option<Action>,
+    /// What there is of the phrase that saves a clip.
+    phrase: Spoken,
     daemon: Daemon,
     /// What the last action led to, and whether that is a problem.
     note: Option<(String, bool)>,
@@ -737,6 +804,7 @@ impl Panel {
             drag: None,
             more: false,
             capture: None,
+            phrase: Spoken::Missing,
             daemon: Daemon::Unknown,
             note: None,
             stale: true,
@@ -759,6 +827,12 @@ impl Panel {
     pub fn resize(&mut self, width: f32, height: f32) {
         self.surface = (width, height);
         self.stale = true;
+    }
+
+    /// Says what there is of the phrase that saves a clip.
+    pub fn set_phrase(&mut self, phrase: Spoken) {
+        self.phrase = phrase;
+        self.rebuild();
     }
 
     pub fn set_daemon(&mut self, daemon: Daemon) {
@@ -789,6 +863,7 @@ impl Panel {
             self.focus = Some(match stop {
                 Stop::Record | Stop::Display => Stop::Length,
                 Stop::Cancel => Stop::Close,
+                _ if self.more => Stop::More,
                 _ => Stop::Key(Action::Save),
             });
         }
@@ -895,6 +970,36 @@ impl Panel {
             Daemon::Running(info) => (!info.compress).then_some(COMPRESS_MISSING),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
+        }
+    }
+
+    /// Why the phrase that saves a clip cannot be turned on, if it cannot. A
+    /// daemon from before it does not read a config file that names it.
+    fn voice_hint(&self) -> Option<&'static str> {
+        match &self.daemon {
+            Daemon::Running(info) => (!info.voice).then_some(DAEMON_OLD),
+            Daemon::Unknown => Some(""),
+            Daemon::NotRunning => None,
+        }
+    }
+
+    /// True while the settings of the phrase are shown.
+    fn voices(&self) -> bool {
+        self.config.voice_clip && self.voice_hint().is_none()
+    }
+
+    /// The button that records the phrase, and the lines beside it.
+    fn phrase_texts(&self) -> (&'static str, Vec<(String, Color)>) {
+        let take = |take: &usize, ask: &str| format!("Take {take} of {TAKES}. {ask}");
+        match &self.phrase {
+            Spoken::Missing => ("Record phrase", vec![("Record a phrase to use this.".to_string(), PALE_PINK)]),
+            Spoken::Kept(secs) if *secs < SHORT_PHRASE => ("Record again", vec![(format!("Recorded, {secs:.1} s long. A longer phrase saves fewer clips by mistake."), GREY)]),
+            Spoken::Kept(secs) => ("Record again", vec![(format!("Recorded, {secs:.1} s long."), GREY)]),
+            Spoken::Recording(Step::Ready { take: number, refused: None }) => ("Cancel", vec![(take(number, "Get ready."), WHITE)]),
+            Spoken::Recording(Step::Ready { take: number, refused: Some(why) }) => ("Cancel", vec![(take(number, "Get ready."), WHITE), (format!("The last take did not count: {why}."), PALE_PINK)]),
+            Spoken::Recording(Step::Speak { take: number }) => ("Cancel", vec![(take(number, "Say the phrase now."), WHITE)]),
+            Spoken::Recording(Step::Done) => ("Cancel", vec![("Recorded.".to_string(), WHITE)]),
+            Spoken::Failed(why) => ("Record phrase", vec![(format!("{}.", capitalized(why)), PALE_PINK)]),
         }
     }
 
@@ -1211,14 +1316,10 @@ impl Panel {
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
         y += 1.0 + 24.0;
 
-        y = if self.more {
-            // As tall as the settings, so that the button stays below the
-            // pointer.
-            let mut unseen = Sketch { fonts, scene: Scene::default(), hover: None, side: PAD };
-            self.compose_more(&mut sketch, y).max(self.compose_settings(&mut unseen, y))
-        } else {
-            self.compose_settings(&mut sketch, y)
-        };
+        // Both pages are as tall as the taller of them, so that the button
+        // which changes the page stays below the pointer.
+        let mut unseen = Sketch { fonts, scene: Scene::default(), hover: None, side: PAD };
+        y = if self.more { self.compose_more(&mut sketch, y).max(self.compose_settings(&mut unseen, y)) } else { self.compose_settings(&mut sketch, y).max(self.compose_more(&mut unseen, y)) };
 
         y += 10.0;
         sketch.pill(Rect::new(PAD, y, wide, 1.0), LINE);
@@ -1542,8 +1643,69 @@ impl Panel {
     }
 
     /// The page with more options below `top`: the colours of the input
-    /// overlay. Returns where it ends.
+    /// overlay, and the phrase that saves a clip. Returns where it ends.
     fn compose_more(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let y = self.compose_colors(sketch, top);
+        self.compose_voice(sketch, y)
+    }
+
+    /// The phrase that saves a clip, below `top`. Returns where it ends.
+    fn compose_voice(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let mut y = top;
+        sketch.label(y, "Clip by voice");
+        if let Some(why) = self.voice_hint() {
+            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
+            return y + ROW;
+        }
+        // Where the text beside a control starts.
+        let after = |sketch: &Sketch, stop: Stop| sketch.scene.stop(stop).map_or(COLUMN, |rect| rect.right() + 16.0);
+        sketch.plain_choices(y, Stop::Voice, Control::Voice, self.config.voice_clip, [(false, "Off"), (true, "On")]);
+        // Why the daemon does not listen. The row of the phrase says it
+        // already when the panel found the same.
+        let problem = match &self.daemon {
+            Daemon::Running(info) if self.config.voice_clip && !matches!(self.phrase, Spoken::Failed(_)) => {
+                info.voice_problem.as_deref().map(|why| format!("{}.", capitalized(why)))
+            }
+            _ => None,
+        };
+        let x = after(sketch, Stop::Voice);
+        match &problem {
+            Some(problem) => sketch.beside(x, y, &[(problem, PALE_PINK)]),
+            None => sketch.beside(x, y, &[(VOICE, GREY)]),
+        }
+        y += ROW;
+        if !self.voices() {
+            return y;
+        }
+
+        sketch.label(y, "Phrase");
+        let (label, texts) = self.phrase_texts();
+        let button = Rect::new(COLUMN, y, self.fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
+        sketch.button(Stop::Phrase, Control::Phrase, button, label);
+        let mut x = button.right() + 16.0;
+        // Lit while the phrase is to be said, like the light of a recording.
+        if let Spoken::Recording(step) = &self.phrase {
+            let light = Rect::new(x, button.middle() - 5.0, 10.0, 10.0);
+            match step {
+                Step::Speak { .. } => sketch.pill(light, PINK),
+                _ => sketch.ring(light, 2.0, WHITE),
+            }
+            x += 20.0;
+        }
+        let texts: Vec<(&str, Color)> = texts.iter().map(|(text, color)| (text.as_str(), *color)).collect();
+        sketch.beside(x, y, &texts);
+        y += ROW;
+
+        sketch.label(y, "Strictness");
+        let label = |strictness: Strictness| (strictness, capitalized(strictness.key()));
+        sketch.plain_choices(y, Stop::Strictness, Control::Strictness, self.config.voice_clip_strictness, Strictness::ALL.map(label));
+        let x = after(sketch, Stop::Strictness);
+        sketch.beside(x, y, &[(STRICTNESS, GREY)]);
+        y + ROW
+    }
+
+    /// The colours of the input overlay below `top`. Returns where they end.
+    fn compose_colors(&self, sketch: &mut Sketch, top: f32) -> f32 {
         let mut y = top;
         sketch.label(y, "Input overlay");
         if let Some(why) = self.colors_hint() {
@@ -1583,7 +1745,7 @@ impl Panel {
         }
         self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0);
         let note = "Picking a color turns on the custom theme. The config file takes any other color too.";
-        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, note) + 8.0
+        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, note) + 8.0 + ROW - CONTROL
     }
 
     /// Two keys and a mouse button in the colours of the overlay.
@@ -1749,7 +1911,19 @@ impl Panel {
                 self.hover = None;
                 // The button stays in its place, and the focus with it.
                 self.focus = self.focus.filter(|stop| *stop == Stop::More);
+                self.stop_phrase(effects);
             }
+            Control::Voice(on) => {
+                apply_if(change(&mut self.config.voice_clip, on), effects);
+                if !on {
+                    self.stop_phrase(effects);
+                }
+            }
+            Control::Phrase => match self.phrase {
+                Spoken::Recording(_) => effects.push(Effect::StopPhrase),
+                _ => effects.push(Effect::RecordPhrase),
+            },
+            Control::Strictness(strictness) => apply_if(change(&mut self.config.voice_clip_strictness, strictness), effects),
             Control::Compress(on) => apply_if(change(&mut self.config.compress, on), effects),
             Control::Size(size) => apply_if(change(&mut self.config.compress_size_mb, size), effects),
             Control::Encoder(encoder) => apply_if(change(&mut self.config.compress_encoder, encoder), effects),
@@ -1768,6 +1942,13 @@ impl Panel {
             Control::Capture => effects.extend(self.capture_offer().0),
             Control::Next => effects.extend(self.next_offer()),
             Control::Report => effects.push(Effect::Report),
+        }
+    }
+
+    /// Stops recording the phrase when its row goes out of sight.
+    fn stop_phrase(&mut self, effects: &mut Vec<Effect>) {
+        if matches!(self.phrase, Spoken::Recording(_)) {
+            effects.push(Effect::StopPhrase);
         }
     }
 
@@ -1832,6 +2013,8 @@ impl Panel {
             Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
             // "Keep" is on the left.
             Some(Stop::Original) => Some(Control::Original(by < 0)),
+            Some(Stop::Voice) => Some(Control::Voice(by > 0)),
+            Some(Stop::Strictness) => Self::step_choice(&Strictness::ALL, &self.config.voice_clip_strictness, by).map(Control::Strictness),
             _ => None,
         };
         if let Some(control) = neighbour {
@@ -1845,6 +2028,8 @@ impl Panel {
         match stop {
             Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
+            Stop::Voice => self.more && self.voice_hint().is_none(),
+            Stop::Phrase | Stop::Strictness => self.more && self.voices(),
             _ if self.more && !on_both => false,
             Stop::Apply | Stop::Discard => self.staged,
             Stop::Cancel => self.copies() > 0,
@@ -1917,6 +2102,8 @@ impl Panel {
                     Some(Stop::Key(action)) => Control::Key(action),
                     Some(Stop::Inputs) => Control::Inputs(!self.config.input_overlay),
                     Some(Stop::Compress) => Control::Compress(!self.config.compress),
+                    Some(Stop::Voice) => Control::Voice(!self.config.voice_clip),
+                    Some(Stop::Phrase) => Control::Phrase,
                     Some(Stop::Apply) => Control::Apply,
                     Some(Stop::Discard) => Control::Discard,
                     Some(Stop::Save) => Control::Save,
@@ -2009,7 +2196,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
+            "state={}\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -2135,6 +2322,126 @@ mod tests {
         assert!(!panel.shown(Stop::Color(Shade::Held)) && texts(&panel).contains(&DAEMON_OLD.to_string()));
     }
 
+    /// A panel on the page with more options.
+    fn more() -> Panel {
+        let mut panel = panel();
+        click(&mut panel, Control::More);
+        panel
+    }
+
+    /// No control and no text of the panel reaches past its right margin.
+    fn fits(panel: &Panel) {
+        for (control, rect) in &panel.scene.hits {
+            assert!(rect.right() <= WIDTH - PAD, "{control:?}: {rect:?}");
+        }
+        for item in &panel.scene.items {
+            if let Item::Text { face, size, x, text, .. } = item {
+                assert!(x + panel.fonts.width(*face, *size, text) <= WIDTH - PAD + 0.5, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_phrase_is_off_at_first_and_its_settings_show_once_it_is_on() {
+        let mut panel = more();
+        assert!(panel.shown(Stop::Voice) && !panel.shown(Stop::Phrase) && !panel.shown(Stop::Strictness));
+        assert!(texts(&panel).contains(&VOICE.to_string()));
+        assert_eq!(click(&mut panel, Control::Voice(true)), [Effect::Apply(Scope::InPlace)]);
+        assert!(panel.config.voice_clip && panel.shown(Stop::Phrase) && panel.shown(Stop::Strictness));
+        assert!(click(&mut panel, Control::Voice(true)).is_empty(), "nothing changed");
+        assert!(texts(&panel).contains(&"Record a phrase to use this.".to_string()));
+        assert_eq!(click(&mut panel, Control::Strictness(Strictness::Strict)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.config.voice_clip_strictness, Strictness::Strict);
+        assert!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap().contains("voice_clip = true\nvoice_clip_strictness = \"strict\""));
+        fits(&panel);
+        for stop in STOPS {
+            assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
+        }
+        // The keyboard reaches all of it.
+        panel.focus = Some(Stop::Strictness);
+        panel.input(key(Key::Right));
+        assert_eq!(panel.config.voice_clip_strictness, Strictness::Normal);
+        panel.focus = Some(Stop::Phrase);
+        assert_eq!(panel.input(key(Key::Enter)), [Effect::RecordPhrase]);
+        panel.focus = Some(Stop::Voice);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::Apply(Scope::InPlace)]);
+        assert!(!panel.config.voice_clip && !panel.shown(Stop::Phrase));
+    }
+
+    #[test]
+    fn both_pages_are_as_tall_as_the_taller_one() {
+        let mut panel = more();
+        click(&mut panel, Control::Voice(true));
+        let (button, height) = (panel.scene.stop(Stop::More).unwrap(), panel.scene.height);
+        click(&mut panel, Control::More);
+        let other = panel.scene.stop(Stop::More).unwrap();
+        // The button ends at the same place under either name.
+        assert_eq!((other.y, other.right(), panel.scene.height), (button.y, button.right(), height));
+    }
+
+    #[test]
+    fn the_phrase_is_recorded_from_the_panel_take_by_take() {
+        let mut panel = more();
+        click(&mut panel, Control::Voice(true));
+        assert_eq!(click(&mut panel, Control::Phrase), [Effect::RecordPhrase]);
+        let lit = |panel: &Panel| panel.scene.items.iter().any(|item| matches!(item, Item::Pill { rect, color } if (rect.w, rect.h, *color) == (10.0, 10.0, PINK) && rect.y > 200.0));
+        panel.set_phrase(Spoken::Recording(Step::Ready { take: 1, refused: None }));
+        assert!(texts(&panel).contains(&"Take 1 of 3. Get ready.".to_string()) && texts(&panel).contains(&"Cancel".to_string()) && !lit(&panel));
+        panel.set_phrase(Spoken::Recording(Step::Speak { take: 1 }));
+        assert!(texts(&panel).contains(&"Take 1 of 3. Say the phrase now.".to_string()) && lit(&panel));
+        // The longest reason that a take does not count for.
+        let why = "it lasted 0.9 s again, and the first take 0.5 s, so all takes start over";
+        panel.set_phrase(Spoken::Recording(Step::Ready { take: 1, refused: Some(why.to_string()) }));
+        assert!(texts(&panel).contains(&format!("The last take did not count: {why}.")), "{:?}", texts(&panel));
+        fits(&panel);
+        assert_eq!(click(&mut panel, Control::Phrase), [Effect::StopPhrase]);
+
+        panel.set_phrase(Spoken::Kept(0.4));
+        assert!(texts(&panel).contains(&"Recorded, 0.4 s long. A longer phrase saves fewer clips by mistake.".to_string()) && texts(&panel).contains(&"Record again".to_string()));
+        panel.set_phrase(Spoken::Kept(1.04));
+        assert!(texts(&panel).contains(&"Recorded, 1.0 s long.".to_string()));
+        panel.set_phrase(Spoken::Failed("the microphone cannot be used: no such device".to_string()));
+        assert!(texts(&panel).contains(&"The microphone cannot be used: no such device.".to_string()));
+        assert_eq!(click(&mut panel, Control::Phrase), [Effect::RecordPhrase]);
+    }
+
+    #[test]
+    fn recording_the_phrase_stops_when_its_row_goes_out_of_sight() {
+        let recording = || {
+            let mut panel = more();
+            click(&mut panel, Control::Voice(true));
+            panel.set_phrase(Spoken::Recording(Step::Speak { take: 2 }));
+            panel
+        };
+        assert_eq!(click(&mut recording(), Control::More), [Effect::StopPhrase]);
+        assert_eq!(click(&mut recording(), Control::Voice(false)), [Effect::Apply(Scope::InPlace), Effect::StopPhrase]);
+        // Nothing to stop while none is recorded.
+        let mut panel = more();
+        assert!(click(&mut panel, Control::More).is_empty());
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_phrase_is_not_given_it() {
+        let mut panel = more();
+        let Daemon::Running(info) = running(true) else { unreachable!() };
+        assert!(info.voice && info.voice_problem.is_none());
+        panel.set_daemon(Daemon::Running(Info { voice: false, ..info.clone() }));
+        assert!(!panel.shown(Stop::Voice) && texts(&panel).contains(&DAEMON_OLD.to_string()));
+        // Why a daemon that knows it does not listen takes the place of the
+        // explanation, while the phrase is on.
+        let problem = Info { voice_problem: Some("the microphone cannot be used: no such device".to_string()), ..info };
+        assert_eq!(Info::parse("voice=known\nvoice_problem=the microphone cannot be used: no such device").voice_problem, problem.voice_problem);
+        panel.set_daemon(Daemon::Running(problem));
+        assert!(texts(&panel).contains(&VOICE.to_string()));
+        click(&mut panel, Control::Voice(true));
+        let why = "The microphone cannot be used: no such device.".to_string();
+        assert!(texts(&panel).contains(&why) && !texts(&panel).contains(&VOICE.to_string()));
+        // A reason that the panel found too is not said twice.
+        panel.set_phrase(Spoken::Failed("the microphone cannot be used: no such device".to_string()));
+        assert_eq!(texts(&panel).iter().filter(|text| **text == why).count(), 1);
+        assert!(texts(&panel).contains(&VOICE.to_string()));
+    }
+
     #[test]
     fn many_displays_take_several_lines_and_stay_on_their_side() {
         let panel = panel_with_displays("", &["DP-1 A display with quite a long name", "DP-2 Another one with a long name", "DP-3 C", "DP-4 D"]);
@@ -2170,7 +2477,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack);
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack | Stop::Voice | Stop::Phrase | Stop::Strictness);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }

@@ -20,7 +20,8 @@ use crate::recorder::Recorder;
 use crate::settings::{Settings, one_line};
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
-use crate::{front, libraries, log, paths};
+use crate::{front, libraries, log, paths, voice};
+use nvr_core::voice::Listening;
 
 /// How often to look for games and at the config file.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -60,6 +61,11 @@ pub enum Event {
     Change(Box<Config>, Scope, Done),
     /// Make none of the small copies that are left.
     CancelCopies,
+    /// The phrase that saves a clip was recorded again.
+    NewPhrase,
+    /// The panel records the phrase: saying it is no wish for a clip for some
+    /// seconds.
+    Hush,
 }
 
 /// Told on the session's thread what became of a change, so it must not wait.
@@ -80,6 +86,8 @@ pub struct State {
     pub applied: Config,
     /// Why the clips have no input overlay although it is on.
     pub input_problem: Option<String>,
+    /// Why the phrase that saves a clip is not listened for although it is on.
+    pub voice_problem: Option<String>,
     /// Whether a whole display is recorded, and not a window.
     pub whole: bool,
     /// The program that is recorded, or about to be.
@@ -357,6 +365,8 @@ enum Note {
     Tell(String),
     /// Discord's list, stored or new.
     Listed(List),
+    /// The microphone heard the phrase that saves a clip.
+    Heard,
 }
 
 /// Reports the end of a save when dropped, so that a crash counts as one.
@@ -410,6 +420,9 @@ struct Session {
     /// Makes the small copies. There is none until the settings say where the
     /// clips are.
     compressor: Option<Compressor>,
+    /// Listens for the phrase that saves a clip, while that is on and a
+    /// recording runs.
+    listening: Listening,
 }
 
 /// Records until `Event::Quit`, or until nobody can send one.
@@ -461,6 +474,10 @@ pub fn run_with(config: &Path, lists: Option<PathBuf>, events: Receiver<Event>, 
 
 impl Session {
     fn new(config: &Path, notes: Sender<Note>, ui: Arc<dyn Ui>) -> Self {
+        let listening = {
+            let notes = notes.clone();
+            Listening::new(nvr_core::voice::beside(config), voice::capture, move || drop(notes.send(Note::Heard)))
+        };
         Self {
             ui,
             notes,
@@ -482,6 +499,7 @@ impl Session {
             recorded_with: Config::default(),
             busy: Arc::new(AtomicBool::new(true)),
             compressor: None,
+            listening,
         }
     }
 
@@ -501,6 +519,8 @@ impl Session {
                 }
             }
             Note::From(Event::CancelCopies) => self.cancel_copies(),
+            Note::From(Event::NewPhrase) => self.listening.renew(),
+            Note::From(Event::Hush) => self.listening.hush(),
             Note::From(Event::Quit) => {}
             Note::Started(round, result) => self.started(round, result),
             Note::Stopped => self.stage = Stage::Idle,
@@ -509,6 +529,10 @@ impl Session {
             Note::Listed(list) => {
                 self.next_list = Some(list);
                 self.use_next_list();
+            }
+            Note::Heard => {
+                log!("heard the phrase that saves a clip");
+                self.save();
             }
         }
     }
@@ -699,7 +723,16 @@ impl Session {
         if let Some(compressor) = &self.compressor {
             compressor.set_game(busy);
         }
+        self.listen();
         self.report();
+    }
+
+    /// Listens for the phrase that saves a clip while it is on and a recording
+    /// runs. The microphone is left alone at any other time.
+    fn listen(&mut self) {
+        let config = &self.settings.config;
+        let on = config.voice_clip && matches!(self.stage, Stage::Running(_));
+        self.listening.follow(on.then(|| config.voice_clip_strictness.tolerance()), |line| log!("{line}"));
     }
 
     /// Says how things are, if that is news.
@@ -728,6 +761,7 @@ impl Session {
             config: config.clone(),
             applied: recorder.map_or(config, |_| &self.recorded_with).clone(),
             input_problem: recorder.and_then(Recorder::input_problem),
+            voice_problem: self.listening.problem(),
             whole: self.whole(),
             program,
             games: config.games.clone(),
@@ -928,6 +962,7 @@ impl Session {
         // A start that is under way is of no use any more.
         self.round += 1;
         self.stop_running();
+        self.listening.renew();
         while self.saves > 0 || matches!(self.stage, Stage::Busy) {
             let patience = if self.saves > 0 { SAVE_PATIENCE } else { QUIT_PATIENCE };
             match notes.recv_timeout(patience.saturating_sub(asked.elapsed())) {
