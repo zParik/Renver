@@ -48,6 +48,7 @@ const GL_RGBA8: i32 = 0x8058;
 const GL_BGRA: u32 = 0x80E1;
 const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_UNPACK_ROW_LENGTH: u32 = 0x0CF2;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_LINEAR: i32 = 0x2601;
@@ -86,6 +87,8 @@ unsafe extern "C" {
     fn glDeleteTextures(n: i32, textures: *const u32);
     fn glBindTexture(target: u32, texture: u32);
     fn glTexImage2D(target: u32, level: i32, internal: i32, width: i32, height: i32, border: i32, format: u32, kind: u32, pixels: *const c_void);
+    fn glTexSubImage2D(target: u32, level: i32, x: i32, y: i32, width: i32, height: i32, format: u32, kind: u32, pixels: *const c_void);
+    fn glPixelStorei(name: u32, value: i32);
     fn glTexParameteri(target: u32, name: u32, value: i32);
     fn glGenFramebuffers(n: i32, framebuffers: *mut u32);
     fn glDeleteFramebuffers(n: i32, framebuffers: *const u32);
@@ -310,8 +313,9 @@ pub struct Compositor {
     context: EglContext,
     image_target: unsafe extern "C" fn(u32, EglImage),
     texture: u32,
-    /// Holds the picture that `draw_over` lays over a frame.
+    /// Holds the picture that `draw_over` lays over a frame, of this size.
     layer: u32,
+    layer_size: (i32, i32),
     framebuffer: u32,
     dst: i32,
     src: i32,
@@ -388,6 +392,7 @@ impl Compositor {
                 image_target: extension(c"glEGLImageTargetTexture2DOES")?,
                 texture: 0,
                 layer: 0,
+                layer_size: (0, 0),
                 framebuffer: 0,
                 dst: 0,
                 src: 0,
@@ -676,10 +681,11 @@ impl Compositor {
 impl nvr_core::inputs::Compositor for Compositor {
     /// Lays a picture of `size` pixels over the frame, with its top left
     /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
-    /// byte. Without them the picture of the last call is used again.
-    fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
+    /// byte. Without them the picture of the last call is used again. With
+    /// them comes the part that differs from it.
+    fn draw_over(&mut self, pixels: Option<(&Vec<u32>, [usize; 4])>, size: (i32, i32), at: (i32, i32)) {
         // SAFETY: the context made current in `new` is still current on this
-        // thread, and the assertion keeps the upload inside `pixels`.
+        // thread, and the assertions keep the upload inside `pixels`.
         unsafe {
             if self.layer == 0 {
                 glGenTextures(1, &mut self.layer);
@@ -687,9 +693,19 @@ impl nvr_core::inputs::Compositor for Compositor {
                 smooth_texture();
             }
             glBindTexture(GL_TEXTURE_2D, self.layer);
-            if let Some(pixels) = pixels {
+            if let Some((pixels, [left, top, width, height])) = pixels {
                 assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.0, size.1, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels.as_ptr().cast());
+                assert!(left + width <= size.0 as usize && top + height <= size.1 as usize);
+                if self.layer_size != size {
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.0, size.1, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels.as_ptr().cast());
+                    self.layer_size = size;
+                } else {
+                    // The part's rows lie as far apart as those of the picture.
+                    glPixelStorei(GL_UNPACK_ROW_LENGTH, size.0);
+                    let first = pixels[top * size.0 as usize + left..].as_ptr();
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, left as i32, top as i32, width as i32, height as i32, GL_BGRA, GL_UNSIGNED_BYTE, first.cast());
+                    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                }
             }
             self.place(self.size, (at.0 as f32, at.1 as f32), (size.0 as f32, size.1 as f32));
             glUniform4f(self.src, 0.0, 0.0, 1.0, 1.0);

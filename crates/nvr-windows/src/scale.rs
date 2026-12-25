@@ -291,19 +291,29 @@ impl Scaler {
         self.ink.take_if(|ink| ink.is_err());
     }
 
-    fn upload(&mut self, pixels: &[u32], size: (u32, u32)) -> Result<(), String> {
+    /// Gives the layer the `part` of `pixels` that differs from what it holds.
+    fn upload(&mut self, pixels: &[u32], size: (u32, u32), mut part: [usize; 4]) -> Result<(), String> {
         if pixels.len() != size.0 as usize * size.1 as usize {
             return Err(format!("the input overlay has {} pixels instead of {} by {}", pixels.len(), size.0, size.1));
         }
         self.ink.get_or_insert_with(|| Ink::new(&self.device)).as_ref().map_err(String::clone)?;
         if self.layer.as_ref().is_none_or(|layer| layer.size != size) {
             self.layer = Some(self.new_layer(size)?);
+            // A new layer holds nothing yet.
+            part = [0, 0, size.0 as usize, size.1 as usize];
         }
         let Some(layer) = &self.layer else { return Ok(()) };
+        let [left, top, width, height] = part;
+        if left + width > size.0 as usize || top + height > size.1 as usize {
+            return Err(format!("the input overlay changed at {part:?}, outside its {} by {} pixels", size.0, size.1));
+        }
+        let area = D3D11_BOX { left: left as u32, top: top as u32, front: 0, right: (left + width) as u32, bottom: (top + height) as u32, back: 1 };
+        let first = pixels[top * size.0 as usize + left..].as_ptr();
         let _exclusive = Exclusive::new(&self.context)?;
-        // SAFETY: the texture has `size`, and the check above says that
-        // `pixels` has as many rows of that length.
-        unsafe { self.context.UpdateSubresource(&layer.texture, 0, None, pixels.as_ptr().cast(), size.0 * 4, 0) };
+        // SAFETY: the texture has `size`, the first check says that `pixels`
+        // has as many rows of that length, and the second one that `area` is
+        // inside them. The rows of `area` lie as far apart as those of `pixels`.
+        unsafe { self.context.UpdateSubresource(&layer.texture, 0, Some(&area), first.cast(), size.0 * 4, 0) };
         Ok(())
     }
 
@@ -453,12 +463,13 @@ impl Scaler {
 impl nvr_core::inputs::Compositor for Scaler {
     /// Lays a picture of `size` pixels over the next frame, with its top left
     /// corner at `at`. `pixels` are premultiplied, with blue in the lowest
-    /// byte. Without them the picture of the last call is used again. What goes
-    /// wrong is left in `problem`, and the frame comes without the picture.
-    fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32)) {
-        if let Some(pixels) = pixels {
+    /// byte. Without them the picture of the last call is used again. With
+    /// them comes the part that differs from it. What goes wrong is left in
+    /// `problem`, and the frame comes without the picture.
+    fn draw_over(&mut self, pixels: Option<(&Vec<u32>, [usize; 4])>, size: (i32, i32), at: (i32, i32)) {
+        if let Some((pixels, part)) = pixels {
             self.relaid = true;
-            self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32)).err();
+            self.problem = self.upload(pixels, (size.0 as u32, size.1 as u32), part).err();
             if self.problem.is_some() {
                 self.layer = None;
             }
@@ -708,13 +719,47 @@ mod tests {
             2 => dark,
             _ => RED_YUV,
         };
-        scaler.draw_over(Some(&layer), (12, 6), (20, 10));
+        scaler.draw_over(Some((&layer, [0, 0, 12, 6])), (12, 6), (20, 10));
         check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
         // Without a call there is no layer, and with one it is still known.
         check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), |_, _| RED_YUV);
         scaler.draw_over(None, (12, 6), (20, 10));
         check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
+        // Of other pixels only the part that is named gets to the layer: white
+        // in the lower rows of what was nothing.
+        let other: Vec<u32> = (0..12 * 6).map(|at| if (4..8).contains(&(at % 12)) && at / 12 >= 2 { 0xffff_ffff } else { 0x8000_0000 }).collect();
+        scaler.draw_over(Some((&other, [4, 2, 4, 4])), (12, 6), (20, 10));
+        let partly = |x: u32, y: u32| if (24..28).contains(&x) && (12..16).contains(&y) { WHITE_YUV } else { expected(x, y) };
+        check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), partly);
+        // A part that is not in the picture is an error.
+        scaler.draw_over(Some((&other, [4, 2, 9, 4])), (12, 6), (20, 10));
+        assert!(scaler.problem.take().is_some() && scaler.over.is_none());
+        // What comes after it is a new layer, which takes all the pixels.
+        scaler.draw_over(Some((&layer, [4, 2, 4, 4])), (12, 6), (20, 10));
+        check(&drawn(&gpu, &mut scaler, (64, 32), Some(&texture), (64, 32)), (64, 32), expected);
         assert_eq!(scaler.problem, None);
+    }
+
+    /// Says how long the input overlay takes to get to the graphics card, with
+    /// `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn laying_a_layer_is_measured() {
+        let gpu = software();
+        let mut scaler = Scaler::new(&gpu, (1920, 1080)).unwrap();
+        // The built-in overlay in videos of 1080, 1440 and 2160 lines.
+        for size in [(440, 220), (587, 294), (880, 440)] {
+            let layer = vec![0x8000_0000u32; (size.0 * size.1) as usize];
+            let (whole, mouse) = ([0, 0, size.0 as usize, size.1 as usize], [size.0 as usize * 5 / 7, size.1 as usize / 3, size.0 as usize * 2 / 7, size.1 as usize * 2 / 3]);
+            scaler.draw_over(Some((&layer, whole)), size, (0, 0));
+            let took = [whole, mouse].map(|part| {
+                let start = std::time::Instant::now();
+                (0..200).for_each(|_| scaler.draw_over(Some((&layer, part)), size, (0, 0)));
+                start.elapsed() / 200
+            });
+            eprintln!("{size:?}: {:?} a layer, {:?} for the part with the mouse's movement", took[0], took[1]);
+            assert_eq!(scaler.problem, None);
+        }
     }
 
     #[test]
@@ -725,14 +770,14 @@ mod tests {
         scaler.ink = Some(Err("no shader".to_string()));
         let layer = [u32::MAX; 4];
         for _ in 0..2 {
-            scaler.draw_over(Some(&layer.to_vec()), (2, 2), (0, 0));
+            scaler.draw_over(Some((&layer.to_vec(), [0, 0, 2, 2])), (2, 2), (0, 0));
             assert_eq!((scaler.problem.as_deref(), scaler.over), (Some("no shader"), None));
         }
         scaler.forget_failure();
-        scaler.draw_over(Some(&layer.to_vec()), (2, 2), (0, 0));
+        scaler.draw_over(Some((&layer.to_vec(), [0, 0, 2, 2])), (2, 2), (0, 0));
         assert_eq!((scaler.problem.as_deref(), scaler.over), (None, Some((0, 0))));
         // Too few pixels are an error and not the end of the recording.
-        scaler.draw_over(Some(&layer.to_vec()), (4, 4), (0, 0));
+        scaler.draw_over(Some((&layer.to_vec(), [0, 0, 4, 4])), (4, 4), (0, 0));
         assert!(scaler.problem.is_some() && scaler.over.is_none());
     }
 

@@ -116,11 +116,17 @@ pub struct Still {
     /// The pixels that each input changes when it is held, by its bit, with
     /// their place in the picture. Filled in when the input is first held.
     changes: Vec<Option<Vec<(u32, u32)>>>,
+    /// The part of the picture that the mouse's movement can reach: its left
+    /// and top edge, its width and its height. Nothing without a mouse.
+    reach: [usize; 4],
+    /// That part of the last picture, without the movement.
+    under: Vec<u32>,
 }
 
 impl Still {
     pub fn new(layout: Arc<Layout>, frame_height: u32, colors: Colors) -> Self {
-        let mut still = Self { frame_height, layout, fonts: Fonts::new(), colors, rest: Vec::new(), changes: Vec::new() };
+        let reach = reach(&layout, frame_height);
+        let mut still = Self { frame_height, layout, fonts: Fonts::new(), colors, rest: Vec::new(), changes: Vec::new(), reach, under: Vec::new() };
         still.forget();
         still
     }
@@ -145,7 +151,23 @@ impl Still {
     /// Makes `pixels` the whole overlay with what `shown` says.
     pub fn picture(&mut self, pixels: &mut Vec<u32>, shown: Shown, colors: Colors) {
         self.show(pixels, shown.inputs, colors);
+        self.under.clear();
+        for row in rows(self.reach, self.size().0) {
+            self.under.extend_from_slice(&pixels[row]);
+        }
         paint_motion(pixels, &self.layout, self.frame_height, shown.motion, colors);
+    }
+
+    /// Gives `pixels`, which `picture` made last, another movement of the
+    /// mouse. A mouse moves in most frames of a game, and the whole picture
+    /// costs several times as much. Returns the part of `pixels` that can
+    /// differ now, as `reach` has it.
+    pub fn moved(&self, pixels: &mut [u32], motion: [i8; 2]) -> [usize; 4] {
+        for (row, under) in rows(self.reach, self.size().0).zip(self.under.chunks_exact(self.reach[2].max(1))) {
+            pixels[row].copy_from_slice(under);
+        }
+        paint_motion(pixels, &self.layout, self.frame_height, motion, self.colors);
+        self.reach
     }
 
     /// Makes `pixels` what `paint` draws for `state` and `colors`.
@@ -230,6 +252,29 @@ fn paint(pixels: &mut [u32], layout: &Layout, frame_height: u32, state: u128, co
         let baseline = rect.middle() + fonts.cap_height(Face::SemiBold, size) / 2.0;
         canvas.text(fonts, Face::SemiBold, size, x, baseline, ink, text);
     }
+}
+
+/// The pixels that `paint_motion` can change, whatever the movement: their
+/// left and top edge, their width and their height.
+fn reach(layout: &Layout, frame_height: u32) -> [usize; 4] {
+    let Some(mouse) = Mouse::of(layout) else { return [0; 4] };
+    let ((width, height), scale) = (size(layout, frame_height), frame_height as f32 / FRAME_HEIGHT);
+    // The tip of the longest line that the numbers allow, and half of the
+    // dot's width.
+    let far = (i8::MIN as f32 / FULL * REACH).abs() * mouse.2 + 3.5 * mouse.2 / 1.12;
+    let centre = mouse.at(CENTRE);
+    // A pixel more on each side, for what rounding does.
+    let side = |centre: f32, most: usize| {
+        let first = (((centre - far) * scale).floor() - 1.0).clamp(0.0, most as f32) as usize;
+        (first, (((centre + far) * scale).ceil() + 1.0).clamp(0.0, most as f32) as usize - first)
+    };
+    let ((left, width), (top, height)) = (side(centre.0, width), side(centre.1, height));
+    [left, top, width, height]
+}
+
+/// Where the rows of `part` are in a picture with rows of `row` pixels.
+fn rows([left, top, width, height]: [usize; 4], row: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    (top..top + height).map(move |y| y * row + left..y * row + left + width)
 }
 
 /// Adds the line that shows where the mouse is going to a picture that
@@ -352,6 +397,28 @@ mod tests {
     }
 
     #[test]
+    fn a_movement_alone_changes_its_part_into_the_whole_picture() {
+        let state = [17, 0x110, 0x113].iter().map(|code| bit(*code).unwrap()).sum::<u128>();
+        let layouts = [Layout::built_in(), Layout::parse("[mouse]\nx = 0\ny = 0\nscale = 2").unwrap(), Layout::parse("[[key]]\nkey = \"W\"\nx = 0\ny = 0").unwrap()];
+        for (layout, frame_height) in layouts.into_iter().flat_map(|layout| [720, 1080, 1440].map(|frame_height| (Arc::new(layout.clone()), frame_height))) {
+            let (mut still, mut whole) = (Still::new(layout.clone(), frame_height, Colors::STANDARD), Still::new(layout.clone(), frame_height, ALL[1]));
+            let (mut pixels, mut expected) = (Vec::new(), Vec::new());
+            still.picture(&mut pixels, Shown { inputs: state, motion: [9, -9] }, ALL[1]);
+            // The longest lines that the numbers allow, and short ones after them.
+            for motion in [[i8::MIN; 2], [i8::MAX; 2], [i8::MIN, i8::MAX], [i8::MAX, i8::MIN], [0, 0], [64, 0], [-45, 45], [3, -1], [0, 0]] {
+                let before = pixels.clone();
+                let [left, top, width, height] = still.moved(&mut pixels, motion);
+                whole.picture(&mut expected, Shown { inputs: state, motion }, ALL[1]);
+                assert!(pixels == expected, "{motion:?} at {frame_height}");
+                let row = still.size().0;
+                let outside = (0..pixels.len()).filter(|at| !(left..left + width).contains(&(at % row)) || !(top..top + height).contains(&(at / row)));
+                assert!(outside.into_iter().all(|at| pixels[at] == before[at]), "{motion:?} at {frame_height} changes more than its part");
+            }
+            assert_eq!(still.reach == [0; 4], layout.mouse.is_none());
+        }
+    }
+
+    #[test]
     fn the_standard_theme_has_no_colour_in_it() {
         let state = INPUTS.iter().fold(WHEEL_UP, |all, code| all | bit(*code).unwrap() & (u128::MAX / 3));
         for pixel in painted(1080, state, Colors::STANDARD) {
@@ -365,6 +432,29 @@ mod tests {
         assert_eq!(built_in_size(1080), (440, 220));
         assert_eq!(built_in_size(2160), (880, 440));
         assert_eq!(painted(1440, 1, Colors::STANDARD).len(), 587 * 294);
+    }
+
+    /// Says how long the picture of a frame takes while the mouse moves, with
+    /// `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn a_picture_with_a_moving_mouse_is_measured() {
+        let state = [17, 0x110].iter().map(|code| bit(*code).unwrap()).sum::<u128>();
+        for frame_height in [1080, 1440, 2160] {
+            let mut still = Still::new(Arc::new(Layout::built_in()), frame_height, Colors::STANDARD);
+            let mut pixels = Vec::new();
+            still.picture(&mut pixels, Shown { inputs: state, motion: [0, 0] }, Colors::STANDARD);
+            let start = std::time::Instant::now();
+            for step in 0..1000 {
+                still.picture(&mut pixels, Shown { inputs: state, motion: [(step % 120 - 60) as i8, 20] }, Colors::STANDARD);
+            }
+            let whole = start.elapsed() / 1000;
+            let start = std::time::Instant::now();
+            for step in 0..1000 {
+                still.moved(&mut pixels, [(step % 120 - 60) as i8, 20]);
+            }
+            eprintln!("{frame_height}: {} pixels, {whole:?} a picture, {:?} for a movement alone in {:?}", pixels.len(), start.elapsed() / 1000, still.reach);
+        }
     }
 
     /// Writes the picture named by `NVR_OVERLAY_PICTURE`, to look at it.

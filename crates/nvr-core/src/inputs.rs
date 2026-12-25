@@ -25,8 +25,10 @@ pub trait Reader {
 /// The frame that is being put together, on the graphics card.
 pub trait Compositor {
     /// Draws `size` pixels over the frame, with their corner `at`. Without
-    /// `pixels` it draws the ones from the last call again.
-    fn draw_over(&mut self, pixels: Option<&Vec<u32>>, size: (i32, i32), at: (i32, i32));
+    /// `pixels` it draws the ones from the last call again. With them comes
+    /// the part that differs from the last call: its left and top edge, its
+    /// width and its height.
+    fn draw_over(&mut self, pixels: Option<(&Vec<u32>, [usize; 4])>, size: (i32, i32), at: (i32, i32));
 }
 
 /// How long a step of the wheel stays lit.
@@ -192,13 +194,17 @@ impl<R: Reader> Overlay<R> {
         let fresh = self.is_news(shown, colors);
         let (Some(shown), Some(layout)) = (shown, &self.layout) else { return };
         let (width, height) = picture::size(layout, self.frame.1);
+        let mut part = [0, 0, width, height];
         if fresh {
             let still = self.still.get_or_insert_with(|| picture::Still::new(layout.clone(), self.frame.1, colors));
-            still.picture(&mut self.pixels, shown, colors);
+            match self.painted {
+                Some((last, same)) if (last.inputs, same) == (shown.inputs, colors) => part = still.moved(&mut self.pixels, shown.motion),
+                _ => still.picture(&mut self.pixels, shown, colors),
+            }
             self.painted = Some((shown, colors));
         }
         let at = (offset(self.frame.0, width, position[0]), offset(self.frame.1, height, position[1]));
-        compositor.draw_over(fresh.then_some(&self.pixels), (width as i32, height as i32), at);
+        compositor.draw_over(fresh.then_some((&self.pixels, part)), (width as i32, height as i32), at);
     }
 }
 
@@ -270,6 +276,47 @@ mod tests {
         fn state(&self) -> &Mutex<State> {
             &self.0
         }
+    }
+
+    /// Keeps the pixels as a graphics card does: only the part that it is told
+    /// of replaces what it holds.
+    #[derive(Default)]
+    struct Card(Vec<u32>);
+
+    impl Compositor for Card {
+        fn draw_over(&mut self, pixels: Option<(&Vec<u32>, [usize; 4])>, size: (i32, i32), _: (i32, i32)) {
+            let Some((pixels, [left, top, width, height])) = pixels else { return };
+            self.0.resize(pixels.len(), 0);
+            for row in (top..top + height).map(|y| y * size.0 as usize + left..y * size.0 as usize + left + width) {
+                self.0[row.clone()].copy_from_slice(&pixels[row]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_card_holds_the_whole_overlay_whatever_changed() {
+        let pink = Colors { mouse: crate::overlay::canvas::PINK, ..Colors::STANDARD };
+        let setting = InputOverlay { position: [0, 0], colors: Colors::STANDARD, own_track: false, layout: Ok(Arc::new(Layout::built_in())) };
+        let (mut overlay, mut card) = (Overlay::new(1920, 1080), Card::default());
+        assert_eq!(overlay.follow(Some(&setting), |_| Ok(Fake(Mutex::default()))), None);
+        let (w, left) = (nvr_input_helper::bit(17).unwrap(), nvr_input_helper::bit(0x110).unwrap());
+        // A movement alone, one with a key, one with other colours, and each again.
+        let steps = [(0, [0, 0], pink), (0, [40, -20], pink), (0, [-64, 0], pink), (w, [-64, 0], pink), (w, [5, 5], pink), (w | left, [0, 9], pink)];
+        let steps = steps.into_iter().chain([(w | left, [0, 9], Colors::STANDARD), (w | left, [30, 9], Colors::STANDARD), (w | left, [30, 9], Colors::STANDARD), (0, [0, 0], pink)]);
+        for (inputs, motion, colors) in steps {
+            let shown = Shown { inputs, motion };
+            overlay.lay(&mut card, [0, 0], colors, Some(shown));
+            let mut whole = Vec::new();
+            picture::Still::new(Arc::new(Layout::built_in()), 1080, colors).picture(&mut whole, shown, colors);
+            assert!(card.0 == whole, "{inputs:#x} {motion:?} {colors:?}");
+        }
+        // Another layout starts over, also when the old one's size is its own.
+        let keys = InputOverlay { layout: Ok(Arc::new(Layout { mouse: None, ..Layout::built_in() })), ..setting };
+        assert_eq!(overlay.follow(Some(&keys), |_| Ok(Fake(Mutex::default()))), None);
+        overlay.lay(&mut card, [0, 0], pink, Some(Shown { inputs: w, motion: [0, 0] }));
+        let mut whole = Vec::new();
+        picture::Still::new(keys.layout.clone().unwrap(), 1080, pink).picture(&mut whole, Shown { inputs: w, motion: [0, 0] }, pink);
+        assert!(card.0 == whole);
     }
 
     #[test]
