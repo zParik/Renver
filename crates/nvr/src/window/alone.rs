@@ -27,6 +27,9 @@ use crate::ipc;
 const SETTLED: Duration = Duration::from_millis(250);
 /// The longest time between two answers that still counts as no break.
 const GAP: Duration = Duration::from_millis(50);
+/// Time between two questions while no window is alone. Hyprland answers on
+/// the thread that draws, so it is not asked for every frame without need.
+const ASK_AGAIN: Duration = Duration::from_millis(200);
 /// How long `Alone::held` waits for Hyprland's answer.
 const ANSWER_WITHIN: Duration = Duration::from_millis(4);
 
@@ -151,6 +154,12 @@ impl Span {
         }
     }
 
+    /// Whether it is time for another question. While a window is alone, a
+    /// pause between two would end the span.
+    fn is_due(&self, now: Instant) -> bool {
+        self.until.is_some() || self.asked.is_none_or(|asked| now.saturating_duration_since(asked) >= ASK_AGAIN)
+    }
+
     /// Whether `window` was alone from `SETTLED` before `from` until `to`.
     fn covers(&self, window: u64, from: Instant, to: Instant) -> bool {
         self.window == window && self.since.is_some_and(|since| since + SETTLED <= from) && self.until.is_some_and(|until| until >= to)
@@ -194,7 +203,9 @@ impl Alone {
 
     /// Asks Hyprland once more. Without questions nothing is known.
     pub fn ask(&self) {
-        let _ = self.ask.send(());
+        if self.span.0.lock().unwrap().is_due(Instant::now()) {
+            let _ = self.ask.send(());
+        }
     }
 
     /// Whether `window` has been alone long enough that pictures of the
@@ -210,7 +221,7 @@ impl Alone {
     /// the answer.
     pub fn held(&self, window: u64, from: Instant) -> Result<(), &'static str> {
         let to = Instant::now();
-        self.ask();
+        let _ = self.ask.send(());
         let waiting = |span: &mut Span| span.asked.is_none_or(|asked| asked < to);
         let (mut span, _) = self.span.1.wait_timeout_while(self.span.0.lock().unwrap(), ANSWER_WITHIN, waiting).unwrap();
         if span.covers(window, from, to) {
@@ -278,6 +289,21 @@ mod tests {
         assert!(lines_change_picture(&mut unread));
         assert_eq!(unread, b"bell");
         assert!(!lines_change_picture(&mut unread));
+    }
+
+    #[test]
+    fn questions_are_rare_until_a_window_is_alone() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut span = Span::default();
+        assert!(span.is_due(at(0)));
+        span.answer(at(0), at(1), None);
+        assert!(!span.is_due(at(16)));
+        assert!(span.is_due(at(200)));
+        span.answer(at(200), at(201), Some(7));
+        assert!(span.is_due(at(216)));
+        span.answer(at(216), at(217), None);
+        assert!(!span.is_due(at(232)));
     }
 
     #[test]
