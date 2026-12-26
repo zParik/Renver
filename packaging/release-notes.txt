@@ -1,22 +1,38 @@
-Renver 0.2.2-alpha records from start to stop, on Linux and Windows. Press a key, or "Record" in the settings panel, and press it again to end.
+Renver 0.2.3-alpha records a fullscreen game on Hyprland without making Hyprland draw it a second time, and changes how it uses NVIDIA cards on Linux. Nothing changes on Windows.
 
 ## New
 
-- **Recording from start to stop.** The key is `ALT+F9` on Linux and `CTRL+F11` on Windows. On GNOME, Cinnamon, MATE, Xfce and Unity it is `CTRL+F9`, because some of them hide a window with `ALT+F9`. You can change it in the settings. `nvr record` does the same on Linux.
-  - The file is `Recording_DATE_TIME.mp4` in the folder of the game. It goes to the disk as it comes, about 150 MB a minute at the usual 20 Mbit/s.
-  - It holds the game's window during a game. With "All the time", or when no game runs, it holds the whole display.
-  - You can still save clips while it records.
-  - It does not start with less than 10 GB free on the drive, and a running one is completed and ends there. Clips can still be saved.
-- **Saving a clip with your voice (experimental).** Turn on "Clip by voice" under "More options", record a phrase three times, and say it to save a clip. It is off unless you turn it on.
-  - The microphone is open while this is on and Renver records, and while you record the phrase. The sound is compared on your computer and sent nowhere.
-- **A list of displays.** Click the name of the display in the settings to choose from all of them.
+- **A fullscreen game is recorded from the screen (Hyprland).** To record a window, Hyprland draws it a second time, and the game pays for that. While a fullscreen game is the only thing on the display, Renver now takes the picture from the screen.
+  - When a notification, a panel or another window appears, Renver goes back to recording the window, so these stay out of your clips. The video stands still for a moment, up to 67 ms per notification in the tests.
+  - A game that is not fullscreen, and any game on an HDR display, is recorded as before.
+  - `fullscreen_from_screen = false` in the config file turns this off.
+- **Notifications can be let into clips (Hyprland).** "Notifications" under "More options" is on "Keep out". With "Let in", what appears over a fullscreen game is in the clip, and the video keeps running, for example to blur it later in an editor.
 
 ## Changed
 
-- While the picture stands still, as in a paused game, Renver encodes it 4 times a second and not at the full frame rate. On Linux this works for a recorded window, not for a whole display.
-- On Linux, Renver gives the memory of the buffer back when a game ends. After one with 717 MB in the buffer it kept 747 MB, now 25 MB.
-- With a moving mouse, drawing the input overlay takes about half the time per frame: 147 µs, before 309 µs, on an RTX 50-series laptop GPU.
-- On Windows, looking for running games takes about 40% less time: 1.7 ms, before 3.1 ms, in a test with 147 programs. Renver also stops reading the mouse when the input overlay shows only keys.
+- On NVIDIA cards on Linux, Renver leaves the clock speeds of the card to the driver, and the encoder reads the picture without a copy of it. This needs driver 580 or newer for the first part.
+
+## Fixed
+
+- On Linux, Renver keeps recording when the terminal it was started from is closed.
+
+## Dev notes: Hyprland is pain
+
+I wanted one thing: clips of my game without my notifications in them.
+
+Hyprland can hand over the picture of a single window, so that is what Renver recorded. The catch: Hyprland draws the window a second time for it, at full size, for every frame. In War Thunder at 2560x1440 that cost 5.4% of my frame rate. Recording the whole screen cost 3.1%, but the whole screen is where the notifications are.
+
+There is a way out. When a fullscreen game is the only thing on the display, the screen and the window are the same picture, and Hyprland knows when that is so. Renver now takes the cheap one and asks Hyprland about every single frame: is the game still alone? If the answer is no, or takes longer than 4 ms, that frame goes in the bin and the window is recorded again.
+
+What I ran into on the way:
+
+- `hyprctl notify` sends no event. If a message is gone within a tenth of a second, Renver can miss it.
+- After a notification has faded out, Hyprland lists nothing that is in the way of the game, and still says for one more frame that the game is not alone. The first version of "Let in" fell for that.
+- On an HDR display the screen holds other colors than the window, so those stay with the expensive way.
+
+Then I threw 45 test popups at a fullscreen window on a test desktop. 0 of 5,736 frames show one.
+
+A game in a window still gets drawn twice. I take that L for now xD
 
 ## Limits
 
@@ -39,7 +55,9 @@ Renver 0.2.2-alpha records from start to stop, on Linux and Windows. Press a key
 - The input overlay is part of the picture, unless you put it in a file of its own.
 - A layout file with all keys of a keyboard shows what you type, passwords too, while a recording runs. NohBoard keyboards are read as US keyboards.
 - The key reader does not know which window you type in. Letters of the overlay light up also when you type them into another window during a recording.
-- No drop in frame rate has been noticed in games on NVIDIA. It has not been benchmarked there.
+- Recording costs frame rate when the graphics card is the limit. With 0.2.2-alpha it was 3.5% in World War Z and 5.8% in War Thunder on an RTX 5060 laptop. How much less it is with this version has not been measured in a game.
+- Recording a fullscreen game from the screen was tried in one game, War Thunder at 2560x1440.
+- A message of Hyprland itself that is shown for less than a tenth of a second (`hyprctl notify`) can get into a frame of a fullscreen game.
 - The entries for Nautilus, Nemo and Thunar have not been tried in those programs.
 - The `archlinux` archive needs Arch's FFmpeg. On Debian and Ubuntu use the `.deb`, elsewhere the `linux` archive.
 
@@ -51,14 +69,14 @@ curl -fsSL https://zparik.github.io/Renver/install.sh | bash
 
 The installer asks before it restarts a running daemon. Until the daemon is restarted it stays on the old version.
 
-If you go back to an older version, first delete the lines from `~/.config/nvr/config.toml` that it does not know, or it does not start. For 0.2.1-alpha those are `record_key`, `voice_clip` and `voice_clip_strictness`. For 0.1.9-alpha, `input_overlay_own_track`, `input_overlay_layout` and all that start with `input_overlay_color` have to go too. For 0.1.4-alpha or older, `compress`, `compress_size_mb`, `compress_encoder` and `keep_original` as well.
+If you go back to an older version, first delete the lines from `~/.config/nvr/config.toml` that it does not know, or it does not start. For 0.2.2-alpha those are `fullscreen_from_screen` and `notifications_in_clips`. For 0.2.1-alpha, `record_key`, `voice_clip` and `voice_clip_strictness` have to go too. For 0.1.9-alpha, `input_overlay_own_track`, `input_overlay_layout` and all that start with `input_overlay_color` have to go too. For 0.1.4-alpha or older, `compress`, `compress_size_mb`, `compress_encoder` and `keep_original` as well.
 
 By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.2-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.2-alpha-x86_64-archlinux
+tar -xzf renver-0.2.3-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.3-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -71,21 +89,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.2-alpha_amd64.deb` below, then:
+Download `renver_0.2.3-alpha_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.2-alpha_amd64.deb
+sudo apt install ./renver_0.2.3-alpha_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.2-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.3-alpha_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.2-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.3-alpha-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.2-alpha-x86_64-linux.tar.gz
-cd renver-0.2.2-alpha-x86_64-linux
+tar -xzf renver-0.2.3-alpha-x86_64-linux.tar.gz
+cd renver-0.2.3-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
