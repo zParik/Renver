@@ -7,6 +7,7 @@ pub mod alone;
 pub mod hyprland;
 pub mod remembered;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -115,6 +116,21 @@ pub fn target(windows: &[Window], picked: Option<Picked>) -> Option<&Window> {
     }
 }
 
+/// Which processes with a window are games. Finding out reads the memory of
+/// the process, so a running game is asked only once. A process that is no
+/// game is asked again: it may not have been readable.
+#[derive(Default)]
+struct Games(HashSet<u32>);
+
+impl Games {
+    /// The game's window among `windows`, see `choose`.
+    fn window<'a>(&mut self, windows: &'a [Window], is_game: impl Fn(u32) -> bool) -> Option<&'a Window> {
+        // The number of a process that ended can go to another one.
+        self.0.retain(|pid| windows.iter().any(|window| window.pid == *pid));
+        choose(windows, |pid| self.0.contains(&pid) || is_game(pid) && self.0.insert(pid))
+    }
+}
+
 /// Looks for the game's window on a thread of its own, so that a slow answer
 /// from the desktop never holds up a frame. The thread ends when the watcher
 /// is dropped.
@@ -130,12 +146,17 @@ impl Watcher {
         let target = Arc::new(AtomicU64::new(0));
         let (stop, stopped) = mpsc::channel::<()>();
         let found = target.clone();
+        let mut games = Games::default();
         std::thread::spawn(move || loop {
             // A list that cannot be read changes nothing: the window that
             // was found last stays.
             let aim = aim();
             if let Some(windows) = aim.one_window.then(|| desktop.windows().ok()).flatten() {
-                found.store(self::target(&windows, aim.picked).map_or(0, |window| window.id), Ordering::Relaxed);
+                let window = match aim.picked {
+                    Some(_) => self::target(&windows, aim.picked),
+                    None => games.window(&windows, detect::is_game_process),
+                };
+                found.store(window.map_or(0, |window| window.id), Ordering::Relaxed);
             }
             if stopped.recv_timeout(LOOK_INTERVAL) != Err(RecvTimeoutError::Timeout) {
                 break;
@@ -155,7 +176,7 @@ impl Watcher {
 /// of any other process is never taken, also not when it covers the screen:
 /// it may be a chat or a browser, and a clip of it would be filed as the
 /// game.
-pub fn choose(windows: &[Window], is_game: impl Fn(u32) -> bool) -> Option<&Window> {
+pub fn choose(windows: &[Window], mut is_game: impl FnMut(u32) -> bool) -> Option<&Window> {
     let rank = |window: &&Window| (window.fullscreen, window.focused, window.width as u64 * window.height as u64);
     windows.iter().filter(|window| window.pid != 0 && is_game(window.pid)).max_by_key(rank)
 }
@@ -273,6 +294,24 @@ mod tests {
         let windows = [window(1, 10, (2560, 1440), true, true), window(2, 20, (800, 600), false, false)];
         assert_eq!(chosen(&windows, &[20]), Some(2));
         assert_eq!(chosen(&windows, &[10, 20]), Some(1));
+    }
+
+    #[test]
+    fn a_running_game_is_asked_only_once_and_forgotten_with_its_window() {
+        let (game, chat) = (window(1, 10, (2560, 1440), true, true), window(2, 20, (800, 600), false, false));
+        let (mut games, asked) = (Games::default(), std::cell::RefCell::new(Vec::new()));
+        let mut look = |windows: &[Window]| {
+            asked.borrow_mut().clear();
+            let id = games.window(windows, |pid| {
+                asked.borrow_mut().push(pid);
+                pid == 10
+            });
+            (id.map(|window| window.id), asked.borrow().clone())
+        };
+        assert_eq!(look(&[game.clone(), chat.clone()]), (Some(1), vec![10, 20]));
+        assert_eq!(look(&[game.clone(), chat.clone()]), (Some(1), vec![20]));
+        assert_eq!(look(&[chat]), (None, vec![20]));
+        assert_eq!(look(&[game]), (Some(1), vec![10]));
     }
 
     #[test]
