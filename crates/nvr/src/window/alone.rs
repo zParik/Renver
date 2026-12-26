@@ -10,15 +10,20 @@
 //! when Hyprland said "alone" without a break from a while before the picture
 //! was read until after it was copied, and when no event came meanwhile that
 //! can change what is drawn. In every doubt the answer is no.
+//!
+//! The user can let notifications into clips. Then a window that was alone
+//! still counts as that while nothing but a notification or a panel is shown
+//! over it.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::ipc;
 
@@ -45,12 +50,23 @@ const BETWEEN_ANSWERS: &str = "\n\n\n";
 const SAME_PICTURE: [&str; 10] =
     ["activewindow", "activewindowv2", "windowtitle", "windowtitlev2", "activelayout", "submap", "bell", "urgent", "screencast", "screencastv2"];
 
+/// Events that tell of a notification or a panel.
+const NOTIFICATION: [&str; 2] = ["openlayer", "closelayer"];
+/// The reasons Hyprland gives for not drawing a fullscreen window alone that
+/// come from something over the window: its own messages, notifications and
+/// panels, and those that fade out. The window is still there below them.
+const SHOWN_OVER: [&str; 3] = ["NOTIFICATION", "OVERLAYS", "FADEOUT"];
+
 /// One entry of Hyprland's monitor list.
 #[derive(Deserialize)]
 struct Monitor {
     name: String,
     /// Address of the window that is drawn alone, in hexadecimal. 0 for none.
     solitary: String,
+    /// Why no window is drawn alone: null for no reason, `None` from a
+    /// Hyprland that does not say.
+    #[serde(default, rename = "solitaryBlockedBy", deserialize_with = "said")]
+    blocked_by: Option<Option<Vec<String>>>,
     /// 0 for a monitor that is not turned or mirrored.
     transform: i64,
     /// The colors Hyprland turns the picture into for this monitor: "srgb",
@@ -82,10 +98,26 @@ struct Setting {
     number: Option<f64>,
 }
 
-/// The window that Hyprland draws alone on monitor `name`, from its answer
-/// to `QUESTION`. `None` also when the screen does not show the window as it
+/// Reads a value that is there, null too.
+fn said<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+/// What a monitor shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shown {
+    /// This window and nothing else.
+    Alone(u64),
+    /// A fullscreen window, and at most notifications or panels over it.
+    /// Hyprland does not say which window. That is so also for a moment after
+    /// the last of them is gone.
+    Below,
+}
+
+/// What monitor `name` shows, from Hyprland's answer to `QUESTION`. `None`
+/// for anything else, also when the screen does not show the window as it
 /// is, or when any part of the answer is not understood.
-fn alone_on(answer: &str, name: &str) -> Option<u64> {
+fn shown_on(answer: &str, name: &str) -> Option<Shown> {
     let mut answers = answer.split(BETWEEN_ANSWERS);
     let monitors: Vec<Monitor> = serde_json::from_str(answers.next()?).ok()?;
     let shader: Setting = serde_json::from_str(answers.next()?).ok()?;
@@ -95,21 +127,26 @@ fn alone_on(answer: &str, name: &str) -> Option<u64> {
     }
     // The picture of a turned monitor lies on its side in the screen's buffer.
     let monitor = monitors.iter().find(|monitor| monitor.name == name && monitor.transform == 0 && monitor.shows_plain_colors())?;
-    u64::from_str_radix(monitor.solitary.trim_start_matches("0x"), 16).ok().filter(|window| *window != 0)
+    match u64::from_str_radix(monitor.solitary.trim_start_matches("0x"), 16).ok()? {
+        0 => monitor.blocked_by.as_ref().filter(|reasons| reasons.iter().flatten().all(|reason| SHOWN_OVER.contains(&reason.as_str()))).map(|_| Shown::Below),
+        window => Some(Shown::Alone(window)),
+    }
 }
 
 /// Whether the line `event` of Hyprland's event socket tells of something
-/// that can change what a monitor shows. An unknown event can.
-fn changes_picture(event: &str) -> bool {
-    !SAME_PICTURE.contains(&event.split(">>").next().unwrap_or(event))
+/// that can change what a monitor shows. An unknown event can. With
+/// `notifications`, theirs do not count.
+fn changes_picture(event: &str, notifications: bool) -> bool {
+    let name = event.split(">>").next().unwrap_or(event);
+    !SAME_PICTURE.contains(&name) && !(notifications && NOTIFICATION.contains(&name))
 }
 
 /// Takes the whole lines out of `unread`, and says whether one of them
 /// changes the picture.
-fn lines_change_picture(unread: &mut Vec<u8>) -> bool {
+fn lines_change_picture(unread: &mut Vec<u8>, notifications: bool) -> bool {
     let Some(end) = unread.iter().rposition(|byte| *byte == b'\n') else { return false };
     let whole: Vec<u8> = unread.drain(..=end).collect();
-    String::from_utf8_lossy(&whole).lines().any(changes_picture)
+    String::from_utf8_lossy(&whole).lines().any(|line| changes_picture(line, notifications))
 }
 
 /// Hyprland's event socket.
@@ -123,8 +160,8 @@ struct Events {
 impl Events {
     /// Whether nothing happened since the last call that can change a
     /// picture. False also when that is not known: at the first call, and
-    /// when the socket broke.
-    fn quiet(&mut self) -> bool {
+    /// when the socket broke. `notifications` is for `changes_picture`.
+    fn quiet(&mut self, notifications: bool) -> bool {
         let Some(socket) = &mut self.socket else {
             self.unread.clear();
             self.socket = UnixStream::connect(&self.path).ok().filter(|socket| socket.set_nonblocking(true).is_ok());
@@ -135,7 +172,7 @@ impl Events {
             match socket.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => self.unread.extend_from_slice(&buffer[..count]),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return !lines_change_picture(&mut self.unread),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return !lines_change_picture(&mut self.unread, notifications),
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -173,6 +210,16 @@ impl Span {
         }
     }
 
+    /// The window that counts as alone when a monitor shows `shown`. One with
+    /// something over it does only with `notifications`, and only while it
+    /// is known which window that is: the one that was alone before.
+    fn window(&self, shown: Option<Shown>, notifications: bool) -> Option<u64> {
+        match shown? {
+            Shown::Alone(window) => Some(window),
+            Shown::Below => self.until.filter(|_| notifications).map(|_| self.window),
+        }
+    }
+
     /// Whether it is time for another question. While a window is alone, a
     /// pause between two would end the span.
     fn is_due(&self, now: Instant) -> bool {
@@ -191,6 +238,7 @@ impl Span {
 pub struct Alone {
     span: Arc<(Mutex<Span>, Condvar)>,
     ask: Sender<()>,
+    notifications: Arc<AtomicBool>,
 }
 
 impl Alone {
@@ -200,6 +248,8 @@ impl Alone {
         let (ask, asked) = mpsc::channel::<()>();
         let span = Arc::new((Mutex::new(Span::default()), Condvar::new()));
         let theirs = span.clone();
+        let notifications = Arc::new(AtomicBool::new(false));
+        let allowed = notifications.clone();
         std::thread::spawn(move || {
             let requests = folder.join(".socket.sock");
             let mut events = Events { path: folder.join(".socket2.sock"), socket: None, unread: Vec::new() };
@@ -211,13 +261,23 @@ impl Alone {
                 let after = Instant::now();
                 // Hyprland writes an event before it draws what the event
                 // tells of, so it is here before an answer from after that.
-                let quiet = events.quiet();
-                let alone = answer.filter(|_| quiet).and_then(|answer| alone_on(&answer, &name));
-                theirs.0.lock().unwrap().answer(before, after, alone);
+                let notifications = allowed.load(Ordering::Relaxed);
+                let quiet = events.quiet(notifications);
+                let shown = answer.filter(|_| quiet).and_then(|answer| shown_on(&answer, &name));
+                let mut span = theirs.0.lock().unwrap();
+                let alone = span.window(shown, notifications);
+                span.answer(before, after, alone);
+                drop(span);
                 theirs.1.notify_all();
             }
         });
-        Some(Self { span, ask })
+        Some(Self { span, ask, notifications })
+    }
+
+    /// Whether a window with a notification or a panel over it still counts
+    /// as alone.
+    pub fn allow_notifications(&self, allow: bool) {
+        self.notifications.store(allow, Ordering::Relaxed);
     }
 
     /// Asks Hyprland once more. Without questions nothing is known.
@@ -268,25 +328,25 @@ mod tests {
     #[test]
     fn the_window_that_is_alone_is_read_from_the_answer() {
         let whole = answer([MONITORS, NO_SHADER, NO_ZOOM]);
-        assert_eq!(alone_on(&whole, "HDMI-A-3"), Some(0x55707806e560));
-        assert_eq!(alone_on(&whole, "eDP-1"), None);
-        assert_eq!(alone_on(&whole, "DP-1"), None);
+        assert_eq!(shown_on(&whole, "HDMI-A-3"), Some(Shown::Alone(0x55707806e560)));
+        assert_eq!(shown_on(&whole, "eDP-1"), None);
+        assert_eq!(shown_on(&whole, "DP-1"), None);
     }
 
     #[test]
     fn a_shader_a_zoom_or_an_odd_answer_means_not_alone() {
         let shader = r#"{"option": "decoration:screen_shader", "str": "/home/me/night.frag", "set": true }"#;
         let zoom = r#"{"option": "cursor:zoom_factor", "float": 1.500000, "set": true }"#;
-        assert_eq!(alone_on(&answer([MONITORS, shader, NO_ZOOM]), "HDMI-A-3"), None);
-        assert_eq!(alone_on(&answer([MONITORS, NO_SHADER, zoom]), "HDMI-A-3"), None);
-        assert_eq!(alone_on(&answer([MONITORS, "no such option", NO_ZOOM]), "HDMI-A-3"), None);
-        assert_eq!(alone_on(&answer([MONITORS, NO_ZOOM, NO_SHADER]), "HDMI-A-3"), None);
-        assert_eq!(alone_on(MONITORS, "HDMI-A-3"), None);
-        assert_eq!(alone_on("unknown request", "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([MONITORS, shader, NO_ZOOM]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([MONITORS, NO_SHADER, zoom]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([MONITORS, "no such option", NO_ZOOM]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([MONITORS, NO_ZOOM, NO_SHADER]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(MONITORS, "HDMI-A-3"), None);
+        assert_eq!(shown_on("unknown request", "HDMI-A-3"), None);
         // A Hyprland from before it told which window is alone.
-        assert_eq!(alone_on(&answer([r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0, "colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00}]"#, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0, "colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00}]"#, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
         let turned = MONITORS.replacen(r#""transform": 0"#, r#""transform": 1"#, 1);
-        assert_eq!(alone_on(&answer([&turned, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
+        assert_eq!(shown_on(&answer([&turned, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
     }
 
     #[test]
@@ -302,29 +362,57 @@ mod tests {
             r#""colorManagementPreset": "srgb""#,
         ] {
             let monitors = MONITORS.replacen(plain, other, 1);
-            assert_eq!(alone_on(&answer([&monitors, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None, "{other}");
+            assert_eq!(shown_on(&answer([&monitors, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None, "{other}");
         }
     }
 
     #[test]
     fn only_events_that_draw_nothing_keep_the_picture() {
         for event in ["windowtitle>>55707806e560", "activewindowv2>>55707806e560", "activelayout>>keyboard,English (US)", "screencast>>1,1"] {
-            assert!(!changes_picture(event), "{event}");
+            assert!(!changes_picture(event, false), "{event}");
         }
         for event in ["openlayer>>notifications", "closelayer>>notifications", "openwindow>>1,2,chat,Chat", "workspace>>2", "fullscreen>>0", "activespecial>>special,HDMI-A-3", "something new>>1", ""] {
-            assert!(changes_picture(event), "{event}");
+            assert!(changes_picture(event, false), "{event}");
         }
+    }
+
+    #[test]
+    fn a_notification_over_the_game_counts_only_when_it_is_wanted() {
+        let blocked = |reasons: &str| shown_on(&answer([&MONITORS.replacen(r#""55707806e560", "solitaryBlockedBy": null"#, &format!(r#""0", "solitaryBlockedBy": {reasons}"#), 1), NO_SHADER, NO_ZOOM]), "HDMI-A-3");
+        assert_eq!(blocked(r#"["OVERLAYS"]"#), Some(Shown::Below));
+        assert_eq!(blocked(r#"["NOTIFICATION", "FADEOUT"]"#), Some(Shown::Below));
+        // The last one is gone, and the window not yet named again.
+        assert_eq!(blocked("null"), Some(Shown::Below));
+        let silent = MONITORS.replacen(r#""55707806e560", "solitaryBlockedBy": null"#, r#""0""#, 1);
+        assert_eq!(shown_on(&answer([&silent, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None, "a Hyprland that gives no reasons");
+        // Another window, another workspace, or the desktop.
+        for reasons in [r#"["OVERLAYS", "FLOAT"]"#, r#"["OFFSET"]"#, r#"["WINDOWED", "CANDIDATE"]"#, r#"["LOCK", "OVERLAYS"]"#] {
+            assert_eq!(blocked(reasons), None, "{reasons}");
+        }
+
+        let start = Instant::now();
+        let mut span = Span::default();
+        // It is not known yet which window that is.
+        assert_eq!(span.window(Some(Shown::Below), true), None);
+        span.answer(start, start, Some(7));
+        assert_eq!(span.window(Some(Shown::Below), true), Some(7));
+        assert_eq!(span.window(Some(Shown::Below), false), None);
+        assert_eq!(span.window(None, true), None);
+        assert_eq!(span.window(Some(Shown::Alone(9)), false), Some(9));
+
+        assert!(changes_picture("openlayer>>notifications", false) && !changes_picture("openlayer>>notifications", true));
+        assert!(changes_picture("workspace>>2", true) && changes_picture("openwindow>>1,2,chat,Chat", true));
     }
 
     #[test]
     fn events_are_read_line_by_line() {
         let mut unread = b"windowtitle>>1\nopenla".to_vec();
-        assert!(!lines_change_picture(&mut unread));
+        assert!(!lines_change_picture(&mut unread, false));
         assert_eq!(unread, b"openla");
         unread.extend_from_slice(b"yer>>notifications\nbell");
-        assert!(lines_change_picture(&mut unread));
+        assert!(lines_change_picture(&mut unread, false));
         assert_eq!(unread, b"bell");
-        assert!(!lines_change_picture(&mut unread));
+        assert!(!lines_change_picture(&mut unread, false));
     }
 
     #[test]

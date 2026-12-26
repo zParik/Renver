@@ -408,6 +408,13 @@ Hyprland, on a monitor that is turned, or on one with other colors than plain
 sRGB (an HDR or wide preset, SDR brightness or saturation changed), the
 window is captured all the time.
 
+To blur a notification later and keep the video running, let notifications
+in: "Notifications" under "More options" in the panel, or
+`notifications_in_clips = true`. The picture then stays on the screen while a
+notification or a panel is shown over the fullscreen game, and that is in the
+clip, the settings panel of Renver too. A game in a window is still captured
+without them.
+
 Two things are not covered: a message of Hyprland itself that is shown for
 less than a tenth of a second (`hyprctl notify` with a very short time),
 and a plugin that draws on its own. Either can get into a frame.
@@ -991,6 +998,7 @@ voice_clip = false        # save a clip when you say your phrase
 voice_clip_strictness = "normal"   # strict, normal or loose
 # monitor = "HDMI-A-1"    # the display to record; default: the largest active one
 fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
+notifications_in_clips = false   # Hyprland: let those over a fullscreen game into clips
 ```
 
 The buffer lives in RAM. Its size in megabytes is

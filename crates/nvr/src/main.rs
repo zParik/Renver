@@ -294,7 +294,7 @@ impl Daemon {
     fn aim(&self) -> Aim {
         let always = self.all_the_time();
         let picked = self.picked.as_ref().filter(|_| !(always && self.by_itself)).map(Picked::of);
-        Aim { one_window: picked.is_some() || !always, picked }
+        Aim { one_window: picked.is_some() || !always, picked, notifications: self.config.notifications_in_clips }
     }
 
     /// The window the user was in last, unless it is recorded already.
@@ -583,6 +583,11 @@ impl Daemon {
                 // Says that this daemon knows the phrase that saves a clip,
                 // and why it does not listen for it although it is on.
                 info += "\nvoice=known";
+                // Says that notifications can be let into clips here: only
+                // Hyprland keeps them out while it shows the game.
+                if self.config.fullscreen_from_screen && ipc::hyprland_dir().is_some() {
+                    info += "\nnotifications=known";
+                }
                 if let Some(problem) = self.listening.problem() {
                     info += &format!("\nvoice_problem={problem}");
                 }

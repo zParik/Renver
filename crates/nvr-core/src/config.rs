@@ -198,6 +198,11 @@ pub struct Config {
     /// is drawn, and all the time without this.
     #[cfg(not(windows))]
     pub fullscreen_from_screen: bool,
+    /// Keep the picture of a fullscreen game on the screen also while a
+    /// notification or a panel is shown over it. That is in the clip then,
+    /// and the video does not stand still for a moment. Of use only with
+    /// `fullscreen_from_screen`.
+    pub notifications_in_clips: bool,
     /// Audio tracks of a clip, in this order. Any of `game`, `background`,
     /// `mic` and `discord`. Empty for clips without sound.
     pub audio_tracks: Vec<Track>,
@@ -341,6 +346,7 @@ impl Default for Config {
             monitor: None,
             #[cfg(not(windows))]
             fullscreen_from_screen: true,
+            notifications_in_clips: false,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
             save_key: default_save_key(),
@@ -542,7 +548,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 25] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 26] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -569,6 +575,7 @@ impl Config {
             ("keep_original", Value::from(self.keep_original), Scope::InPlace),
             ("voice_clip", Value::from(self.voice_clip), Scope::InPlace),
             ("voice_clip_strictness", Value::from(self.voice_clip_strictness.key()), Scope::InPlace),
+            ("notifications_in_clips", Value::from(self.notifications_in_clips), Scope::InPlace),
         ]
     }
 
@@ -608,6 +615,7 @@ impl Config {
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
             (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
             (expected.voice_clip, expected.voice_clip_strictness) = (self.voice_clip, self.voice_clip_strictness);
+            expected.notifications_in_clips = self.notifications_in_clips;
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);

@@ -98,6 +98,7 @@ pub enum Control {
     Original(bool),
     /// The phrase that saves a clip off or on.
     Voice(bool),
+    Notifications(bool),
     /// Record that phrase, or stop recording it.
     Phrase,
     /// How near to the phrase the sound has to come.
@@ -199,6 +200,7 @@ pub enum Stop {
     Encoder,
     Original,
     Voice,
+    Notifications,
     Phrase,
     Strictness,
     Key(Action),
@@ -216,7 +218,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 39] = [
+const STOPS: [Stop; 40] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -242,6 +244,7 @@ const STOPS: [Stop; 39] = [
     Stop::Color(Shade::Idle),
     Stop::Color(Shade::Letter),
     Stop::Color(Shade::Mouse),
+    Stop::Notifications,
     Stop::Voice,
     Stop::Phrase,
     Stop::Strictness,
@@ -277,6 +280,8 @@ const CANCEL: &str = "Cancel compressing";
 /// Shown in place of a switch that the daemon does not know.
 const DAEMON_OLD: &str = "Restart the daemon to use this";
 /// Says beside the switch of the phrase that it is a trial.
+/// About notifications over a fullscreen game, off and on.
+const NOTIFICATIONS: [&str; 2] = ["Kept out of a fullscreen game. The video stands still for a moment.", "Those over a fullscreen game stay in the video, and it runs on."];
 const EXPERIMENTAL: &str = "Experimental";
 /// What the phrase that saves a clip is for, beside its switch.
 const VOICE: &str = "Say your phrase to save a clip. Renver uses the microphone for it while it records.";
@@ -437,6 +442,9 @@ pub struct Info {
     /// Whether that window, or the picked one, is captured by itself the
     /// next time. Not said by an older daemon and for a window without a name.
     pub remembered: Option<bool>,
+    /// The daemon can keep notifications out of a fullscreen game or let
+    /// them in.
+    pub notifications: bool,
     /// The daemon knows the phrase that saves a clip.
     pub voice: bool,
     /// Why it does not listen for the phrase although that is on.
@@ -476,6 +484,7 @@ impl Info {
                 Some(("picked", value)) => info.picked = Some(value.to_string()),
                 Some(("window", value)) => info.window = value.split_once(' ').and_then(|(id, name)| Some((u64::from_str_radix(id, 16).ok()?, name.to_string()))),
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
+                Some(("notifications", _)) => info.notifications = true,
                 Some(("voice", _)) => info.voice = true,
                 Some(("voice_problem", value)) => info.voice_problem = Some(value.to_string()),
                 _ => {}
@@ -1017,6 +1026,12 @@ impl Panel {
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
+    }
+
+    /// Whether notifications can be let into clips, which is so only where
+    /// the daemon says it.
+    fn lets_notifications(&self) -> bool {
+        matches!(&self.daemon, Daemon::Running(info) if info.notifications)
     }
 
     /// True while the settings of the phrase are shown.
@@ -1748,9 +1763,18 @@ impl Panel {
     }
 
     /// The page with more options below `top`: the colours of the input
-    /// overlay, and the phrase that saves a clip. Returns where it ends.
+    /// overlay, notifications, and the phrase that saves a clip. Returns where
+    /// it ends.
     fn compose_more(&self, sketch: &mut Sketch, top: f32) -> f32 {
-        let y = self.compose_colors(sketch, top);
+        let mut y = self.compose_colors(sketch, top);
+        if self.lets_notifications() {
+            sketch.label(y, "Notifications");
+            let on = self.config.notifications_in_clips;
+            sketch.plain_choices(y, Stop::Notifications, Control::Notifications, on, [(false, "Keep out"), (true, "Let in")]);
+            let x = sketch.scene.stop(Stop::Notifications).map_or(COLUMN, |rect| rect.right() + 16.0);
+            sketch.beside(x, y, &[(NOTIFICATIONS[usize::from(on)], GREY)]);
+            y += ROW;
+        }
         self.compose_voice(sketch, y)
     }
 
@@ -2040,6 +2064,7 @@ impl Panel {
                     self.stop_phrase(effects);
                 }
             }
+            Control::Notifications(on) => apply_if(change(&mut self.config.notifications_in_clips, on), effects),
             Control::Phrase => match self.phrase {
                 Spoken::Recording(_) => effects.push(Effect::StopPhrase),
                 _ => effects.push(Effect::RecordPhrase),
@@ -2135,6 +2160,7 @@ impl Panel {
             Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
             // "Keep" is on the left.
             Some(Stop::Original) => Some(Control::Original(by < 0)),
+            Some(Stop::Notifications) => Some(Control::Notifications(by > 0)),
             Some(Stop::Voice) => Some(Control::Voice(by > 0)),
             Some(Stop::Strictness) => Self::step_choice(&Strictness::ALL, &self.config.voice_clip_strictness, by).map(Control::Strictness),
             _ => None,
@@ -2150,6 +2176,7 @@ impl Panel {
         match stop {
             Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
+            Stop::Notifications => self.more && self.lets_notifications(),
             Stop::Voice => self.more && self.voice_hint().is_none(),
             Stop::Phrase | Stop::Strictness => self.more && self.voices(),
             _ if self.more && !on_both => false,
@@ -2239,6 +2266,7 @@ impl Panel {
                     Some(Stop::Inputs) => Control::Inputs(!self.config.input_overlay),
                     Some(Stop::Compress) => Control::Compress(!self.config.compress),
                     Some(Stop::Display) => Control::Displays,
+                    Some(Stop::Notifications) => Control::Notifications(!self.config.notifications_in_clips),
                     Some(Stop::Voice) => Control::Voice(!self.config.voice_clip),
                     Some(Stop::Phrase) => Control::Phrase,
                     Some(Stop::Apply) => Control::Apply,
@@ -2586,6 +2614,28 @@ mod tests {
     }
 
     #[test]
+    fn notifications_can_be_let_in_where_the_daemon_knows_how() {
+        let mut panel = more();
+        assert!(!panel.shown(Stop::Notifications), "not where they are never kept out");
+        let Daemon::Running(info) = running(true) else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { notifications: true, ..info }));
+        assert!(Info::parse("notifications=known").notifications);
+        assert!(texts(&panel).contains(&NOTIFICATIONS[0].to_string()));
+        fits(&panel);
+        shot("notifications", &mut panel, 1.0);
+        assert_eq!(click(&mut panel, Control::Notifications(true)), [Effect::Apply(Scope::InPlace)]);
+        assert!(texts(&panel).contains(&NOTIFICATIONS[1].to_string()));
+        assert_eq!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap(), "notifications_in_clips = true\n");
+        fits(&panel);
+        for stop in STOPS {
+            assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
+        }
+        panel.focus = Some(Stop::Notifications);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::Apply(Scope::InPlace)]);
+        assert!(!panel.config.notifications_in_clips);
+    }
+
+    #[test]
     fn both_pages_are_as_tall_as_the_taller_one() {
         let mut panel = more();
         click(&mut panel, Control::Voice(true));
@@ -2698,7 +2748,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack | Stop::Voice | Stop::Phrase | Stop::Strictness);
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack | Stop::Notifications | Stop::Voice | Stop::Phrase | Stop::Strictness);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }

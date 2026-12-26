@@ -160,7 +160,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
         last_tick = tick;
 
         result = (|| {
-            let window::Aim { one_window, picked } = *shared.aim.lock().unwrap();
+            let window::Aim { one_window, picked, notifications } = *shared.aim.lock().unwrap();
             // A picked window that shows no picture stays black: the user
             // asked for that window, not for what else is on the screen.
             let wait = if picked.is_some() { Duration::MAX } else { wait };
@@ -168,6 +168,9 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             // is what reads the compositor's messages.
             let target = watcher.as_ref().filter(|_| one_window).and_then(Watcher::target);
             let lone = alone.as_ref().zip(target);
+            if let Some(alone) = &alone {
+                alone.allow_notifications(notifications);
+            }
             let stood_in = from_screen;
             from_screen = lone.is_some_and(|(alone, window)| {
                 from_screen || {

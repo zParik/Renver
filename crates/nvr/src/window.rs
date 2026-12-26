@@ -73,6 +73,8 @@ pub struct Aim {
     pub one_window: bool,
     /// The window the user picked. It goes before the game's.
     pub picked: Option<Picked>,
+    /// What is shown over a fullscreen game may be in the picture.
+    pub notifications: bool,
 }
 
 /// The part of single-window capture that differs between desktops: listing
