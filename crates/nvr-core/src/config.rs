@@ -192,6 +192,12 @@ pub struct Config {
     /// Display to record when the whole screen is recorded, for example
     /// `HDMI-A-1`. Largest active one when unset or empty.
     pub monitor: Option<String>,
+    /// Take the picture of a fullscreen game from the screen while Hyprland
+    /// draws that window and nothing else, which costs the game less than a
+    /// capture of the window. The window is captured whenever anything else
+    /// is drawn, and all the time without this.
+    #[cfg(not(windows))]
+    pub fullscreen_from_screen: bool,
     /// Audio tracks of a clip, in this order. Any of `game`, `background`,
     /// `mic` and `discord`. Empty for clips without sound.
     pub audio_tracks: Vec<Track>,
@@ -333,6 +339,8 @@ impl Default for Config {
             codec: "h264".to_string(),
             output_dir: "~/Videos/clips".to_string(),
             monitor: None,
+            #[cfg(not(windows))]
+            fullscreen_from_screen: true,
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
             save_key: default_save_key(),
@@ -525,6 +533,10 @@ impl Config {
     pub fn with_recording_of(mut self, other: &Config) -> Config {
         (self.fps, self.bitrate_mbps) = (other.fps, other.bitrate_mbps);
         (self.codec, self.monitor, self.audio_tracks) = (other.codec.clone(), other.monitor.clone(), other.audio_tracks.clone());
+        #[cfg(not(windows))]
+        {
+            self.fullscreen_from_screen = other.fullscreen_from_screen;
+        }
         self
     }
 
@@ -657,6 +669,13 @@ mod tests {
     #[test]
     fn empty_file_gives_defaults() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_fullscreen_game_comes_from_the_screen_unless_the_file_says_no() {
+        assert!(Config::parse("").unwrap().fullscreen_from_screen);
+        assert!(!Config::parse("fullscreen_from_screen = false").unwrap().fullscreen_from_screen);
     }
 
     #[test]
@@ -808,6 +827,8 @@ mod tests {
         assert!(!same(|c| c.bitrate_mbps = 50));
         assert!(!same(|c| c.codec = "hevc".to_string()));
         assert!(!same(|c| c.monitor = Some("DP-1".to_string())));
+        #[cfg(not(windows))]
+        assert!(!same(|c| c.fullscreen_from_screen = false));
         assert!(!same(|c| c.audio_tracks.push(Track::Mic)));
     }
 

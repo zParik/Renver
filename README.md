@@ -390,6 +390,29 @@ then gives the reason on its `source:` line, for example:
 source: the whole screen, because this desktop cannot record one window: only Hyprland can be asked which window is the game's
 ```
 
+### A fullscreen game, from the screen
+
+To capture a window, Hyprland draws it a second time, and the game pays for
+that with some of its frame rate. A fullscreen game is spared this: while
+Hyprland draws the game and nothing else on the monitor, the daemon takes the
+picture from the screen. Hyprland says when that is so, and the daemon asks
+it for every frame. On Hyprland a game in a window costs more frame rate than
+a fullscreen one, because Hyprland draws the window a second time for the
+recording.
+
+As soon as Hyprland draws anything else (a notification, a panel, another
+window, a popup of the game, a change of workspace), or does not answer in
+time, the picture comes from the window again. The video stands still for a
+few frames at each such change. With a screen shader or a zoom set in
+Hyprland, or on a monitor that is turned, the window is captured all the
+time.
+
+Two things are not covered: a message of Hyprland itself that is shown for
+less than a tenth of a second (`hyprctl notify` with a very short time),
+and a plugin that draws on its own. Either can get into a frame.
+`fullscreen_from_screen = false` in the config file captures the window all
+the time, as before.
+
 ### Recording from start to stop
 
 `ALT+F9`, "Record" in the settings panel or `nvr record` starts a recording, and
@@ -966,6 +989,7 @@ keep_original = true      # false deletes the clip once its copy is ready
 voice_clip = false        # save a clip when you say your phrase
 voice_clip_strictness = "normal"   # strict, normal or loose
 # monitor = "HDMI-A-1"    # the display to record; default: the largest active one
+fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
 ```
 
 The buffer lives in RAM. Its size in megabytes is
@@ -973,7 +997,7 @@ The buffer lives in RAM. Its size in megabytes is
 
 After editing the file by hand, run `nvr reload`. The daemon reads the file
 again and starts a new recording only if `fps`, `bitrate_mbps`, `codec`,
-`monitor` or `audio_tracks` changed. The settings panel does the same after
+`monitor`, `audio_tracks` or `fullscreen_from_screen` changed. The settings panel does the same after
 each change.
 
 `record = "always"` takes effect on `nvr reload` without touching a running

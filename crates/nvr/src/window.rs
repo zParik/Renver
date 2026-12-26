@@ -3,6 +3,7 @@
 //! only, so that a panel, a notification or another window on the same
 //! monitor stays out of it.
 
+pub mod alone;
 pub mod hyprland;
 pub mod remembered;
 

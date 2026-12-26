@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nvr_kms_helper::{Plane, PlaneMeta};
 
@@ -20,6 +20,7 @@ use crate::recorder::Shared;
 use crate::ring::Packet;
 use crate::size::video_size;
 use crate::toplevel::WindowCapture;
+use crate::window::alone::Alone;
 use crate::window::{self, Tracker, Watcher};
 use nvr_core::log;
 use nvr_core::still::Still;
@@ -33,6 +34,10 @@ pub struct VideoInfo {
     pub output: String,
     pub height: u32,
 }
+
+/// How long the graphics card may take to copy a picture of the screen. A
+/// game that keeps the card busy lets the copy wait behind its own pictures.
+const COPIED_WITHIN: Duration = Duration::from_millis(25);
 
 /// Where the picture of the whole screen comes from.
 enum Screen {
@@ -133,6 +138,14 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     let mut last_tick = -1i64;
     let mut inputs = nvr_core::inputs::Overlay::new(size.0, size.1);
     let mut still = Still::new(fps, false);
+    // Hyprland can tell when the game's window is all that a monitor shows.
+    let alone = match &screen {
+        Screen::Kms(_) if config.fullscreen_from_screen => Alone::watch(name),
+        _ => None,
+    };
+    // The screen stands in for the game's window at the moment, and the
+    // window has shown no new picture since it last did.
+    let (mut from_screen, mut stale) = (false, false);
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -154,7 +167,18 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             // The capture is asked on every frame, also for no window: that
             // is what reads the compositor's messages.
             let target = watcher.as_ref().filter(|_| one_window).and_then(Watcher::target);
-            let picture = match windows.as_mut().map(|capture| capture.frame(target).and_then(|buffer| buffer.map(|buffer| plane(buffer, width, height)).transpose())) {
+            let lone = alone.as_ref().zip(target);
+            let stood_in = from_screen;
+            from_screen = lone.is_some_and(|(alone, window)| {
+                from_screen || {
+                    alone.ask();
+                    alone.settled(window)
+                }
+            });
+            if from_screen != stood_in {
+                log!("the game's picture comes from {}", if from_screen { "the screen, which shows nothing else" } else { "its window again" });
+            }
+            let picture = match windows.as_mut().map(|capture| capture.frame(target, !from_screen).and_then(|buffer| buffer.map(|buffer| plane(buffer, width, height)).transpose())) {
                 Some(Ok(picture)) => picture,
                 Some(Err(reason)) => {
                     (windows, watcher, broken) = (None, None, Some(reason.into()));
@@ -167,7 +191,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             let problem = inputs.follow(overlay.as_ref(), inputs::Reader::start);
             // The picture of a window is from a moment ago, and the overlay
             // shows what was held then.
-            let taken = windows.as_ref().filter(|_| source == window::Source::Window).and_then(|capture| capture.taken());
+            let taken = windows.as_ref().filter(|_| source == window::Source::Window && !from_screen).and_then(|capture| capture.taken());
             let mut shown = overlay.as_ref().filter(|_| source != window::Source::Waiting).and_then(|_| inputs.shown(taken));
             // Only a window says when it has a new picture. A buffer of the
             // screen can hold one without a sign: a game that takes turns with
@@ -176,12 +200,35 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 window::Source::Window => {
                     let news = overlay.as_ref().is_some_and(|overlay| !overlay.own_track && inputs.is_news(shown, overlay.colors));
                     let new = windows.as_ref().is_some_and(WindowCapture::is_new);
-                    still.spares(tick, new || news || source != recorded)
+                    // The window's last picture is from before the screen
+                    // stood in. It is not shown again.
+                    stale &= !new && !from_screen;
+                    stale || still.spares(tick, from_screen || new || news || source != recorded)
                 }
                 window::Source::Waiting => still.spares(tick, source != recorded),
                 _ => false,
             };
-            if let (window::Source::Window, Some(plane), false) = (&source, picture, spared)
+            if let (window::Source::Window, true, Screen::Kms(capture)) = (&source, from_screen, &mut screen) {
+                let read = Instant::now();
+                let planes = capture.frame()?;
+                let whole = match lone {
+                    _ if planes.is_empty() => Err("the screen shows nothing"),
+                    Some((alone, window)) => {
+                        compositor.draw(planes)?;
+                        // Hyprland is only asked once the copy is done: it
+                        // draws into the buffer of the screen again soon.
+                        if compositor.drawn(COPIED_WITHIN) { alone.held(window, read) } else { Err("the graphics card took too long to copy the screen") }
+                    }
+                    None => Err("the window is gone"),
+                };
+                if let Err(reason) = whole {
+                    // What was drawn may show more than the window, so it is
+                    // not encoded. The video keeps the picture before it
+                    // until the window has a new one.
+                    (from_screen, stale, spared) = (false, true, true);
+                    log!("the game's picture comes from its window again: {reason}");
+                }
+            } else if let (window::Source::Window, Some(plane), false) = (&source, picture, spared)
                 && let Err(error) = compositor.draw(vec![plane])
             {
                 (windows, watcher, broken) = (None, None, Some(format!("the graphics driver cannot read the window's buffer: {error}").into()));

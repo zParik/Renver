@@ -324,8 +324,10 @@ impl WindowCapture {
 
     /// Follows `window`, or no window, and returns the newest finished
     /// picture of it. Never waits: a window with nothing new keeps its last
-    /// picture. An error means that one window cannot be recorded here.
-    pub fn frame(&mut self, window: Option<u64>) -> Result<Option<&Buffer>, String> {
+    /// picture. Without `more`, no further picture is asked for, which costs
+    /// the compositor nothing. An error means that one window cannot be
+    /// recorded here.
+    pub fn frame(&mut self, window: Option<u64>, more: bool) -> Result<Option<&Buffer>, String> {
         self.pump()?;
         self.is_new = false;
         if self.state.refusals >= MAX_REFUSALS {
@@ -375,7 +377,9 @@ impl WindowCapture {
                     self.is_new = true;
                 }
             }
-            if session.pending.is_none() && !session.slots.is_empty() {
+            // The first picture is asked for in any case: without one the window
+            // does not count as shown.
+            if (more || session.newest.is_none()) && session.pending.is_none() && !session.slots.is_empty() {
                 let slot = session.newest.map_or(0, |newest| 1 - newest);
                 let buffer = &session.slots[slot].buffer;
                 let frame = session.session.create_frame(&self.handle, self.state.serial);
