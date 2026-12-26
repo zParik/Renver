@@ -33,8 +33,9 @@ const ASK_AGAIN: Duration = Duration::from_millis(200);
 /// How long `Alone::held` waits for Hyprland's answer.
 const ANSWER_WITHIN: Duration = Duration::from_millis(4);
 
-/// The monitors with the window each one draws alone, and the two settings
-/// that change the picture of the screen but not that of a window. Nothing
+/// The monitors with the window each one draws alone and with their colors,
+/// and the two settings that change the picture of the screen but not that
+/// of a window. Nothing
 /// here changes anything in Hyprland.
 const QUESTION: &str = "[[BATCH]]j/monitors;j/getoption decoration:screen_shader;j/getoption cursor:zoom_factor";
 /// What Hyprland puts between the answers of a batch.
@@ -52,6 +53,24 @@ struct Monitor {
     solitary: String,
     /// 0 for a monitor that is not turned or mirrored.
     transform: i64,
+    /// The colors Hyprland turns the picture into for this monitor: "srgb",
+    /// "wide", "hdr" and more. "auto" in the config shows here as what it
+    /// became.
+    #[serde(rename = "colorManagementPreset")]
+    colors: String,
+    #[serde(rename = "sdrBrightness")]
+    brightness: f64,
+    #[serde(rename = "sdrSaturation")]
+    saturation: f64,
+}
+
+impl Monitor {
+    /// Whether the buffer of the screen holds the colors that a window's
+    /// picture holds. With another preset, or with brightness or saturation
+    /// set, it holds what the monitor needs.
+    fn shows_plain_colors(&self) -> bool {
+        self.colors == "srgb" && self.brightness == 1.0 && self.saturation == 1.0
+    }
 }
 
 /// The answer to `j/getoption`.
@@ -75,7 +94,7 @@ fn alone_on(answer: &str, name: &str) -> Option<u64> {
         return None;
     }
     // The picture of a turned monitor lies on its side in the screen's buffer.
-    let monitor = monitors.iter().find(|monitor| monitor.name == name && monitor.transform == 0)?;
+    let monitor = monitors.iter().find(|monitor| monitor.name == name && monitor.transform == 0 && monitor.shows_plain_colors())?;
     u64::from_str_radix(monitor.solitary.trim_start_matches("0x"), 16).ok().filter(|window| *window != 0)
 }
 
@@ -238,7 +257,7 @@ impl Alone {
 mod tests {
     use super::*;
 
-    const MONITORS: &str = r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0, "solitary": "55707806e560", "solitaryBlockedBy": null}, {"id": 1, "name": "eDP-1", "transform": 0, "solitary": "0", "solitaryBlockedBy": ["WINDOWED", "CANDIDATE"]}]"#;
+    const MONITORS: &str = r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0, "solitary": "55707806e560", "solitaryBlockedBy": null, "colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00}, {"id": 1, "name": "eDP-1", "transform": 0, "solitary": "0", "solitaryBlockedBy": ["WINDOWED", "CANDIDATE"], "colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00}]"#;
     const NO_SHADER: &str = r#"{"option": "decoration:screen_shader", "str": "[[EMPTY]]", "set": false }"#;
     const NO_ZOOM: &str = r#"{"option": "cursor:zoom_factor", "float": 1.000000, "set": false }"#;
 
@@ -265,9 +284,26 @@ mod tests {
         assert_eq!(alone_on(MONITORS, "HDMI-A-3"), None);
         assert_eq!(alone_on("unknown request", "HDMI-A-3"), None);
         // A Hyprland from before it told which window is alone.
-        assert_eq!(alone_on(&answer([r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0}]"#, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
+        assert_eq!(alone_on(&answer([r#"[{"id": 0, "name": "HDMI-A-3", "transform": 0, "colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00}]"#, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
         let turned = MONITORS.replacen(r#""transform": 0"#, r#""transform": 1"#, 1);
         assert_eq!(alone_on(&answer([&turned, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None);
+    }
+
+    #[test]
+    fn other_colors_on_the_monitor_mean_not_alone() {
+        let plain = r#""colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 1.00"#;
+        for other in [
+            r#""colorManagementPreset": "hdr", "sdrBrightness": 1.00, "sdrSaturation": 1.00"#,
+            r#""colorManagementPreset": "wide", "sdrBrightness": 1.00, "sdrSaturation": 1.00"#,
+            r#""colorManagementPreset": "srgb", "sdrBrightness": 1.20, "sdrSaturation": 1.00"#,
+            r#""colorManagementPreset": "srgb", "sdrBrightness": 1.00, "sdrSaturation": 0.90"#,
+            // A Hyprland that does not tell the colors.
+            r#""sdrBrightness": 1.00, "sdrSaturation": 1.00"#,
+            r#""colorManagementPreset": "srgb""#,
+        ] {
+            let monitors = MONITORS.replacen(plain, other, 1);
+            assert_eq!(alone_on(&answer([&monitors, NO_SHADER, NO_ZOOM]), "HDMI-A-3"), None, "{other}");
+        }
     }
 
     #[test]

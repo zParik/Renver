@@ -404,8 +404,9 @@ As soon as Hyprland draws anything else (a notification, a panel, another
 window, a popup of the game, a change of workspace), or does not answer in
 time, the picture comes from the window again. The video stands still for a
 few frames at each such change. With a screen shader or a zoom set in
-Hyprland, or on a monitor that is turned, the window is captured all the
-time.
+Hyprland, on a monitor that is turned, or on one with other colors than plain
+sRGB (an HDR or wide preset, SDR brightness or saturation changed), the
+window is captured all the time.
 
 Two things are not covered: a message of Hyprland itself that is shown for
 less than a tenth of a second (`hyprctl notify` with a very short time),
