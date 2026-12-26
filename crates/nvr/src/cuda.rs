@@ -1,5 +1,5 @@
-//! The few CUDA driver calls needed to copy an OpenGL texture into an encoder
-//! frame. The library is loaded at run time so the program still starts on
+//! The few CUDA driver calls needed to give an OpenGL texture to the encoder,
+//! or to copy it into an encoder frame. The library is loaded at run time so the program still starts on
 //! machines without an NVIDIA driver.
 
 use std::ffi::{OsStr, c_void};
@@ -9,6 +9,8 @@ use libloading::Library;
 type Handle = *mut c_void;
 
 const REGISTER_READ_ONLY: u32 = 1;
+/// What NVENC asks of an array that it reads pictures from.
+const REGISTER_SURFACE: u32 = 4;
 const MEMORY_TYPE_DEVICE: u32 = 2;
 const MEMORY_TYPE_ARRAY: u32 = 3;
 
@@ -127,6 +129,51 @@ impl Cuda {
         // SAFETY: `resource` came from `register_texture` and is released once.
         unsafe {
             if (self.push)(context) == 0 {
+                (self.unregister)(resource);
+                (self.pop)(&mut std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// Registers an OpenGL 2D texture and keeps it mapped, so that the encoder
+    /// can read every picture from it without a copy. Returns the resource
+    /// and the array that CUDA sees the texture as. The OpenGL context that
+    /// owns the texture must be current on the calling thread, and everything
+    /// drawn into the texture has to be finished before the array is read.
+    pub fn hold_texture(&self, context: Handle, texture: u32, gl_target: u32) -> Result<(Handle, Handle), String> {
+        let mut resource = std::ptr::null_mut();
+        let mut array = std::ptr::null_mut();
+        // SAFETY: `context` is a live CUDA context, and both are valid out
+        // pointers. What was registered is released again on an error.
+        unsafe {
+            check((self.push)(context), "cuCtxPushCurrent")?;
+            let result = (|| {
+                check((self.register_image)(&mut resource, texture, gl_target, REGISTER_SURFACE), "cuGraphicsGLRegisterImage")?;
+                let mut held = check((self.map)(1, &mut resource, std::ptr::null_mut()), "cuGraphicsMapResources");
+                if held.is_ok() {
+                    held = check((self.mapped_array)(&mut array, resource, 0, 0), "cuGraphicsSubResourceGetMappedArray");
+                    if held.is_err() {
+                        (self.unmap)(1, &mut resource, std::ptr::null_mut());
+                    }
+                }
+                if held.is_err() {
+                    (self.unregister)(resource);
+                }
+                held
+            })();
+            (self.pop)(&mut std::ptr::null_mut());
+            result?;
+        }
+        Ok((resource, array))
+    }
+
+    /// Lets go of a texture from `hold_texture`.
+    pub fn release_texture(&self, context: Handle, resource: Handle) {
+        let mut resource = resource;
+        // SAFETY: `resource` came from `hold_texture` and is released once.
+        unsafe {
+            if (self.push)(context) == 0 {
+                (self.unmap)(1, &mut resource, std::ptr::null_mut());
                 (self.unregister)(resource);
                 (self.pop)(&mut std::ptr::null_mut());
             }

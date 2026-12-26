@@ -9,7 +9,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nvr_kms_helper::{Plane, PlaneMeta, MODIFIER_INVALID};
 
@@ -41,6 +41,8 @@ const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const GL_ALREADY_SIGNALED: u32 = 0x911A;
 const GL_CONDITION_SATISFIED: u32 = 0x911C;
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+/// Time between two looks at whether the card has drawn a picture.
+const DRAWN_CHECK: Duration = Duration::from_micros(250);
 /// `R8  ` and `GR88`: one byte, and two bytes, for each pixel.
 const NV12_PLANES: [u32; 2] = [u32::from_le_bytes(*b"R8  "), u32::from_le_bytes(*b"GR88")];
 
@@ -655,6 +657,28 @@ impl Compositor {
             keep
         });
         Ok(())
+    }
+
+    /// Waits until the graphics card has drawn everything asked so far, no
+    /// longer than `within`. False when it has not by then.
+    pub fn drawn(&self, within: Duration) -> bool {
+        // SAFETY: the context made current in `new` is still current on this thread.
+        let fence = unsafe { glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
+        if fence.is_null() {
+            return false;
+        }
+        // SAFETY: as above. Without the flush the card may not start.
+        unsafe { glFlush() };
+        // The driver keeps a processor core busy while it waits, so this
+        // asks now and then and sleeps in between.
+        let (fence, start) = (Fence(fence), Instant::now());
+        while !fence.passed(Duration::ZERO) {
+            if start.elapsed() >= within {
+                return false;
+            }
+            std::thread::sleep(DRAWN_CHECK);
+        }
+        true
     }
 
     /// Draws a moving test pattern instead of the screen. Used to check the
