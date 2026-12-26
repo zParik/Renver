@@ -6,6 +6,7 @@
 //! The encoders of AMD and Intel want brightness and colors apart, and get them
 //! drawn into their own memory.
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
@@ -43,6 +44,8 @@ const GL_CONDITION_SATISFIED: u32 = 0x911C;
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
 /// Time between two looks at whether the card has drawn a picture.
 const DRAWN_CHECK: Duration = Duration::from_micros(250);
+/// The longest time until the second look.
+const LONGEST_NAP: Duration = Duration::from_millis(2);
 /// `R8  ` and `GR88`: one byte, and two bytes, for each pixel.
 const NV12_PLANES: [u32; 2] = [u32::from_le_bytes(*b"R8  "), u32::from_le_bytes(*b"GR88")];
 
@@ -259,6 +262,19 @@ fn has_alpha(fourcc: u32) -> bool {
     bytes[0] == b'A' || bytes[1] == b'A'
 }
 
+/// Whether `plane`, drawn first and so without blending, leaves nothing of a
+/// screen of `space` pixels free.
+fn covers(plane: &PlaneMeta, space: (u32, u32)) -> bool {
+    let reaches = |at: i32, size: u32, end: u32| at <= 0 && at as i64 + size as i64 >= end as i64;
+    reaches(plane.crtc_x, plane.crtc_w, space.0) && reaches(plane.crtc_y, plane.crtc_h, space.1)
+}
+
+/// How long to sleep before the second look at a picture, when the one before
+/// it took `last`: most of that time, as pictures in a row take about as long.
+fn nap(last: Duration) -> Duration {
+    (last * 3 / 4).clamp(DRAWN_CHECK, LONGEST_NAP)
+}
+
 /// Frames an unused import is kept for before its buffer is released.
 const IMPORT_KEEP_FRAMES: u64 = 120;
 
@@ -332,6 +348,8 @@ pub struct Compositor {
     targets: Vec<Target>,
     imports: Vec<Import>,
     frame: u64,
+    /// How long `drawn` waited for the last picture.
+    waited: Cell<Duration>,
 }
 
 impl Compositor {
@@ -406,6 +424,7 @@ impl Compositor {
                 targets: Vec::new(),
                 imports: Vec::new(),
                 frame: 0,
+                waited: Cell::new(Duration::ZERO),
             };
 
             let (width, height) = size;
@@ -612,10 +631,12 @@ impl Compositor {
     /// ones are blended with their (premultiplied) alpha.
     pub fn draw(&mut self, planes: Vec<Plane>) -> Result<(), String> {
         self.frame += 1;
-        // SAFETY: the context made current in `new` is still current on this thread.
-        unsafe {
-            glClearColor(0.0, 0.0, 0.0, 1.0);
-            glClear(GL_COLOR_BUFFER_BIT);
+        if !planes.first().is_some_and(|plane| covers(&plane.meta, self.space)) {
+            // SAFETY: the context made current in `new` is still current on this thread.
+            unsafe {
+                glClearColor(0.0, 0.0, 0.0, 1.0);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
         }
         for (index, plane) in planes.into_iter().enumerate() {
             let meta = plane.meta;
@@ -672,12 +693,17 @@ impl Compositor {
         // The driver keeps a processor core busy while it waits, so this
         // asks now and then and sleeps in between.
         let (fence, start) = (Fence(fence), Instant::now());
+        let mut pause = nap(self.waited.get());
         while !fence.passed(Duration::ZERO) {
-            if start.elapsed() >= within {
+            let waited = start.elapsed();
+            if waited >= within {
+                self.waited.set(waited);
                 return false;
             }
-            std::thread::sleep(DRAWN_CHECK);
+            std::thread::sleep(pause.min(within - waited));
+            pause = DRAWN_CHECK;
         }
+        self.waited.set(start.elapsed());
         true
     }
 
@@ -977,6 +1003,23 @@ mod tests {
             }
             glDeleteTextures(1, &texture);
         }
+    }
+
+    #[test]
+    fn only_a_plane_over_the_whole_screen_covers_it() {
+        let plane = |x, y, w, h| PlaneMeta { crtc_x: x, crtc_y: y, crtc_w: w, crtc_h: h, ..Default::default() };
+        assert!(covers(&plane(0, 0, 2560, 1440), (2560, 1440)));
+        assert!(covers(&plane(-10, 0, 2600, 1440), (2560, 1440)));
+        assert!(!covers(&plane(0, 0, 2560, 1439), (2560, 1440)));
+        assert!(!covers(&plane(1, 0, 2560, 1440), (2560, 1440)));
+        assert!(!covers(&plane(320, 0, 1920, 1440), (2560, 1440)));
+    }
+
+    #[test]
+    fn the_first_nap_follows_the_last_picture_within_limits() {
+        assert_eq!(nap(Duration::ZERO), DRAWN_CHECK);
+        assert_eq!(nap(Duration::from_micros(1000)), Duration::from_micros(750));
+        assert_eq!(nap(Duration::from_secs(1)), LONGEST_NAP);
     }
 
     #[test]
