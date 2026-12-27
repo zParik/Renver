@@ -33,7 +33,7 @@ Website: <https://zparik.github.io/Renver/>
 
 ## Status
 
-Version 0.2.3-alpha.1. It has been run on one machine: Arch Linux, Hyprland
+Version 0.2.4-alpha. It has been run on one machine: Arch Linux, Hyprland
 0.57, an NVIDIA RTX 50-series laptop GPU, FFmpeg 9.1, PipeWire 1.6.
 
 Works:
@@ -238,8 +238,8 @@ The same steps by hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.3-alpha.1-x86_64-archlinux.tar.gz
-cd renver-0.2.3-alpha.1-x86_64-archlinux
+tar -xzf renver-0.2.4-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.4-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -251,6 +251,11 @@ Quadro M and P cards stay on, take the
 `renver-<version>-x86_64-linux.tar.gz` archive instead. It brings its own FFmpeg
 and works with driver 530.41.03 or newer. The install script does this by itself;
 the pacman package cannot.
+
+On an NVIDIA card Renver encodes with code of its own, through NVIDIA's encoder
+library. If that cannot start, it uses FFmpeg. `NVR_ENCODER=ffmpeg nvr daemon`
+always uses FFmpeg, for example to find out whether a fault is in Renver's own
+encoder.
 
 ### What it costs
 
@@ -316,8 +321,8 @@ openSUSE ship has no x264, so there take `ffmpeg` from RPM Fusion or Packman.
 Then:
 
 ```sh
-tar -xzf renver-0.2.3-alpha.1-x86_64-linux.tar.gz
-cd renver-0.2.3-alpha.1-x86_64-linux
+tar -xzf renver-0.2.4-alpha-x86_64-linux.tar.gz
+cd renver-0.2.4-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
