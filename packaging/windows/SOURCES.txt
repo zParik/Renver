@@ -17,7 +17,7 @@ Renver builds them from these commits:
 
   FFmpeg    https://github.com/FFmpeg/FFmpeg/tree/b19b76de5528db185d0887a931957afbb16d3194
   x264      https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
-  Headers   https://github.com/FFmpeg/nv-codec-headers/tree/f2053071ea93137255b6dcf42e9b4c9e0965a44e
+  Headers   https://github.com/FFmpeg/nv-codec-headers/tree/7c8e7fc751f803c672b42c37d9199c8a4f98b327
             https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0
   libvpl    https://github.com/intel/libvpl/tree/d77f9195cf495b937631607333288fd917ae8939
 

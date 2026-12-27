@@ -27,7 +27,10 @@ get() {
 }
 get ffmpeg https://github.com/FFmpeg/FFmpeg.git b19b76de5528db185d0887a931957afbb16d3194
 [ $system = linux ] || get x264 https://code.videolan.org/videolan/x264.git 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
-get nvidia https://github.com/FFmpeg/nv-codec-headers.git f2053071ea93137255b6dcf42e9b4c9e0965a44e
+# Version 12.1, not the newest: FFmpeg refuses every driver that is older than
+# these headers. 12.1 takes 530 and newer, 13.1 only 610 and newer, which does
+# not exist for GTX 900 and 1000 or Quadro M and P cards.
+get nvidia https://github.com/FFmpeg/nv-codec-headers.git 7c8e7fc751f803c672b42c37d9199c8a4f98b327
 [ $system = linux ] || get amd https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git 57ee0cfb0e1a08d9041f77435653794c1b012be0 amf/public/include
 [ $system = linux ] || get vpl https://github.com/intel/libvpl.git d77f9195cf495b937631607333288fd917ae8939
 

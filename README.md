@@ -107,7 +107,8 @@ processor record 1080p at most, and no picture twice: a clip of a game at 43 FPS
 had about 38 frames a second. That cost the game 7 to 8% of its frame rate on a
 10th generation Intel laptop, and 10 to 11% at 130 FPS. Keep `codec = "h264"` on
 Intel chips up to that generation: most of them do HEVC with the same units that
-draw the game. In PowerShell, without administrator rights:
+draw the game. An NVIDIA card needs driver 531.61 or newer. In PowerShell,
+without administrator rights:
 
 ```powershell
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
@@ -126,8 +127,8 @@ clip only while a game is in front.
 ## Debian, Ubuntu and Linux Mint (early test)
 
 One package is for Debian 12 and 13, Ubuntu 23.04 and newer, Linux Mint 22 and
-what is based on them. It needs an NVIDIA card with NVIDIA's own driver, or AMD
-or Intel graphics that can encode video.
+what is based on them. It needs an NVIDIA card with NVIDIA's own driver, version
+530.41.03 or newer, or AMD or Intel graphics that can encode video.
 Download `renver_<version>_amd64.deb` from the
 [releases](https://github.com/zParik/Renver/releases/latest) and install it:
 
@@ -242,7 +243,11 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
 
 With an NVIDIA card you also need the proprietary driver (`nvidia-utils` on
-Arch), which provides NVENC and CUDA.
+Arch), which provides NVENC and CUDA. The FFmpeg of Arch only works with driver
+610 or newer. For an older one, such as the 580 series that GTX 900 and 1000 and
+Quadro M and P cards stay on, take the
+`renver-<version>-x86_64-linux.tar.gz` archive instead. It brings its own FFmpeg
+and works with driver 530.41.03 or newer.
 
 ### What it costs
 
@@ -1028,6 +1033,7 @@ settings.
 | `missing CAP_SYS_ADMIN` | The helper lost its capability, usually after an update. Run the `setcap` line again. |
 | `not recording, no game is running` | No process carries a Steam, Heroic, Lutris or Prism marker. For a game started another way, press "Capture until it closes" or "Detect next time" in the settings panel, or run `nvr daemon --always`. |
 | `cannot open the NVIDIA GPU for encoding` | The NVIDIA driver or its CUDA library is missing or does not match the loaded kernel module. Reboot after a driver update. |
+| `cannot start the encoder h264_nvenc: Function not implemented` | FFmpeg was built for a newer NVIDIA driver than yours, or the card lacks the codec. The lines before it in the log of the daemon name the driver it wants. Update the driver, or on Arch use the [`linux` archive](#other-distributions). |
 | `no active output named ...` | The `monitor` setting names a connector that is off or absent. `hyprctl monitors` lists the valid names. |
 
 ## How it works
