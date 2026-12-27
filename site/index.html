@@ -339,7 +339,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
   <div class="band__text">
     <h2>What the Linux version needs</h2>
     <ul class="plain">
-      <li>An NVIDIA card with the proprietary driver, or AMD or Intel graphics that can encode video through VA-API. On Arch the driver has to be 610 or newer; with an older one, use the archive for other distributions.</li>
+      <li>An NVIDIA card with the proprietary driver, or AMD or Intel graphics that can encode video through VA-API. With a driver older than 610 on Arch, use the install script and not the pacman package.</li>
       <li>A Wayland compositor that drives the display through KMS.</li>
       <li>PipeWire, for audio.</li>
     </ul>

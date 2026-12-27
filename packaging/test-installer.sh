@@ -56,6 +56,23 @@ as_player --no-autostart
 echo "--- a release that does not exist"
 if as_player --version 0.0.0-none; then fail "a missing release did not stop the installer"; fi
 
+echo "--- NVIDIA drivers that the FFmpeg of Arch does not take"
+# with_driver VERSION ARGUMENTS: installs as if that driver were loaded.
+with_driver() {
+  echo "$1" >/tmp/driver
+  sed 's|/sys/module/nvidia/version|/tmp/driver|g' "$site/install.sh" >/tmp/install.sh
+  installer=/tmp/install.sh as_player "${@:2}"
+}
+# Whether the installed nvr needs the FFmpeg of Arch.
+needs_ffmpeg() { [[ $(ldd /usr/local/bin/nvr) == *libavcodec* ]]; }
+with_driver 580.119.02
+if needs_ffmpeg; then fail "driver 580 got the build that cannot record with it"; fi
+[[ $(getcap /usr/local/bin/nvr-kms-helper) == *cap_sys_admin=ep* ]] || fail "the helper of the linux archive has no capability"
+with_driver 580.119.02 --version 0.2.3-alpha
+needs_ffmpeg || fail "a release whose linux archive does not help was taken from it"
+with_driver 610.43.02
+needs_ffmpeg || fail "driver 610 did not get the build for Arch"
+
 echo "--- the context menu"
 menu="$home/.local/share/kio/servicemenus/renver-compress.desktop"
 # Releases before the one that can compress have no entries.

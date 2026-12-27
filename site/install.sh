@@ -40,6 +40,8 @@ UNINSTALL=0
 # 1 when this runs as renver-setup from the pacman package.
 SETUP=0
 READER_PACKAGE="renver-input-helper"
+# 1 when the NVIDIA driver is too old for the FFmpeg of Arch.
+OLD_NVIDIA=0
 # Whether to install the key reader: 1, 0, or empty to ask.
 KEY_READER=""
 # Whether to add the entries to the file managers: 1, 0, or empty to ask.
@@ -227,10 +229,15 @@ warn() { printf '    %s!%s %s\n' "$BLUSH$BOLD" "$RESET" "$1"; }
 
 # Renver records with NVIDIA's own driver, and through VA-API on AMD and Intel.
 check_graphics() {
-  local found=""
+  local found="" driver
   if [[ -r /sys/module/nvidia/version ]]; then
-    ok "NVIDIA driver $(</sys/module/nvidia/version)"
+    driver=$(</sys/module/nvidia/version)
+    ok "NVIDIA driver $driver"
     found=1
+    # The FFmpeg of Arch refuses drivers before 610. GTX 900 and 1000 and
+    # Quadro M and P cards stay on 580.
+    driver=${driver%%.*}
+    if [[ $driver =~ ^[0-9]+$ ]] && ((driver < 610)); then OLD_NVIDIA=1; fi
   fi
   if [[ -d /sys/module/amdgpu ]]; then
     ok "AMD graphics"
@@ -413,6 +420,16 @@ download() {
   if [[ ! $VERSION =~ ^[0-9A-Za-z.+-]+$ ]]; then die "'$VERSION' is not a version."; fi
 
   ARCHIVE="renver-$VERSION-x86_64-archlinux"
+  if ((OLD_NVIDIA)); then
+    # This archive has an FFmpeg of its own, which takes drivers from 530 on
+    # since 0.2.3-alpha.1.
+    if [[ $VERSION =~ ^0\.(1\.|2\.[0-2]-|2\.3-alpha$) ]]; then
+      warn "Renver $VERSION cannot record with this NVIDIA driver. 0.2.3-alpha.1 and newer can."
+    else
+      ARCHIVE="renver-$VERSION-x86_64-linux"
+      note "The FFmpeg of Arch needs NVIDIA driver 610, so this takes the build that brings its own."
+    fi
+  fi
   base="https://github.com/$REPO/releases/download/v$VERSION"
   note "Renver $VERSION from github.com/$REPO"
   if ! fetch "$base/$ARCHIVE.tar.gz" "$TMP/$ARCHIVE.tar.gz"; then
@@ -593,6 +610,11 @@ check_package() {
     die "nvr-kms-helper may not read the screen." "Install the package again: sudo pacman -S renver"
   fi
   check_graphics
+  if ((OLD_NVIDIA)); then
+    warn "The pacman package cannot record with this NVIDIA driver, because the FFmpeg of Arch needs 610."
+    note "Remove the package and use the installer, which takes another build:"
+    note "sudo pacman -Rc renver && curl -fsSL https://zparik.github.io/Renver/install.sh | bash"
+  fi
   old_copies
 }
 

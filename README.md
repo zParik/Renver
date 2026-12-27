@@ -247,7 +247,8 @@ Arch), which provides NVENC and CUDA. The FFmpeg of Arch only works with driver
 610 or newer. For an older one, such as the 580 series that GTX 900 and 1000 and
 Quadro M and P cards stay on, take the
 `renver-<version>-x86_64-linux.tar.gz` archive instead. It brings its own FFmpeg
-and works with driver 530.41.03 or newer.
+and works with driver 530.41.03 or newer. The install script does this by itself;
+the pacman package cannot.
 
 ### What it costs
 
@@ -1047,7 +1048,7 @@ settings.
 | `missing CAP_SYS_ADMIN` | The helper lost its capability, usually after an update. Run the `setcap` line again. |
 | `not recording, no game is running` | No process carries a Steam, Heroic, Lutris or Prism marker. For a game started another way, press "Capture until it closes" or "Detect next time" in the settings panel, or run `nvr daemon --always`. |
 | `cannot open the NVIDIA GPU for encoding` | The NVIDIA driver or its CUDA library is missing or does not match the loaded kernel module. Reboot after a driver update. |
-| `cannot start the encoder h264_nvenc: Function not implemented` | FFmpeg was built for a newer NVIDIA driver than yours, or the card lacks the codec. The lines before it in the log of the daemon name the driver it wants. Update the driver, or on Arch use the [`linux` archive](#other-distributions). |
+| `cannot start the encoder h264_nvenc: Function not implemented` | FFmpeg was built for a newer NVIDIA driver than yours, or the card lacks the codec. The lines before it in the log of the daemon name the driver it wants. Update the driver, or on Arch run the install script again, which picks a build that fits. |
 | `no active output named ...` | The `monitor` setting names a connector that is off or absent. `hyprctl monitors` lists the valid names. |
 
 ## How it works
