@@ -19,6 +19,7 @@ fn main() {
         .default_enum_style(bindgen::EnumVariation::Consts)
         .prepend_enum_name(false)
         .derive_default(true)
+        .derive_partialeq(true)
         .layout_tests(false)
         .generate_comments(false)
         .generate()
