@@ -8,6 +8,7 @@ use libloading::Library;
 
 type Handle = *mut c_void;
 
+const OUT_OF_MEMORY: i32 = 2;
 const REGISTER_READ_ONLY: u32 = 1;
 /// What NVENC asks of an array that it reads pictures from.
 const REGISTER_SURFACE: u32 = 4;
@@ -91,10 +92,10 @@ pub struct Cuda {
 }
 
 fn check(code: i32, what: &str) -> Result<(), String> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!("{what} failed (CUDA error {code})"))
+    match code {
+        0 => Ok(()),
+        OUT_OF_MEMORY => Err(format!("the graphics card has no memory left ({what})")),
+        _ => Err(format!("{what} failed (CUDA error {code})")),
     }
 }
 
@@ -300,6 +301,13 @@ mod tests {
         assert_eq!(no_boost(None), Some("1"));
         assert_eq!(no_boost(Some(OsStr::new("0"))), None);
         assert_eq!(no_boost(Some(OsStr::new("1"))), None);
+    }
+
+    #[test]
+    fn a_full_card_is_told_in_words() {
+        assert_eq!(check(0, "cuCtxCreate"), Ok(()));
+        assert_eq!(check(2, "cuCtxCreate").unwrap_err(), "the graphics card has no memory left (cuCtxCreate)");
+        assert_eq!(check(219, "cuGLGetDevices").unwrap_err(), "cuGLGetDevices failed (CUDA error 219)");
     }
 
     /// Runs on the card in `NVR_TEST_CARD`, such as `/dev/dri/card1`.

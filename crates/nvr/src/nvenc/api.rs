@@ -23,7 +23,9 @@ fn supported(driver: u32) -> Result<(), String> {
 /// Puts the failure `status` into words. `text` is what the library says.
 fn explain(what: &str, status: sys::NVENCSTATUS, text: &str) -> String {
     match status {
-        sys::NV_ENC_ERR_OUT_OF_MEMORY => format!("{what}: the graphics card has no room for another recording"),
+        // GeForce cards give the second answer at the most recordings that they
+        // take at a time.
+        sys::NV_ENC_ERR_OUT_OF_MEMORY | sys::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY => format!("{what}: the graphics card has no room for another recording"),
         sys::NV_ENC_ERR_NO_ENCODE_DEVICE | sys::NV_ENC_ERR_UNSUPPORTED_DEVICE => format!("{what}: this graphics card has no encoder"),
         _ if text.is_empty() => format!("{what} (NVENC error {status})"),
         _ => format!("{what}: {text} (NVENC error {status})"),
@@ -102,6 +104,8 @@ mod tests {
     fn a_failure_is_told_in_words_where_there_are_some() {
         let told = |status, text| explain("cannot start the encoder", status, text);
         assert_eq!(told(sys::NV_ENC_ERR_OUT_OF_MEMORY, ""), "cannot start the encoder: the graphics card has no room for another recording");
+        // What GeForce cards say at the most recordings they take at a time.
+        assert_eq!(told(sys::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY, "key"), "cannot start the encoder: the graphics card has no room for another recording");
         assert_eq!(told(sys::NV_ENC_ERR_UNSUPPORTED_DEVICE, ""), "cannot start the encoder: this graphics card has no encoder");
         assert_eq!(told(sys::NV_ENC_ERR_INVALID_PARAM, "bad width"), "cannot start the encoder: bad width (NVENC error 8)");
         assert_eq!(told(sys::NV_ENC_ERR_INVALID_PARAM, ""), "cannot start the encoder (NVENC error 8)");

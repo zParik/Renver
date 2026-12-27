@@ -37,7 +37,7 @@ enum Way {
 }
 
 /// Whether our own encoder failed in the middle of a recording. FFmpeg then
-/// encodes for as long as this program runs.
+/// encodes from there on, if it can.
 static OWN_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Has to be dropped before the compositor whose picture it encodes.
@@ -45,32 +45,56 @@ pub enum Encoder {
     /// On NVIDIA, straight with the library of the driver.
     Own(Box<Nvenc>),
     /// On AMD and Intel, and on NVIDIA when the other one does not work.
-    FFmpeg(FFmpeg),
+    FFmpeg(Box<FFmpeg>),
 }
 
-/// Whether to encode on NVIDIA without FFmpeg. `setting` is what the user has
-/// in `NVR_ENCODER`, and `failed` whether that went wrong before.
-fn wants_own(setting: Option<&OsStr>, failed: bool) -> bool {
-    !failed && setting.is_none_or(|setting| setting != "ffmpeg")
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Own,
+    FFmpeg,
+}
+
+/// The encoders to try on NVIDIA, the best first. `setting` is what the user
+/// has in `NVR_ENCODER`, and `failed` whether our own broke before.
+fn order(setting: Option<&OsStr>, failed: bool) -> &'static [Kind] {
+    match failed {
+        _ if setting.is_some_and(|setting| setting == "ffmpeg") => &[Kind::FFmpeg],
+        // An FFmpeg that is newer than the driver cannot encode at all.
+        true => &[Kind::FFmpeg, Kind::Own],
+        false => &[Kind::Own, Kind::FFmpeg],
+    }
 }
 
 impl Encoder {
     /// An encoder for the pictures of `compositor`, which runs on `card`.
     pub fn new(config: &Config, card: &Card, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
-        if !card.uses_nvenc() || !wants_own(std::env::var_os("NVR_ENCODER").as_deref(), OWN_FAILED.load(Ordering::Relaxed)) {
-            return FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg);
+        if !card.uses_nvenc() {
+            return FFmpeg::new(config, card, compositor, fps).map(|ffmpeg| Self::FFmpeg(Box::new(ffmpeg)));
         }
-        match Nvenc::start(config, compositor, fps) {
-            Ok(nvenc) => {
-                log!("Renver's own encoder records");
-                Ok(Self::Own(Box::new(nvenc)))
-            }
-            Err(reason) => {
-                log!("FFmpeg encodes instead: {reason}");
-                // If it cannot either, our reason is the clearer one.
-                FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg).map_err(|_| reason)
+        let mut told = String::new();
+        for kind in order(std::env::var_os("NVR_ENCODER").as_deref(), OWN_FAILED.load(Ordering::Relaxed)) {
+            let (name, started) = match kind {
+                Kind::Own => ("Renver's own encoder", Nvenc::start(config, compositor, fps).map(|nvenc| Self::Own(Box::new(nvenc)))),
+                Kind::FFmpeg => ("FFmpeg", FFmpeg::new(config, card, compositor, fps).map(|ffmpeg| Self::FFmpeg(Box::new(ffmpeg)))),
+            };
+            match started {
+                Ok(encoder) => {
+                    log!("{name} records");
+                    if *kind == Kind::Own {
+                        OWN_FAILED.store(false, Ordering::Relaxed);
+                    }
+                    return Ok(encoder);
+                }
+                Err(reason) => {
+                    log!("{name} cannot start: {reason}");
+                    // Ours says it in clearer words.
+                    if *kind == Kind::Own || told.is_empty() {
+                        told = reason;
+                    }
+                }
             }
         }
+        Err(told)
     }
 
     pub fn params(&self) -> Result<CodecParams, String> {
@@ -375,11 +399,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ffmpeg_encodes_when_asked_to_or_after_a_failure() {
-        assert!(wants_own(None, false));
-        assert!(wants_own(Some(OsStr::new("")), false));
-        assert!(!wants_own(Some(OsStr::new("ffmpeg")), false));
-        assert!(!wants_own(None, true));
+    fn the_other_encoder_is_there_when_the_first_cannot_start() {
+        assert_eq!(order(None, false), [Kind::Own, Kind::FFmpeg]);
+        assert_eq!(order(Some(OsStr::new("")), false), [Kind::Own, Kind::FFmpeg]);
+        assert_eq!(order(None, true), [Kind::FFmpeg, Kind::Own]);
+        // Who asks for FFmpeg gets nothing else.
+        assert_eq!(order(Some(OsStr::new("ffmpeg")), false), [Kind::FFmpeg]);
+        assert_eq!(order(Some(OsStr::new("ffmpeg")), true), [Kind::FFmpeg]);
     }
 
     /// Runs on the card in `NVR_TEST_CARD`, such as `/dev/dri/card1`.
@@ -406,10 +432,13 @@ mod tests {
         assert!(matches!(own, Encoder::Own(_)));
         let from_own = encode(&mut own, &mut compositor);
         drop(own);
+        // An FFmpeg that is newer than the driver cannot encode. Then our own
+        // encoder gets another chance, or nothing would record any more.
+        let ffmpeg_works = FFmpeg::new(&Config::default(), &card, &compositor, 60).is_ok();
         OWN_FAILED.store(true, Ordering::Relaxed);
         let mut other = new(&mut compositor);
-        OWN_FAILED.store(false, Ordering::Relaxed);
-        assert!(matches!(other, Encoder::FFmpeg(_)));
+        assert_eq!(matches!(other, Encoder::FFmpeg(_)), ffmpeg_works);
+        assert_eq!(OWN_FAILED.swap(false, Ordering::Relaxed), ffmpeg_works);
         assert_eq!(encode(&mut other, &mut compositor), from_own, "both are as far behind");
     }
 }

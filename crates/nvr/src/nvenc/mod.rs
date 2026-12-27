@@ -58,8 +58,11 @@ struct Session {
     /// Pictures that it got so far.
     count: usize,
     keys: Keys,
-    /// Whether the encoder knows that no more pictures follow.
-    ended: bool,
+    /// Whether the next picture has to be a key frame, as the first of a video.
+    starts_over: bool,
+    /// Where CUDA puts its work by itself, which null stands for. The encoder
+    /// has the address.
+    stream: Box<sys::NV_ENC_CUSTREAM_PTR>,
 }
 
 /// Memory of the card that the encoder reads.
@@ -91,25 +94,27 @@ fn offered(has: &[sys::GUID], codec: Codec, name: &str) -> Result<(), String> {
 }
 
 impl Nvenc {
-    /// Without a copy where the driver can do that. One picture is encoded to
-    /// find out, by an encoder that is closed again.
+    /// Without a copy where the driver can do that.
     pub fn start(config: &Config, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
         Self::tried(config, compositor, fps, true).or_else(|reason| {
             Self::tried(config, compositor, fps, false).inspect(|_| log!("the encoder gets a copy of each picture: {reason}"))
         })
     }
 
+    /// An encoder that has made a picture. That one is in no video, which
+    /// starts with a key frame after it. A second encoder just for this would
+    /// take a second more to start while a game keeps the card busy.
     fn tried(config: &Config, compositor: &mut Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
-        let mut trial = Self::open(config, compositor, fps, reads_texture)?;
-        let mut packets = 0;
-        let mut sink = |_: i64, _: bool, _: &[u8]| packets += 1;
-        trial.encode(compositor, 0, &mut sink)?;
-        trial.finish(&mut sink)?;
-        if packets == 0 {
+        let mut nvenc = Self::open(config, compositor, fps, reads_texture)?;
+        let mut bytes = 0;
+        let mut sink = |_: i64, _: bool, data: &[u8]| bytes += data.len();
+        nvenc.encode(compositor, -1, &mut sink)?;
+        nvenc.finish(&mut sink)?;
+        if bytes == 0 {
             return Err("the encoder made no picture".to_string());
         }
-        drop(trial);
-        Self::open(config, compositor, fps, reads_texture)
+        nvenc.session.starts_over = true;
+        Ok(nvenc)
     }
 
     /// With `reads_texture`, the encoder takes its pictures from the texture
@@ -122,7 +127,7 @@ impl Nvenc {
         let cuda = Cuda::load()?;
         let context = cuda.open_context()?;
         let keys = Keys::new(wish.key_frames().into());
-        let session = Session { api, encoder: std::ptr::null_mut(), codec, buffers: Vec::new(), inputs: Vec::new(), under_way: VecDeque::new(), count: 0, keys, ended: false };
+        let session = Session { api, encoder: std::ptr::null_mut(), codec, buffers: Vec::new(), inputs: Vec::new(), under_way: VecDeque::new(), count: 0, keys, starts_over: false, stream: Box::new(std::ptr::null_mut()) };
         // From here on, dropping it frees what there is.
         let mut nvenc = Self {
             session,
@@ -191,14 +196,13 @@ impl Nvenc {
         })
     }
 
-    /// Hands what the encoder still has to `sink`. It takes no more pictures
-    /// afterwards.
+    /// Hands what the encoder still has to `sink`.
     pub fn finish(&mut self, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
         self.cuda.within(self.context, || {
             while !self.session.under_way.is_empty() {
                 self.session.take_oldest(sink)?;
             }
-            self.session.end()
+            Ok(())
         })
     }
 }
@@ -240,10 +244,8 @@ impl Session {
             settings::apply(config, wish);
             let mut start = settings::start(config, wish);
             call!(self, nvEncInitializeEncoder(&mut start), "cannot start the encoder")?;
-            // Where CUDA puts its work by itself, the copies too. The encoder
-            // then waits for them.
-            let mut stream: sys::NV_ENC_CUSTREAM_PTR = std::ptr::null_mut();
-            let at: *mut sys::NV_ENC_CUSTREAM_PTR = &mut stream;
+            // The copies are in there too, so the encoder waits for them.
+            let at: *mut sys::NV_ENC_CUSTREAM_PTR = &mut *self.stream;
             call!(self, nvEncSetIOCudaStreams(at.cast(), at.cast()), "cannot set up the encoder")?;
 
             for _ in 0..AT_ONCE {
@@ -303,12 +305,13 @@ impl Session {
         // From here on the input is unmapped with the last picture that uses
         // it, also if the encoder refuses this one.
         input.uses += 1;
+        let key = self.keys.is_due(pts) | std::mem::take(&mut self.starts_over);
         let mut picture = sys::NV_ENC_PIC_PARAMS {
             version: sys::NV_ENC_PIC_PARAMS_VER,
             inputWidth: size.0,
             inputHeight: size.1,
             inputPitch: if input.pitch == 0 { size.0 * 4 } else { input.pitch as u32 },
-            encodePicFlags: if self.keys.is_due(pts) { sys::NV_ENC_PIC_FLAG_FORCEIDR } else { 0 },
+            encodePicFlags: if key { sys::NV_ENC_PIC_FLAG_FORCEIDR } else { 0 },
             frameIdx: self.count as u32,
             inputTimeStamp: pts as u64,
             inputBuffer: input.mapped.mappedResource,
@@ -368,10 +371,6 @@ impl Session {
 
     /// Tells the encoder that no more pictures follow.
     fn end(&mut self) -> Result<(), String> {
-        if self.ended {
-            return Ok(());
-        }
-        self.ended = true;
         let mut end = sys::NV_ENC_PIC_PARAMS { version: sys::NV_ENC_PIC_PARAMS_VER, encodePicFlags: sys::NV_ENC_PIC_FLAG_EOS, ..Default::default() };
         // SAFETY: the encoder is open.
         unsafe { call!(self, nvEncEncodePicture(&mut end), "the encoder failed at the end") }
@@ -472,15 +471,23 @@ mod tests {
         }
     }
 
+    /// The picture that shows whether the encoder works is not in the video.
     #[test]
     #[ignore = "needs a graphics card"]
-    fn the_encoder_starts_without_a_copy() {
+    fn the_encoder_starts_without_a_copy_and_with_a_key_frame() {
         let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
         let mut compositor = Compositor::new(&card, (1366, 768), (1366, 768)).unwrap();
-        compositor.draw_test_pattern(0);
-        let nvenc = Nvenc::start(&Config::default(), &mut compositor, 60).unwrap();
-        assert!(nvenc.reads_texture && nvenc.session.inputs.len() == AT_ONCE);
-        assert!(nvenc.session.under_way.is_empty() && !nvenc.session.ended);
+        for codec in ["h264", "hevc", "av1"] {
+            let mut nvenc = Nvenc::start(&Config { codec: codec.to_string(), ..Config::default() }, &mut compositor, 60).unwrap();
+            assert!(nvenc.reads_texture && nvenc.session.inputs.len() == AT_ONCE);
+            let mut got = Vec::new();
+            for pts in 0..150 {
+                compositor.draw_test_pattern(pts as u64);
+                nvenc.encode(&compositor, pts, &mut |pts, key, _: &[u8]| got.push((pts, key))).unwrap();
+            }
+            nvenc.finish(&mut |pts, key, _: &[u8]| got.push((pts, key))).unwrap();
+            assert_eq!(got, (0..150).map(|pts| (pts, pts % 120 == 0)).collect::<Vec<_>>(), "{codec}");
+        }
     }
 
     /// Films the same moving picture with the texture, with copies of it and
@@ -503,7 +510,7 @@ mod tests {
                 let config = Config { codec: codec.to_string(), ..Config::default() };
                 for way in ["texture", "copy", "ffmpeg"] {
                     let mut encoder = match way {
-                        "ffmpeg" => Encoder::FFmpeg(FFmpeg::new(&config, &card, &compositor, 60).unwrap()),
+                        "ffmpeg" => Encoder::FFmpeg(Box::new(FFmpeg::new(&config, &card, &compositor, 60).unwrap())),
                         _ => Encoder::Own(Box::new(Nvenc::open(&config, &mut compositor, 60, way == "texture").unwrap())),
                     };
                     let mut packets = Vec::new();
@@ -535,7 +542,7 @@ mod tests {
         let mut wrong = Vec::new();
         for way in ["texture", "copy", "ffmpeg"] {
             let mut encoder = match way {
-                "ffmpeg" => Encoder::FFmpeg(FFmpeg::new(&Config::default(), &card, &compositor, 60).unwrap()),
+                "ffmpeg" => Encoder::FFmpeg(Box::new(FFmpeg::new(&Config::default(), &card, &compositor, 60).unwrap())),
                 _ => Encoder::Own(Box::new(Nvenc::open(&Config::default(), &mut compositor, 60, way == "texture").unwrap())),
             };
             let mut packets = Vec::new();
