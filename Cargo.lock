@@ -458,6 +458,7 @@ dependencies = [
 name = "nvr"
 version = "0.2.3-alpha.1"
 dependencies = [
+ "bindgen 0.73.2",
  "fontdue",
  "libc",
  "libloading 0.9.1",

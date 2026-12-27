@@ -19,6 +19,7 @@ mod hotkeys;
 mod inputs;
 mod ipc;
 mod kms;
+mod nvenc;
 mod overlay;
 mod recorder;
 mod toplevel;
