@@ -1,10 +1,11 @@
 //! Turns the composited picture into video on the graphics card: with NVENC
 //! on NVIDIA, and with VA-API on AMD and Intel. The picture never leaves the
-//! card's memory.
+//! card's memory. NVENC has an encoder of our own, all others are FFmpeg's.
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, CString, OsStr, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::card::Card;
@@ -13,6 +14,7 @@ use crate::cuda::Cuda;
 use crate::ffi::{self, check};
 use crate::gl::{Compositor, Fence, GL_TEXTURE_2D, Memory};
 use crate::mux::CodecParams;
+use crate::nvenc::Nvenc;
 use nvr_core::log;
 use nvr_core::still::Keys;
 
@@ -36,8 +38,69 @@ enum Way {
     Vaapi,
 }
 
+/// Whether our own encoder failed in the middle of a recording. FFmpeg then
+/// encodes for as long as this program runs.
+static OWN_FAILED: AtomicBool = AtomicBool::new(false);
+
 /// Has to be dropped before the compositor whose picture it encodes.
-pub struct Encoder {
+pub enum Encoder {
+    /// On NVIDIA, straight with the library of the driver.
+    Own(Nvenc),
+    /// On AMD and Intel, and on NVIDIA when the other one does not work.
+    FFmpeg(FFmpeg),
+}
+
+/// Whether to encode on NVIDIA without FFmpeg. `setting` is what the user has
+/// in `NVR_ENCODER`, and `failed` whether that went wrong before.
+fn wants_own(setting: Option<&OsStr>, failed: bool) -> bool {
+    !failed && setting.is_none_or(|setting| setting != "ffmpeg")
+}
+
+/// Which of the two reasons to tell when neither way can encode `codec`. Ours
+/// says it in plain words if the codec is at fault.
+fn better_reason(codec: &str, own: String, ffmpeg: String) -> String {
+    if own.contains(codec) { own } else { ffmpeg }
+}
+
+impl Encoder {
+    /// An encoder for the pictures of `compositor`, which runs on `card`.
+    pub fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+        if !card.uses_nvenc() || !wants_own(std::env::var_os("NVR_ENCODER").as_deref(), OWN_FAILED.load(Ordering::Relaxed)) {
+            return FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg);
+        }
+        match Nvenc::start(config, compositor, fps) {
+            Ok(nvenc) => {
+                log!("Renver's own encoder records");
+                Ok(Self::Own(nvenc))
+            }
+            Err(reason) => {
+                log!("FFmpeg encodes instead: {reason}");
+                FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg).map_err(|error| better_reason(&config.codec, reason, error))
+            }
+        }
+    }
+
+    pub fn params(&self) -> Result<CodecParams, String> {
+        match self {
+            Self::Own(nvenc) => nvenc.params(),
+            Self::FFmpeg(ffmpeg) => ffmpeg.params(),
+        }
+    }
+
+    /// Encodes what `compositor` holds as frame number `pts` and hands every
+    /// finished packet to `sink`. That can be packets of earlier frames.
+    /// Without a compositor the frame is spared, and only earlier ones go on.
+    pub fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        match (self, compositor) {
+            (Self::FFmpeg(ffmpeg), compositor) => ffmpeg.encode(compositor, pts, sink),
+            (Self::Own(nvenc), Some(compositor)) => nvenc.encode(compositor, pts, &mut sink).inspect_err(|_| OWN_FAILED.store(true, Ordering::Relaxed)),
+            // Each picture went to the encoder at once, so none waits.
+            (Self::Own(_), None) => Ok(()),
+        }
+    }
+}
+
+pub struct FFmpeg {
     context: *mut ffi::AVCodecContext,
     frames: *mut ffi::AVBufferRef,
     device: *mut ffi::AVBufferRef,
@@ -48,9 +111,8 @@ pub struct Encoder {
     way: Way,
 }
 
-impl Encoder {
-    /// An encoder for the pictures of `compositor`, which runs on `card`.
-    pub fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+impl FFmpeg {
+    fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
         if card.uses_nvenc() {
             return Self::nvenc(config, compositor, fps);
         }
@@ -248,15 +310,12 @@ impl Encoder {
         }
     }
 
-    pub fn params(&self) -> Result<CodecParams, String> {
+    fn params(&self) -> Result<CodecParams, String> {
         // SAFETY: `context` was opened in `new` and lives as long as `self`.
         unsafe { CodecParams::from_context(self.context) }
     }
 
-    /// Encodes what `compositor` holds as frame number `pts` and hands every
-    /// finished packet to `sink`. That can be packets of earlier frames.
-    /// Without a compositor the frame is spared, and only earlier ones go on.
-    pub fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+    fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
         // SAFETY: the frame comes from this encoder's own pool, so its buffer
         // has the size the copy assumes. Packets are only read while valid, and
         // a frame is freed once, by `send` or here.
@@ -378,7 +437,7 @@ unsafe fn with_memory<T>(frame: *const ffi::AVFrame, import: impl FnOnce([Memory
     }
 }
 
-impl Drop for Encoder {
+impl Drop for FFmpeg {
     fn drop(&mut self) {
         // SAFETY: each pointer is either null or owned by this struct.
         unsafe {
@@ -396,5 +455,56 @@ impl Drop for Encoder {
             ffi::av_buffer_unref(&mut self.frames);
             ffi::av_buffer_unref(&mut self.device);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffmpeg_encodes_when_asked_to_or_after_a_failure() {
+        assert!(wants_own(None, false));
+        assert!(wants_own(Some(OsStr::new("")), false));
+        assert!(!wants_own(Some(OsStr::new("ffmpeg")), false));
+        assert!(!wants_own(None, true));
+    }
+
+    #[test]
+    fn the_reason_that_helps_the_user_is_told() {
+        let (codec, driver) = ("this graphics card cannot record av1 video, try another codec", "the NVIDIA driver is too old, version 530 or newer is needed");
+        assert_eq!(better_reason("av1", codec.to_string(), "cannot start the encoder av1_nvenc".to_string()), codec);
+        assert_eq!(better_reason("av1", driver.to_string(), "cannot open the NVIDIA GPU".to_string()), "cannot open the NVIDIA GPU");
+    }
+
+    /// Runs on the card in `NVR_TEST_CARD`, such as `/dev/dri/card1`.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn our_own_encoder_comes_first_and_ffmpeg_after_a_failure() {
+        let Ok(path) = std::env::var("NVR_TEST_CARD") else { return };
+        let card = Card::new(&path);
+        if !card.uses_nvenc() {
+            return;
+        }
+        let mut compositor = Compositor::new(&path, (1280, 720), (1280, 720)).unwrap();
+        compositor.draw_test_pattern(0);
+        let new = |compositor: &Compositor| Encoder::new(&Config::default(), &card, compositor, 60).unwrap();
+        let mut packets = 0;
+        let mut encode = |encoder: &mut Encoder, compositor: &mut Compositor| {
+            for pts in 0..10 {
+                encoder.encode(Some(&mut *compositor), pts, |_, _, _| packets += 1).unwrap();
+            }
+            encoder.encode(None, 0, |_, _, _| packets += 1).unwrap();
+            std::mem::take(&mut packets)
+        };
+        let mut own = new(&compositor);
+        assert!(matches!(own, Encoder::Own(_)));
+        let from_own = encode(&mut own, &mut compositor);
+        drop(own);
+        OWN_FAILED.store(true, Ordering::Relaxed);
+        let mut other = new(&compositor);
+        OWN_FAILED.store(false, Ordering::Relaxed);
+        assert!(matches!(other, Encoder::FFmpeg(_)));
+        assert_eq!(encode(&mut other, &mut compositor), from_own, "both are as far behind");
     }
 }
