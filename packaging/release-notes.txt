@@ -1,38 +1,14 @@
-Renver 0.2.3-alpha records a fullscreen game on Hyprland without making Hyprland draw it a second time, and changes how it uses NVIDIA cards on Linux. Nothing changes on Windows.
-
-## New
-
-- **A fullscreen game is recorded from the screen (Hyprland).** To record a window, Hyprland draws it a second time, and the game pays for that. While a fullscreen game is the only thing on the display, Renver now takes the picture from the screen.
-  - When a notification, a panel or another window appears, Renver goes back to recording the window, so these stay out of your clips. The video stands still for a moment, up to 67 ms per notification in the tests.
-  - A game that is not fullscreen, and any game on an HDR display, is recorded as before.
-  - `fullscreen_from_screen = false` in the config file turns this off.
-- **Notifications can be let into clips (Hyprland).** "Notifications" under "More options" is on "Keep out". With "Let in", what appears over a fullscreen game is in the clip, and the video keeps running, for example to blur it later in an editor.
-
-## Changed
-
-- On NVIDIA cards on Linux, Renver leaves the clock speeds of the card to the driver, and the encoder reads the picture without a copy of it. This needs driver 580 or newer for the first part.
+Renver 0.2.3-alpha.1 is a hotfix: it records again on NVIDIA cards whose driver is older than 610. That includes every GTX 900, GTX 1000 and Quadro M and P card, because NVIDIA's last driver series for them is 580.
 
 ## Fixed
 
-- On Linux, Renver keeps recording when the terminal it was started from is closed.
+- **"Function not implemented" on NVIDIA.** From 0.1.9-alpha to 0.2.3-alpha, Renver could not record with any codec unless the driver was 610 or newer. The FFmpeg inside Renver was built for that driver and refused all older ones. It now takes 531.61 or newer on Windows, and 530.41.03 or newer on Linux. Thanks to the person who reported it with a Quadro P4000 and named the cause (#3).
+  - On Linux this is about the `.deb` packages and the `linux` archive. The drivers of Debian 12 and 13 were too old for them as well.
+  - The pacman packages and the `archlinux` archive use the FFmpeg of Arch, which still needs driver 610. With an older driver on Arch, use the `linux` archive.
 
-## Dev notes: Hyprland is pain
+## Changed
 
-I wanted one thing: clips of my game without my notifications in them.
-
-Hyprland can hand over the picture of a single window, so that is what Renver recorded. The catch: Hyprland draws the window a second time for it, at full size, for every frame. In War Thunder at 2560x1440 that cost 5.4% of my frame rate. Recording the whole screen cost 3.1%, but the whole screen is where the notifications are.
-
-There is a way out. When a fullscreen game is the only thing on the display, the screen and the window are the same picture, and Hyprland knows when that is so. Renver now takes the cheap one and asks Hyprland about every single frame: is the game still alone? If the answer is no, or takes longer than 4 ms, that frame goes in the bin and the window is recorded again.
-
-What I ran into on the way:
-
-- `hyprctl notify` sends no event. If a message is gone within a tenth of a second, Renver can miss it.
-- After a notification has faded out, Hyprland lists nothing that is in the way of the game, and still says for one more frame that the game is not alone. The first version of "Let in" fell for that.
-- On an HDR display the screen holds other colors than the window, so those stay with the expensive way.
-
-Then I threw 45 test popups at a fullscreen window on a test desktop. 0 of 5,736 frames show one.
-
-A game in a window still gets drawn twice. I take that L for now xD
+- In the `.deb` packages and the `linux` archive, the encoder gets a copy of each picture again, as before 0.2.3. Reading it without a copy needs driver 610. A gain in frame rate from that was never proven.
 
 ## Limits
 
@@ -44,6 +20,7 @@ A game in a window still gets drawn twice. I take that L for now xD
 - A recording needs about 50 MB of memory an hour for the list of its frames.
 - A drive formatted as FAT32 holds no file over 4 GB. That is about 27 minutes.
 - A clip saved while the picture stands still can end up to 0.75 seconds early.
+- The fix for older NVIDIA drivers was tried on an RTX 5060 that was made to report an older driver, not on a Quadro or GTX card.
 - AMD and Intel graphics were only tried with a test picture on Linux: a Radeon RX 6950 XT, a Radeon 610M and the graphics of a Core i7-14700HX.
 - On Intel chips up to the 10th generation, keep the codec H.264. Most of them do HEVC with the units that draw the game.
 - The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.
@@ -75,8 +52,8 @@ By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.3-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.3-alpha-x86_64-archlinux
+tar -xzf renver-0.2.3-alpha.1-x86_64-archlinux.tar.gz
+cd renver-0.2.3-alpha.1-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -89,21 +66,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.3-alpha_amd64.deb` below, then:
+Download `renver_0.2.3-alpha.1_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.3-alpha_amd64.deb
+sudo apt install ./renver_0.2.3-alpha.1_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.3-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, 530.41.03 or newer, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.3-alpha.1_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.3-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.3-alpha.1-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.3-alpha-x86_64-linux.tar.gz
-cd renver-0.2.3-alpha-x86_64-linux
+tar -xzf renver-0.2.3-alpha.1-x86_64-linux.tar.gz
+cd renver-0.2.3-alpha.1-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
