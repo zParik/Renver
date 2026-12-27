@@ -87,7 +87,8 @@ impl Session {
         let path = folder.0.join("config.toml");
         // Quoted as Rust does it, which TOML reads the same way.
         let output = folder.0.join("clips");
-        std::fs::write(&path, format!("duration_secs = 5\nfps = 30\nbitrate_mbps = 5\naudio_tracks = []\noutput_dir = {output:?}\n{config}\n")).unwrap();
+        let secs = if config.contains("duration_secs") { "" } else { "duration_secs = 5\n" };
+        std::fs::write(&path, format!("{secs}fps = 30\nbitrate_mbps = 5\naudio_tracks = []\noutput_dir = {output:?}\n{config}\n")).unwrap();
         let (events, receiver) = mpsc::channel();
         let notes = Arc::new(Notes::default());
         let ui = notes.clone();
@@ -179,6 +180,46 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     assert_eq!(notes.wait(0, 1, "failed "), ["failed no game is running"]);
     session.quit();
     assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
+}
+
+#[test]
+#[ignore = "needs Direct3D"]
+fn a_clip_starts_where_the_last_one_ended_and_a_screenshot_shows_the_window() {
+    let _alone = alone();
+    let folder = Folder::new("session");
+    let (window, exe) = open();
+    let mut session = Session::start(&folder, &format!("games = [{exe:?}]\nduration_secs = 60\nshort_clip_secs = 6"));
+    let notes = session.notes.clone();
+    notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
+    std::thread::sleep(Duration::from_secs(14));
+    let saved = |event: Event| {
+        let from = notes.all().len();
+        session.send(event);
+        PathBuf::from(&notes.wait(from, 1, "saved ")[0]["saved ".len()..])
+    };
+    let size = |file: &Path| std::fs::metadata(file).unwrap().len();
+
+    let picture = saved(Event::Screenshot);
+    let (short, whole, next) = (saved(Event::Save(Clip::Short)), saved(Event::Save(Clip::Whole)), saved(Event::Save(Clip::Whole)));
+    let sizes = [size(&short), size(&whole), size(&next)];
+    // The short one took nothing away from the whole one, and that all from the
+    // next, except for the seconds since the last key frame.
+    assert!(sizes[0] * 5 < sizes[1] * 4 && sizes[2] * 3 < sizes[1], "{sizes:?}");
+
+    assert_eq!(picture.parent().unwrap(), folder.0.join("clips").join(name(&exe)));
+    let bytes = std::fs::read(&picture).unwrap();
+    let number = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(&bytes[1..4], b"PNG");
+    println!("the picture has {}x{} pixels, the clips {sizes:?} bytes", number(16), number(20));
+    assert!(number(16) > 100 && number(20) > 100);
+    if let Ok(keep) = std::env::var("RENVER_KEEP") {
+        for (file, name) in [(&picture, "picture.png"), (&short, "short.mp4"), (&whole, "whole.mp4"), (&next, "next.mp4")] {
+            std::fs::copy(file, Path::new(&keep).join(name)).unwrap();
+        }
+    }
+    drop(window);
+    session.quit();
+    assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());
 }
 
 #[test]

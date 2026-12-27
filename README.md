@@ -496,10 +496,11 @@ after it.
 ### Screenshots
 
 `ALT+F8` or `nvr screenshot` saves what is being recorded at that moment as
-`Screenshot_DATE_TIME.png`, in the folder of the game. It has the size of the
-game's window or of the display, not the size of the video, and it is saved
-without the input overlay. This works only while Renver records. Otherwise a
-notification says why there is no picture.
+`Screenshot_DATE_TIME.png`, in the folder of the game, without the input
+overlay. On Linux the picture is as large as in the video, without the black
+bars beside a window. On Windows it has the size of the window or the display.
+This works only while Renver records. Otherwise a notification says why there is
+no picture.
 
 ### Where clips go
 
