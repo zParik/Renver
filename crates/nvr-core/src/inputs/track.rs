@@ -316,7 +316,9 @@ mod tests {
                 [plane(0, frame.width, frame.height), plane(1, frame.width / 2, frame.height / 2), plane(2, frame.width / 2, frame.height / 2)]
             }
         };
-        let open = || ENCODERS.iter().find_map(|(name, options)| Encoder::open(name, options, size, 60).ok()).unwrap();
+        // Not on the card: only the pixels count here, and the driver of
+        // NVIDIA can crash when an encoder closes without a picture.
+        let open = || ENCODERS[1..].iter().find_map(|(name, options)| Encoder::open(name, options, size, 60).ok()).unwrap();
         let (mut one, mut other) = (open(), open());
         for seed in [0, 3, 700, 2] {
             one.fill(&picture(seed), size.0).unwrap();
