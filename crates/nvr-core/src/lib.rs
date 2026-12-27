@@ -16,6 +16,7 @@ pub mod log;
 pub mod log;
 pub mod mux;
 pub mod overlay;
+pub mod png;
 pub mod ring;
 pub mod still;
 pub mod size;
