@@ -1154,7 +1154,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        let at = |picture: &Picture, x: usize, y: usize| picture.pixels[y * picture.stride + x * 4..][..3].to_vec();
+        // Cards round the 25.5 of the ground in both ways.
+        let color = |pixel: &[u8]| if pixel[0] == 25 { [26, pixel[1], pixel[2]] } else { [pixel[0], pixel[1], pixel[2]] };
+        let at = |picture: &Picture, x: usize, y: usize| color(&picture.pixels[y * picture.stride + x * 4..]);
         let (bar, ground) = ([255, 204, 0], [26, 51, 102]);
         for _ in 0..4 {
             // A bar of 80 by 90 pixels in the top left corner.
@@ -1167,7 +1169,7 @@ mod tests {
             assert_eq!((whole.width, whole.height, part.width, part.height), (640, 360, 499, 300));
             assert_eq!([at(&whole, 5, 5), at(&whole, 79, 89), at(&whole, 80, 5), at(&whole, 5, 90), at(&whole, 5, 355)], [bar, bar, ground, ground, ground]);
             assert_eq!([at(&part, 0, 0), at(&part, 28, 59), at(&part, 29, 0), at(&part, 0, 60)], [bar, bar, ground, ground]);
-            assert!(whole.pixels.chunks(4).all(|pixel| pixel[..3] == bar || pixel[..3] == ground), "the overlay is on it");
+            assert!(whole.pixels.chunks(4).all(|pixel| [bar, ground].contains(&color(pixel))), "the overlay is on it");
             assert!(laid.pixels != whole.pixels, "the overlay was laid over the frame");
         }
         assert!(compositor.read((1280, 0, 10, 10)).is_err() && compositor.read((0, 0, 1, 1)).is_err());
