@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
 use nvr_windows::detectable::List;
+use nvr_windows::hotkeys::{Action, Clip};
 use nvr_windows::keys::Combo;
 use nvr_windows::session::{Event, State, Ui, run_with};
 use nvr_windows::window::View;
@@ -70,7 +71,7 @@ impl Ui for Notes {
         self.add(format!("state {}", state.text));
     }
 
-    fn keys(&self, _: [Option<Combo>; 3]) {}
+    fn keys(&self, _: [Option<Combo>; Action::COUNT]) {}
 }
 
 /// A session with a config file of its own, ended when dropped.
@@ -162,7 +163,7 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     std::thread::sleep(Duration::from_secs(5));
 
     // Three in the same second.
-    (0..3).for_each(|_| session.send(Event::Save));
+    (0..3).for_each(|_| session.send(Event::Save(Clip::Whole)));
     let saved = notes.wait(0, 3, "saved ");
     let mut clips: Vec<PathBuf> = saved.iter().map(|note| note["saved ".len()..].into()).collect();
     clips.sort();
@@ -174,7 +175,7 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     }
 
     close(window, &notes);
-    session.send(Event::Save);
+    session.send(Event::Save(Clip::Whole));
     assert_eq!(notes.wait(0, 1, "failed "), ["failed no game is running"]);
     session.quit();
     assert_eq!(notes.count("tell "), 0, "{:#?}", notes.all());
@@ -222,7 +223,7 @@ fn all_the_time_one_recording_goes_on_through_a_game() {
     let notes = session.notes.clone();
     let saved_in = |from: usize| {
         std::thread::sleep(Duration::from_secs(3));
-        session.send(Event::Save);
+        session.send(Event::Save(Clip::Whole));
         let clip = PathBuf::from(&notes.wait(from, 1, "saved ")[0]["saved ".len()..]);
         clip.parent().unwrap().file_name().unwrap().to_str().unwrap().to_string()
     };
@@ -295,7 +296,7 @@ fn a_minimised_game_keeps_its_recording() {
     assert!(processes::windows().iter().all(|found| found.id != id), "the window is not minimised");
     assert_eq!(processes::open_windows().iter().find(|found| found.id == id).map(|found| found.view), Some(View::Minimised));
     assert_eq!(notes.count(IDLE), 0, "{:#?}", notes.all());
-    session.send(Event::Save);
+    session.send(Event::Save(Clip::Whole));
     notes.wait(0, 1, "saved ");
 
     close(window, &notes);
@@ -321,7 +322,7 @@ fn a_chosen_program_is_recorded_whatever_the_config_says() {
     session.send(Event::RecordUntilClosed(exe.clone()));
     notes.wait(0, 1, &format!("state {}: Recording", name(&exe)));
     std::thread::sleep(Duration::from_secs(5));
-    session.send(Event::Save);
+    session.send(Event::Save(Clip::Whole));
     let saved = notes.wait(0, 1, "saved ");
     assert!(Path::new(&saved[0]["saved ".len()..]).is_file());
 

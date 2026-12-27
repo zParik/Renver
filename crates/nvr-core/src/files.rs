@@ -27,12 +27,12 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     Some(free)
 }
 
-/// `stem.mp4` in `dir`, or with a number after `stem` when that is taken.
-pub fn free_path(dir: &Path, stem: &str) -> PathBuf {
-    let mut path = dir.join(format!("{stem}.mp4"));
+/// `stem.kind` in `dir`, or with a number after `stem` when that is taken.
+pub fn free_path(dir: &Path, stem: &str, kind: &str) -> PathBuf {
+    let mut path = dir.join(format!("{stem}.{kind}"));
     let mut copy = 2;
     while path.exists() {
-        path = dir.join(format!("{stem}_{copy}.mp4"));
+        path = dir.join(format!("{stem}_{copy}.{kind}"));
         copy += 1;
     }
     path

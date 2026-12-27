@@ -5,6 +5,7 @@
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
+use nvr_windows::hotkeys::Clip;
 use nvr_windows::keys::Combo;
 use nvr_windows::session::{Event, State};
 use nvr_windows::tray;
@@ -40,12 +41,12 @@ fn the_tray_passes_on_the_key_and_waits_for_the_session_to_end() {
         // SAFETY: the class name ends with a zero.
         let window = unsafe { FindWindowW(tray::CLASS, None) }.unwrap();
         ui.state(&State { text: "Under test".to_string(), ..State::default() });
-        ui.keys([Combo::parse("CTRL+ALT+SHIFT+F24").unwrap(), None, None]);
+        ui.keys([Combo::parse("CTRL+ALT+SHIFT+F24").unwrap(), None, None, None, None, None]);
         // 20 presses at once are one.
         (0..20).for_each(|_| post(window, WM_HOTKEY, 1));
         // The key of nobody.
         post(window, WM_HOTKEY, 77);
-        let saved = matches!(events.recv_timeout(PATIENCE), Ok(Event::Save));
+        let saved = matches!(events.recv_timeout(PATIENCE), Ok(Event::Save(Clip::Whole)));
         let once = matches!(events.recv_timeout(Duration::from_millis(1500)), Err(RecvTimeoutError::Timeout));
 
         let mut icon = icon_is_there(window);

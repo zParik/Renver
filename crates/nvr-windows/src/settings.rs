@@ -152,6 +152,17 @@ fn defaults() -> String {
 
 # The key that saves a clip.
 #save_key = \"{}\"
+# Empty the buffer after such a clip, so that the next one starts where it
+# ended.
+#clip_clears_buffer = {}
+# Keys for shorter clips, which leave the buffer as it is, and the seconds each
+# of them holds.
+#short_clip_key = \"{}\"
+#short_clip_secs = {}
+#medium_clip_key = \"{}\"
+#medium_clip_secs = {}
+# The key that saves a picture of what is recorded.
+#screenshot_key = \"{}\"
 # The key that opens the settings panel over the game.
 #overlay_key = \"{}\"
 # The key that starts and stops a recording.
@@ -171,6 +182,12 @@ fn defaults() -> String {
         config.output_dir,
         tracks.join(", "),
         config.save_key,
+        config.clip_clears_buffer,
+        config.short_clip_key,
+        config.short_clip_secs,
+        config.medium_clip_key,
+        config.medium_clip_secs,
+        config.screenshot_key,
         config.overlay_key,
         config.record_key,
     );
@@ -610,7 +627,7 @@ mod tests {
         // With the marks taken away, each line is the default.
         let settings: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix('#')).filter(|line| !line.starts_with(' ') && !line.is_empty()).collect();
         assert_eq!(Config::parse(&settings.join("\n")).unwrap(), Config::default());
-        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "overlay_key", "record_key", "games", "not_games"] {
+        for key in ["duration_secs", "fps", "bitrate_mbps", "codec", "output_dir", "audio_tracks", "save_key", "clip_clears_buffer", "short_clip_key", "short_clip_secs", "medium_clip_key", "medium_clip_secs", "screenshot_key", "overlay_key", "record_key", "games", "not_games"] {
             assert_eq!(settings.iter().filter(|line| line.starts_with(&format!("{key} = "))).count(), 1, "{key}");
         }
 

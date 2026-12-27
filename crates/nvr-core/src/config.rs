@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Value};
 
+use crate::hotkeys::{Action, Clip};
 use crate::inputs::layout::Layout;
 use crate::keys::Combo;
 use crate::overlay::canvas::{BLACK, Color, GREY, LINE, PINK, WHITE};
@@ -212,6 +213,19 @@ pub struct Config {
     pub overlay_key: String,
     /// Key combination that starts and stops a recording. Empty for none.
     pub record_key: String,
+    /// Empty the buffer once a clip of all of it is saved, so that the next
+    /// clip holds only what came after. The shorter clips never do that.
+    pub clip_clears_buffer: bool,
+    /// Key combination that saves the last `short_clip_secs` seconds. Empty
+    /// for none.
+    pub short_clip_key: String,
+    pub short_clip_secs: u32,
+    /// The same for a clip of another length.
+    pub medium_clip_key: String,
+    pub medium_clip_secs: u32,
+    /// Key combination that saves the picture that is recorded at the moment.
+    /// Empty for none.
+    pub screenshot_key: String,
     /// Draw the keys and mouse buttons that are held into the video. The
     /// screen does not show them.
     pub input_overlay: bool,
@@ -262,7 +276,8 @@ pub struct Config {
 /// The sizes a small copy can be made for: the upload limits of Discord.
 pub const COMPRESS_SIZES: [u32; 3] = [10, 50, 500];
 
-/// Limits of `duration_secs` and `bitrate_mbps`.
+/// Limits of `duration_secs`, which are those of the shorter clips too, and of
+/// `bitrate_mbps`.
 pub const MIN_SECS: u32 = 5;
 pub const MAX_SECS: u32 = 300;
 pub const MAX_BITRATE: u32 = 300;
@@ -297,6 +312,11 @@ const RECORD_KEY: &str = "ALT+F9";
 /// On the same desktops, some of which take ALT+F9 to hide a window.
 #[cfg(not(windows))]
 const RECORD_KEY_BESIDE_MAXIMIZE: &str = "CTRL+F9";
+#[cfg(not(windows))]
+const SCREENSHOT_KEY: &str = "ALT+F8";
+/// On the same desktops, which take ALT+F8 to resize a window.
+#[cfg(not(windows))]
+const SCREENSHOT_KEY_BESIDE_MAXIMIZE: &str = "CTRL+F8";
 // NVIDIA's overlay takes ALT+F10 and ALT+Z on Windows.
 #[cfg(windows)]
 const SAVE_KEY: &str = "CTRL+F10";
@@ -304,6 +324,8 @@ const SAVE_KEY: &str = "CTRL+F10";
 const OVERLAY_KEY: &str = "CTRL+F9";
 #[cfg(windows)]
 const RECORD_KEY: &str = "CTRL+F11";
+#[cfg(windows)]
+const SCREENSHOT_KEY: &str = "CTRL+F8";
 
 /// The save key for the desktop that `XDG_CURRENT_DESKTOP` names.
 #[cfg(not(windows))]
@@ -329,6 +351,16 @@ fn default_record_key() -> String {
     RECORD_KEY.to_string()
 }
 
+#[cfg(not(windows))]
+fn default_screenshot_key() -> String {
+    if default_save_key() == SAVE_KEY { SCREENSHOT_KEY } else { SCREENSHOT_KEY_BESIDE_MAXIMIZE }.to_string()
+}
+
+#[cfg(windows)]
+fn default_screenshot_key() -> String {
+    SCREENSHOT_KEY.to_string()
+}
+
 #[cfg(windows)]
 fn default_save_key() -> String {
     SAVE_KEY.to_string()
@@ -352,6 +384,12 @@ impl Default for Config {
             save_key: default_save_key(),
             overlay_key: OVERLAY_KEY.to_string(),
             record_key: default_record_key(),
+            clip_clears_buffer: true,
+            short_clip_key: String::new(),
+            short_clip_secs: 30,
+            medium_clip_key: String::new(),
+            medium_clip_secs: 60,
+            screenshot_key: default_screenshot_key(),
             input_overlay: false,
             input_overlay_position: [2, 97],
             input_overlay_own_track: false,
@@ -433,8 +471,10 @@ impl Config {
         if !RECORD_MODES.contains(&config.record.as_str()) {
             return Err(format!("record must be games or always, not {}", config.record));
         }
-        if !(MIN_SECS..=MAX_SECS).contains(&config.duration_secs) {
-            return Err(format!("duration_secs must be between {MIN_SECS} and {MAX_SECS}, not {}", config.duration_secs));
+        for (name, secs) in [("duration_secs", config.duration_secs), ("short_clip_secs", config.short_clip_secs), ("medium_clip_secs", config.medium_clip_secs)] {
+            if !(MIN_SECS..=MAX_SECS).contains(&secs) {
+                return Err(format!("{name} must be between {MIN_SECS} and {MAX_SECS}, not {secs}"));
+            }
         }
         if !(1..=240).contains(&config.fps) {
             return Err(format!("fps must be between 1 and 240, not {}", config.fps));
@@ -456,31 +496,71 @@ impl Config {
         if !COMPRESS_SIZES.contains(&config.compress_size_mb) {
             return Err(format!("compress_size_mb must be 10, 50 or 500, not {}", config.compress_size_mb));
         }
-        let save = Combo::parse(&config.save_key).map_err(|e| format!("save_key: {e}"))?;
-        let overlay = Combo::parse(&config.overlay_key).map_err(|e| format!("overlay_key: {e}"))?;
-        Combo::parse(&config.record_key).map_err(|e| format!("record_key: {e}"))?;
-        if save.is_some() && save == overlay {
+        for action in Action::ALL {
+            let (name, keys) = config.key_setting(action);
+            Combo::parse(keys).map_err(|e| format!("{name}: {e}"))?;
+        }
+        if config.key(Action::Save).is_some() && Combo::parse(&config.save_key) == Combo::parse(&config.overlay_key) {
             return Err(format!("save_key and overlay_key are both {}", config.save_key));
         }
         Ok(config)
     }
 
-    /// The combination that saves a clip, if one is set.
-    pub fn save_key(&self) -> Option<Combo> {
-        Combo::parse(&self.save_key).ok().flatten()
+    /// The setting that holds the combination of `action`: its name and its
+    /// value.
+    fn key_setting(&self, action: Action) -> (&'static str, &str) {
+        match action {
+            Action::Save => ("save_key", &self.save_key),
+            Action::Overlay => ("overlay_key", &self.overlay_key),
+            Action::Record => ("record_key", &self.record_key),
+            Action::SaveShort => ("short_clip_key", &self.short_clip_key),
+            Action::SaveMedium => ("medium_clip_key", &self.medium_clip_key),
+            Action::Screenshot => ("screenshot_key", &self.screenshot_key),
+        }
     }
 
-    /// The combination that opens the settings panel, if one is set.
-    pub fn overlay_key(&self) -> Option<Combo> {
-        Combo::parse(&self.overlay_key).ok().flatten()
+    /// The combination of `action`, if one is set. One that an earlier action
+    /// has gives way: a usual one must not take the keys that somebody set for
+    /// something else before there was that action.
+    pub fn key(&self, action: Action) -> Option<Combo> {
+        let combo = |action| Combo::parse(self.key_setting(action).1).ok().flatten();
+        let mut earlier = Action::ALL.into_iter().take_while(|other| *other != action);
+        combo(action).filter(|keys| !earlier.any(|other| combo(other).as_ref() == Some(keys)))
     }
 
-    /// The combination that starts and stops a recording, if one is set. The
-    /// usual one gives way to the same keys set for something else before
-    /// there were recordings.
-    pub fn record_key(&self) -> Option<Combo> {
-        let combo = Combo::parse(&self.record_key).ok().flatten();
-        combo.filter(|combo| Some(combo) != self.save_key().as_ref() && Some(combo) != self.overlay_key().as_ref())
+    /// The combinations in the order of `Action::ALL`.
+    pub fn keys(&self) -> [Option<Combo>; Action::COUNT] {
+        Action::ALL.map(|action| self.key(action))
+    }
+
+    /// Sets the combination of `action`, or none.
+    pub fn set_key(&mut self, action: Action, combo: Option<&Combo>) {
+        *self.key_mut(action) = combo.map(Combo::to_string).unwrap_or_default();
+    }
+
+    fn key_mut(&mut self, action: Action) -> &mut String {
+        match action {
+            Action::Save => &mut self.save_key,
+            Action::Overlay => &mut self.overlay_key,
+            Action::Record => &mut self.record_key,
+            Action::SaveShort => &mut self.short_clip_key,
+            Action::SaveMedium => &mut self.medium_clip_key,
+            Action::Screenshot => &mut self.screenshot_key,
+        }
+    }
+
+    /// The seconds that `clip` holds. `None` for all of the buffer.
+    pub fn clip_secs(&self, clip: Clip) -> Option<u32> {
+        match clip {
+            Clip::Whole => None,
+            Clip::Short => Some(self.short_clip_secs),
+            Clip::Medium => Some(self.medium_clip_secs),
+        }
+    }
+
+    /// Whether the buffer is emptied once `clip` is saved.
+    pub fn clears_buffer(&self, clip: Clip) -> bool {
+        clip == Clip::Whole && self.clip_clears_buffer
     }
 
     /// The input overlay, if it is on.
@@ -548,7 +628,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 26] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 32] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -560,6 +640,12 @@ impl Config {
             ("save_key", Value::from(self.save_key.as_str()), Scope::InPlace),
             ("overlay_key", Value::from(self.overlay_key.as_str()), Scope::InPlace),
             ("record_key", Value::from(self.record_key.as_str()), Scope::InPlace),
+            ("clip_clears_buffer", Value::from(self.clip_clears_buffer), Scope::InPlace),
+            ("short_clip_key", Value::from(self.short_clip_key.as_str()), Scope::InPlace),
+            ("short_clip_secs", Value::from(self.short_clip_secs as i64), Scope::InPlace),
+            ("medium_clip_key", Value::from(self.medium_clip_key.as_str()), Scope::InPlace),
+            ("medium_clip_secs", Value::from(self.medium_clip_secs as i64), Scope::InPlace),
+            ("screenshot_key", Value::from(self.screenshot_key.as_str()), Scope::InPlace),
             ("input_overlay", Value::from(self.input_overlay), Scope::InPlace),
             ("input_overlay_position", Value::Array(self.input_overlay_position.iter().map(|position| *position as i64).collect()), Scope::InPlace),
             ("input_overlay_own_track", Value::from(self.input_overlay_own_track), Scope::InPlace),
@@ -605,11 +691,15 @@ impl Config {
             expected.record = self.record.clone();
         }
         if scope != Scope::Mode {
-            (expected.duration_secs, expected.save_key, expected.overlay_key) = (self.duration_secs, self.save_key.clone(), self.overlay_key.clone());
+            expected.duration_secs = self.duration_secs;
             (expected.input_overlay, expected.input_overlay_position, expected.input_overlay_theme) = (self.input_overlay, self.input_overlay_position, self.input_overlay_theme);
             (expected.input_overlay_color_held, expected.input_overlay_color_held_letter) = (self.input_overlay_color_held, self.input_overlay_color_held_letter);
             (expected.input_overlay_color_idle, expected.input_overlay_color_letter) = (self.input_overlay_color_idle, self.input_overlay_color_letter);
-            expected.record_key.clone_from(&self.record_key);
+            for action in Action::ALL {
+                *expected.key_mut(action) = self.key_setting(action).1.to_string();
+            }
+            expected.clip_clears_buffer = self.clip_clears_buffer;
+            (expected.short_clip_secs, expected.medium_clip_secs) = (self.short_clip_secs, self.medium_clip_secs);
             expected.input_overlay_own_track = self.input_overlay_own_track;
             expected.input_overlay_color_mouse = self.input_overlay_color_mouse;
             (expected.compress, expected.compress_size_mb) = (self.compress, self.compress_size_mb);
@@ -661,11 +751,50 @@ mod tests {
     #[test]
     fn the_usual_record_key_gives_way_to_keys_set_before_it() {
         let taken = default_record_key();
-        assert_eq!(Config::default().record_key().unwrap().to_string(), taken);
-        assert_eq!(Config::parse(&format!("save_key = \"{taken}\"")).unwrap().record_key(), None);
-        assert_eq!(Config::parse(&format!("overlay_key = \"{taken}\"")).unwrap().record_key(), None);
+        assert_eq!(Config::default().key(Action::Record).unwrap().to_string(), taken);
+        assert_eq!(Config::parse(&format!("save_key = \"{taken}\"")).unwrap().key(Action::Record), None);
+        assert_eq!(Config::parse(&format!("overlay_key = \"{taken}\"")).unwrap().key(Action::Record), None);
         assert!(Config::parse("record_key = \"HYPER+Z\"").unwrap_err().starts_with("record_key: "));
-        assert_eq!(Config::parse("record_key = \"\"").unwrap().record_key(), None);
+        assert_eq!(Config::parse("record_key = \"\"").unwrap().key(Action::Record), None);
+    }
+
+    #[test]
+    fn the_usual_screenshot_key_gives_way_to_a_shorter_clip() {
+        let usual = Config::default().key(Action::Screenshot).unwrap().to_string();
+        let config = Config::parse(&format!("short_clip_key = \"{usual}\"")).unwrap();
+        assert_eq!((config.key(Action::SaveShort).unwrap().to_string(), config.key(Action::Screenshot)), (usual, None));
+        for name in ["short_clip_key", "medium_clip_key", "screenshot_key"] {
+            assert!(Config::parse(&format!("{name} = \"HYPER+Z\"")).unwrap_err().starts_with(&format!("{name}: ")));
+        }
+    }
+
+    #[test]
+    fn a_whole_clip_clears_the_buffer_and_a_shorter_one_never_does() {
+        let config = Config::default();
+        assert_eq!([Clip::Whole, Clip::Short, Clip::Medium].map(|clip| config.clears_buffer(clip)), [true, false, false]);
+        assert_eq!([Clip::Whole, Clip::Short, Clip::Medium].map(|clip| config.clip_secs(clip)), [None, Some(30), Some(60)]);
+        assert!(!Config::parse("clip_clears_buffer = false").unwrap().clears_buffer(Clip::Whole));
+    }
+
+    #[test]
+    fn the_shorter_clips_have_no_key_until_asked_for_and_change_in_place() {
+        let config = Config::default();
+        assert_eq!((config.key(Action::SaveShort), config.key(Action::SaveMedium)), (None, None));
+        assert!(Config::parse("short_clip_secs = 4").unwrap_err().starts_with("short_clip_secs must be between 5 and 300"));
+        assert!(Config::parse("medium_clip_secs = 301").unwrap_err().starts_with("medium_clip_secs"));
+        let on = Config { clip_clears_buffer: false, short_clip_key: "ALT+F7".to_string(), short_clip_secs: 15, medium_clip_key: "ALT+F6".to_string(), medium_clip_secs: 90, screenshot_key: String::new(), ..config.clone() };
+        assert!(!config.needs_restart(&on));
+        let written = on.merged_into("# mine\nfps = 30\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "# mine\nfps = 30\nclip_clears_buffer = false\nshort_clip_key = \"ALT+F7\"\nshort_clip_secs = 15\nmedium_clip_key = \"ALT+F6\"\nmedium_clip_secs = 90\nscreenshot_key = \"\"\n");
+        // A file for a version from before them stays one.
+        assert_eq!(config.merged_into("fps = 30\n", Scope::InPlace).unwrap(), "fps = 30\n");
+    }
+
+    #[test]
+    fn keys_written_by_hand_in_another_form_survive_a_write() {
+        let text = "save_key = \"ctrl + f7\"\n";
+        let config = Config { duration_secs: 30, ..Config::parse(text).unwrap() };
+        assert_eq!(config.merged_into(text, Scope::InPlace).unwrap(), "save_key = \"ctrl + f7\"\nduration_secs = 30\n");
     }
 
     #[cfg(not(windows))]
@@ -745,10 +874,10 @@ mod tests {
         // On Linux the save key depends on the desktop that the test runs on.
         let save_key = default_save_key();
         let expected = if cfg!(windows) { ["CTRL+F10", "CTRL+F9"] } else { [save_key.as_ref(), "ALT+Z"] };
-        assert_eq!([config.save_key().unwrap().to_string(), config.overlay_key().unwrap().to_string()], expected);
+        assert_eq!([config.key(Action::Save).unwrap().to_string(), config.key(Action::Overlay).unwrap().to_string()], expected);
         let config = Config::parse("save_key = \"\"\noverlay_key = \"ctrl + shift + f9\"").unwrap();
-        assert_eq!(config.save_key(), None);
-        assert_eq!(config.overlay_key().unwrap().to_string(), "CTRL+SHIFT+F9");
+        assert_eq!(config.key(Action::Save), None);
+        assert_eq!(config.key(Action::Overlay).unwrap().to_string(), "CTRL+SHIFT+F9");
     }
 
     #[test]

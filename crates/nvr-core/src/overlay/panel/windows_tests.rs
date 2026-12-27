@@ -8,7 +8,8 @@ fn info(recording: bool) -> Info {
         recording,
         game: if recording { "Hollow Knight".to_string() } else { String::new() },
         status: if recording { "1920x1080 at 60 FPS, 12 of 60 s" } else { "Not recording, no game is running" }.to_string(),
-        keys: ["save key CTRL+F10: registered with Windows".to_string(), "overlay key CTRL+F9: used by another program".to_string(), "record key CTRL+F11: registered with Windows".to_string()],
+        keys: ["save key CTRL+F10: registered with Windows".to_string(), "overlay key CTRL+F9: used by another program".to_string(), "record key CTRL+F11: registered with Windows".to_string(), "short clip key: not set".to_string(), "medium clip key: not set".to_string(), "screenshot key CTRL+F8: registered with Windows".to_string()],
+        clips: true,
         known_tracks: Some(Track::ALL.to_vec()),
         record: Some("games".to_string()),
         buffered: recording.then_some(12),
@@ -53,7 +54,7 @@ fn texts(panel: &Panel) -> Vec<String> {
 fn every_row_is_there() {
     for panel in panels() {
         let texts = texts(&panel);
-        for row in ["Record", "Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay"] {
+        for row in ["Record", "Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay", "Short clip", "Medium clip", "Screenshot", "Short / medium", "After a clip"] {
             assert!(texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
         assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(*track))), "{texts:?}");

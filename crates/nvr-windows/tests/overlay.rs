@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use nvr_windows::front::Program;
+use nvr_windows::hotkeys::Action;
 use nvr_windows::overlay::{self, Handle};
 use nvr_windows::session::State;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -60,7 +61,7 @@ fn press_escape() {
 /// Opens the panel over `below`, and gives its window once it has the keyboard.
 fn open(below: HWND) -> (Handle, HWND) {
     let front = Program { window: below.0 as isize, pid: std::process::id(), exe: std::env::current_exe().unwrap() };
-    let panel = overlay::open(below.0 as isize, Some(front), State::default(), [false; 3], mpsc::channel().0, |error| panic!("{error}")).unwrap();
+    let panel = overlay::open(below.0 as isize, Some(front), State::default(), [false; Action::COUNT], mpsc::channel().0, |error| panic!("{error}")).unwrap();
     wait("the panel has the keyboard", || panel_window().is_some_and(|window| window == in_front()));
     (panel, panel_window().unwrap())
 }

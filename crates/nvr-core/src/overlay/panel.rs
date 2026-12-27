@@ -7,7 +7,7 @@ use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PA
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Strictness, Theme, Track};
-use crate::hotkeys::Action;
+use crate::hotkeys::{Action, Clip};
 use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
@@ -57,6 +57,9 @@ pub const STEP_SECS: u32 = 5;
 /// Frame rates offered. The one in the config file is added when it is not
 /// among them.
 const FPS_CHOICES: [u32; 5] = [30, 60, 120, 144, 240];
+/// Lengths of the shorter clips that the buttons beside them go through. The
+/// config file takes any other too.
+const CLIP_SECS: [u32; 13] = [MIN_SECS, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, MAX_SECS];
 
 /// Something the pointer can press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +107,10 @@ pub enum Control {
     /// How near to the phrase the sound has to come.
     Strictness(Strictness),
     Key(Action),
+    /// The length of a shorter clip down (-1) or up (1).
+    ClipLength(Clip, i32),
+    /// Empty the buffer after a clip of all of it, or keep it.
+    Fresh(bool),
     /// Apply the staged settings: recording starts over.
     Apply,
     /// Drop the staged settings.
@@ -204,6 +211,8 @@ pub enum Stop {
     Phrase,
     Strictness,
     Key(Action),
+    ClipLength(Clip),
+    Fresh,
     Apply,
     Discard,
     Film,
@@ -218,7 +227,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 40] = [
+const STOPS: [Stop; 46] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -235,6 +244,12 @@ const STOPS: [Stop; 40] = [
     Stop::Key(Action::Save),
     Stop::Key(Action::Overlay),
     Stop::Key(Action::Record),
+    Stop::Key(Action::SaveShort),
+    Stop::Key(Action::SaveMedium),
+    Stop::Key(Action::Screenshot),
+    Stop::ClipLength(Clip::Short),
+    Stop::ClipLength(Clip::Medium),
+    Stop::Fresh,
     Stop::Inputs,
     Stop::Position,
     Stop::OwnTrack,
@@ -269,6 +284,16 @@ const SWATCH: f32 = 22.0;
 const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
 /// Shown in place of the Discord chip while the daemon does not know the track.
 const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
+
+/// The keys as they stand in pairs next to each other.
+const KEYS: [[(Action, &str); 2]; 3] = [
+    [(Action::Save, "Save clip key"), (Action::SaveShort, "Short clip")],
+    [(Action::Overlay, "Panel key"), (Action::SaveMedium, "Medium clip")],
+    [(Action::Record, "Record key"), (Action::Screenshot, "Screenshot")],
+];
+/// Width of a key with its label, two of which stand in a row.
+const KEY_HALF: f32 = 224.0;
+const KEY_BUTTON: f32 = 122.0;
 
 /// The button that opens the page for bug reports.
 const REPORT: &str = "Report a bug";
@@ -396,7 +421,7 @@ pub struct Info {
     pub game: String,
     pub status: String,
     /// The status line of each hotkey, in the order of `Action::ALL`.
-    pub keys: [String; 3],
+    pub keys: [String; Action::COUNT],
     /// The settings the daemon records with.
     pub fps: Option<u32>,
     pub bitrate_mbps: Option<u32>,
@@ -419,6 +444,9 @@ pub struct Info {
     /// Seconds in the file that is being recorded, if there is one. A daemon
     /// from before such recordings says nothing at all.
     pub film: Option<Option<u32>>,
+    /// The daemon knows the shorter clips, screenshots and whether a clip
+    /// empties the buffer.
+    pub clips: bool,
     /// What a running recording holds: a name that `hint` knows.
     pub source: Option<String>,
     /// Whether the helper of the input overlay is installed. A daemon from
@@ -462,6 +490,10 @@ impl Info {
                 Some(("save", value)) => info.keys[0] = value.to_string(),
                 Some(("overlay", value)) => info.keys[1] = value.to_string(),
                 Some(("record_key", value)) => info.keys[2] = value.to_string(),
+                Some(("short_clip_key", value)) => info.keys[Action::SaveShort as usize] = value.to_string(),
+                Some(("medium_clip_key", value)) => info.keys[Action::SaveMedium as usize] = value.to_string(),
+                Some(("screenshot_key", value)) => info.keys[Action::Screenshot as usize] = value.to_string(),
+                Some(("clips", _)) => info.clips = true,
                 Some(("film", value)) => info.film = Some(value.parse().ok()),
                 Some(("fps", value)) => info.fps = value.parse().ok(),
                 Some(("bitrate_mbps", value)) => info.bitrate_mbps = value.parse().ok(),
@@ -564,6 +596,12 @@ fn track_label(track: Track) -> &'static str {
 /// The next bitrate up or down: 1, then every multiple of 5 up to 300.
 fn stepped_bitrate(bitrate: u32, direction: i32) -> u32 {
     if direction > 0 { ((bitrate / 5 + 1) * 5).min(MAX_BITRATE) } else { (bitrate.saturating_sub(1) / 5 * 5).max(1) }
+}
+
+/// The next length of a shorter clip up or down.
+fn stepped_secs(secs: u32, direction: i32) -> u32 {
+    let next = if direction > 0 { CLIP_SECS.into_iter().find(|other| *other > secs) } else { CLIP_SECS.into_iter().rfind(|other| *other < secs) };
+    next.unwrap_or(secs)
 }
 
 /// Turns `track` on or off. A list in the usual order stays in it; a list the
@@ -1263,18 +1301,21 @@ impl Panel {
         matches!(&self.daemon, Daemon::Running(info) if info.recording)
     }
 
-    fn key(&self, action: Action) -> Option<Combo> {
+    /// Whether the panel may set the key: a daemon from before recordings, or
+    /// before the shorter clips and screenshots, rejects a config file that
+    /// names theirs.
+    fn shown_key(&self, action: Action) -> bool {
         match action {
-            Action::Save => self.config.save_key(),
-            Action::Overlay => self.config.overlay_key(),
-            Action::Record => self.config.record_key(),
+            Action::Save | Action::Overlay => true,
+            Action::Record => !matches!(&self.daemon, Daemon::Running(info) if info.film.is_none()),
+            Action::SaveShort | Action::SaveMedium | Action::Screenshot => self.knows_clips(),
         }
     }
 
-    /// Whether the panel may set the key: a daemon from before recordings
-    /// rejects a config file that names theirs.
-    fn shown_key(&self, action: Action) -> bool {
-        action != Action::Record || !matches!(&self.daemon, Daemon::Running(info) if info.film.is_none())
+    /// Whether the daemon that runs, or the next one, knows the shorter clips,
+    /// screenshots and whether a clip empties the buffer.
+    fn knows_clips(&self) -> bool {
+        !matches!(&self.daemon, Daemon::Running(info) if !info.clips)
     }
 
     /// Seconds in the file that is being recorded.
@@ -1288,15 +1329,6 @@ impl Panel {
     /// Whether there is a daemon that records to a file when it is asked.
     fn films(&self) -> bool {
         matches!(&self.daemon, Daemon::Running(info) if info.film.is_some())
-    }
-
-    fn set_key(&mut self, action: Action, combo: Option<&Combo>) {
-        let text = combo.map(Combo::to_string).unwrap_or_default();
-        match action {
-            Action::Save => self.config.save_key = text,
-            Action::Overlay => self.config.overlay_key = text,
-            Action::Record => self.config.record_key = text,
-        }
     }
 
     /// The headline, the game, and the detail below them.
@@ -1448,6 +1480,7 @@ impl Panel {
         let (note, ink) = match &self.note {
             Some((note, true)) => (note.as_str(), PALE_PINK),
             Some((note, false)) => (note.as_str(), WHITE),
+            None if self.capture.is_some() => ("Esc cancels. Backspace removes the key.", GREY),
             None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
             None => ("Esc closes this panel.", GREY),
         };
@@ -1600,24 +1633,13 @@ impl Panel {
         y += ROW;
 
         sketch.label(y, "Bitrate");
-        let amount = Rect::new(COLUMN + CONTROL, y, 104.0, CONTROL);
-        for (direction, x, limit) in [(-1, COLUMN, 1), (1, amount.right(), MAX_BITRATE)] {
-            let (control, rect) = (Control::Bitrate(direction), Rect::new(x, y, CONTROL, CONTROL));
-            let ink = if self.config.bitrate_mbps == limit { LINE } else { WHITE };
-            sketch.ring(rect, 1.0, if sketch.hovers(control) && ink == WHITE { WHITE } else { LINE });
-            let (centre, middle) = (rect.x + rect.w / 2.0, rect.middle());
-            sketch.pill(Rect::new(centre - 5.5, middle - 1.0, 11.0, 2.0), ink);
-            if direction > 0 {
-                sketch.pill(Rect::new(centre - 1.0, middle - 5.5, 2.0, 11.0), ink);
-            }
-            sketch.control(control, rect);
+        let steps = Rect::new(COLUMN, y, 104.0 + 2.0 * CONTROL, CONTROL);
+        let bitrate = self.config.bitrate_mbps;
+        let staged = bitrate != running.bitrate_mbps;
+        Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &format!("{bitrate} Mbit/s"), if staged { PALE_PINK } else { WHITE });
+        if staged {
+            sketch.text(Face::Regular, 13.0, steps.right() + 12.0, steps.middle(), GREY, &format!("now {}", running.bitrate_mbps));
         }
-        let bitrate_staged = self.config.bitrate_mbps != running.bitrate_mbps;
-        sketch.centered(Face::SemiBold, 14.0, amount, if bitrate_staged { PALE_PINK } else { WHITE }, &format!("{} Mbit/s", self.config.bitrate_mbps));
-        if bitrate_staged {
-            sketch.text(Face::Regular, 13.0, amount.right() + CONTROL + 12.0, amount.middle(), GREY, &format!("now {}", running.bitrate_mbps));
-        }
-        sketch.scene.stops.push((Stop::Bitrate, Rect::new(COLUMN, y, 2.0 * CONTROL + amount.w, CONTROL)));
         y += ROW;
 
         sketch.label(y, "Codec");
@@ -1651,40 +1673,11 @@ impl Panel {
         }
         y += ROW - CONTROL - 6.0;
 
-        for action in Action::ALL.into_iter().filter(|action| self.shown_key(*action)) {
-            let control = Control::Key(action);
-            sketch.label(
-                y,
-                match action {
-                    Action::Save => "Save clip key",
-                    Action::Overlay => "Panel key",
-                    Action::Record => "Record key",
-                },
-            );
-            let waiting = self.capture == Some(action);
-            let (text, ink) = match self.key(action) {
-                _ if waiting => ("Press the new keys".to_string(), PALE_PINK),
-                Some(combo) => (combo.spaced(), WHITE),
-                None => ("None".to_string(), GREY),
-            };
-            let rect = Rect::new(COLUMN, y, (fonts.width(Face::SemiBold, 14.0, &text) + 32.0).max(120.0), CONTROL);
-            match waiting {
-                true => sketch.ring(rect, 2.0, PALE_PINK),
-                false => sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE }),
-            }
-            sketch.centered(Face::SemiBold, 14.0, rect, ink, &text);
-            sketch.control(control, rect);
-            sketch.scene.stops.push((Stop::Key(action), rect));
-            y += CONTROL + 6.0;
-            let note = match waiting {
-                true => Some(("Esc cancels. Backspace removes the key.".to_string(), false)),
-                // That a key works needs no words.
-                false => self.key_note(action).filter(|(_, problem)| *problem),
-            };
-            if let Some((note, problem)) = note {
-                y = sketch.note(COLUMN, y, right - COLUMN, if problem { PALE_PINK } else { GREY }, &note);
-            }
-            y += ROW - CONTROL - 6.0;
+        // The keys share their rows, so that more of them do not make the
+        // panel taller.
+        for pair in KEYS {
+            let ends = pair.into_iter().zip([PAD, PAD + SIDE - KEY_HALF]).filter(|((action, _), _)| self.shown_key(*action)).map(|((action, label), x)| self.compose_key(sketch, action, label, x, y));
+            y = ends.fold(y, f32::max);
         }
         let left_end = y;
 
@@ -1692,6 +1685,9 @@ impl Panel {
         y = top;
         sketch.side = RIGHT_SIDE;
         let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+        if self.knows_clips() {
+            y = self.compose_clips(sketch, y);
+        }
         sketch.label(y, "Input overlay");
         match self.inputs_hint() {
             Some(why) => {
@@ -1707,11 +1703,9 @@ impl Panel {
                 Daemon::Running(info) => info.input_problem.as_deref(),
                 _ => None,
             };
-            let (note, ink) = match problem {
-                Some(problem) => (capitalized(problem), PALE_PINK),
-                None => ("Draws your keys and mouse buttons into the clips. Your screen does not show them.".to_string(), GREY),
-            };
-            y = sketch.note(column, y, right - column, ink, &note) + 8.0;
+            if let Some(problem) = problem {
+                y = sketch.note(column, y, right - column, PALE_PINK, &capitalized(problem)) + 8.0;
+            }
             let (width, height) = self.small_screen();
             let screen = Rect::new(column, y, width, height);
             let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
@@ -1721,7 +1715,8 @@ impl Panel {
             sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors(self.layout.colors).held);
             sketch.control(Control::Position, screen);
             sketch.scene.stops.push((Stop::Position, screen));
-            sketch.text(Face::Regular, 13.0, screen.right() + 14.0, screen.middle(), GREY, "Drag to move it");
+            let beside = screen.right() + 14.0;
+            sketch.note(beside, y, right - beside, GREY, "Drag to move it. Only your clips show it, not your screen.");
             y += height + ROW - CONTROL;
             sketch.label(y, "Overlay theme");
             sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
@@ -1760,6 +1755,73 @@ impl Panel {
         y += ROW;
 
         y.max(left_end)
+    }
+
+    /// The key of `action` in the half of a row that starts at `x`, and what is
+    /// wrong with it below. Returns where the next row is.
+    fn compose_key(&self, sketch: &mut Sketch, action: Action, label: &str, x: f32, y: f32) -> f32 {
+        let (control, waiting) = (Control::Key(action), self.capture == Some(action));
+        let rect = Rect::new(x + KEY_HALF - KEY_BUTTON, y, KEY_BUTTON, CONTROL);
+        sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
+        let (text, short, ink) = match self.config.key(action) {
+            _ if waiting => ("Press keys".to_string(), String::new(), PALE_PINK),
+            Some(combo) => (combo.spaced(), combo.to_string(), WHITE),
+            None => ("None".to_string(), String::new(), GREY),
+        };
+        // Long combinations are written closer together, and cut at last.
+        let room = KEY_BUTTON - 16.0;
+        let (size, text) = match self.fonts.width(Face::SemiBold, 14.0, &text) <= room {
+            true => (14.0, text),
+            false => (12.0, self.fonts.wrap(Face::SemiBold, 12.0, &short, room, 1).into_iter().next().unwrap_or_default()),
+        };
+        match waiting {
+            true => sketch.ring(rect, 2.0, PALE_PINK),
+            false => sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE }),
+        }
+        sketch.centered(Face::SemiBold, size, rect, ink, &text);
+        sketch.control(control, rect);
+        sketch.scene.stops.push((Stop::Key(action), rect));
+        // That a key works needs no words.
+        match self.key_note(action).filter(|(_, problem)| *problem && !waiting) {
+            Some((note, _)) => sketch.note(x, y + CONTROL + 6.0, KEY_HALF, PALE_PINK, &note) + ROW - CONTROL - 6.0,
+            None => y + ROW,
+        }
+    }
+
+    /// A value between a button that lowers it and one that raises it. `ends`
+    /// says which of the two do nothing any more.
+    fn compose_steps(sketch: &mut Sketch, stop: Stop, control: fn(i32) -> Control, area: Rect, ends: [bool; 2], text: &str, ink: Color) {
+        for (direction, x, end) in [(-1, area.x, ends[0]), (1, area.right() - CONTROL, ends[1])] {
+            let (control, rect) = (control(direction), Rect::new(x, area.y, CONTROL, CONTROL));
+            sketch.ring(rect, 1.0, if sketch.hovers(control) && !end { WHITE } else { LINE });
+            let (centre, middle, color) = (rect.x + rect.w / 2.0, rect.middle(), if end { LINE } else { WHITE });
+            sketch.pill(Rect::new(centre - 5.5, middle - 1.0, 11.0, 2.0), color);
+            if direction > 0 {
+                sketch.pill(Rect::new(centre - 1.0, middle - 5.5, 2.0, 11.0), color);
+            }
+            sketch.control(control, rect);
+        }
+        sketch.centered(Face::SemiBold, 14.0, area, ink, text);
+        sketch.scene.stops.push((stop, area));
+    }
+
+    /// The lengths of the shorter clips and what a clip leaves in the buffer,
+    /// below `top`. Returns where they end.
+    fn compose_clips(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let (mut y, mut x) = (top, sketch.side + LABELS);
+        sketch.label(y, "Short / medium");
+        let controls: [(Clip, fn(i32) -> Control); 2] = [(Clip::Short, |by| Control::ClipLength(Clip::Short, by)), (Clip::Medium, |by| Control::ClipLength(Clip::Medium, by))];
+        for (clip, control) in controls {
+            let secs = self.config.clip_secs(clip).unwrap_or_default();
+            let steps = Rect::new(x, y, 140.0, CONTROL);
+            Self::compose_steps(sketch, Stop::ClipLength(clip), control, steps, [secs == MIN_SECS, secs == MAX_SECS], &length_text(secs), WHITE);
+            x = sketch.side + SIDE - steps.w;
+        }
+        y += ROW;
+        sketch.label(y, "After a clip");
+        sketch.plain_choices(y, Stop::Fresh, Control::Fresh, self.config.clip_clears_buffer, [(true, "Start fresh"), (false, "Keep buffer")]);
+        let note = if self.config.clip_clears_buffer { "The next clip starts where this one ended." } else { "Clips can hold some of the same video." };
+        sketch.note(sketch.side + LABELS, y + CONTROL + 6.0, SIDE - LABELS, GREY, note) + ROW - CONTROL - 6.0
     }
 
     /// The page with more options below `top`: the colours of the input
@@ -1980,6 +2042,16 @@ impl Panel {
         self.set_length(self.config.duration_secs as i64 + steps as i64 * STEP_SECS as i64)
     }
 
+    fn step_clip(&mut self, clip: Clip, direction: i32) -> bool {
+        let secs = match clip {
+            Clip::Whole => return false,
+            Clip::Short => &mut self.config.short_clip_secs,
+            Clip::Medium => &mut self.config.medium_clip_secs,
+        };
+        let next = stepped_secs(*secs, direction);
+        change(secs, next)
+    }
+
     fn step_bitrate(&mut self, direction: i32) -> bool {
         let bitrate = stepped_bitrate(self.config.bitrate_mbps, direction);
         let changed = bitrate != self.config.bitrate_mbps;
@@ -2084,6 +2156,8 @@ impl Panel {
                 self.capture = Some(action);
                 self.note = None;
             }
+            Control::ClipLength(clip, direction) => apply_soon_if(self.step_clip(clip, direction), effects),
+            Control::Fresh(fresh) => apply_if(change(&mut self.config.clip_clears_buffer, fresh), effects),
             Control::Save => effects.push(Effect::SaveClip),
             Control::Film => effects.push(Effect::Film),
             Control::Capture => effects.extend(self.capture_offer().0),
@@ -2148,6 +2222,9 @@ impl Panel {
                 }
                 return;
             }
+            Some(Stop::ClipLength(clip)) => Some(Control::ClipLength(clip, by)),
+            // "Start fresh" is on the left.
+            Some(Stop::Fresh) => Some(Control::Fresh(by < 0)),
             Some(Stop::Inputs) => Some(Control::Inputs(by > 0)),
             Some(Stop::OwnTrack) => Self::step_choice(&[false, true], &self.config.input_overlay_own_track, by).map(Control::OwnTrack),
             Some(Stop::Color(shade)) => {
@@ -2187,6 +2264,7 @@ impl Panel {
             Stop::Capture => self.capture_offer().0.is_some(),
             Stop::Film => self.films(),
             Stop::Key(action) => self.shown_key(action),
+            Stop::ClipLength(_) | Stop::Fresh => self.knows_clips(),
             Stop::Next => self.next_offer().is_some(),
             Stop::Track(track) => self.offers(track),
             Stop::Inputs => self.inputs_hint().is_none(),
@@ -2220,7 +2298,7 @@ impl Panel {
             _ => match Combo::new(press.mods, &press.name) {
                 Err(_) => return self.note = Some(("That key cannot be a hotkey.".to_string(), true)),
                 Ok(combo) if combo.blocks_typing() => return self.note = Some(("Add CTRL, ALT or SUPER, or use a function key.".to_string(), true)),
-                Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.key(*other).as_ref() == Some(&combo)) {
+                Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.config.key(*other).as_ref() == Some(&combo)) {
                     Some(other) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
                     None => Some(combo),
                 },
@@ -2228,8 +2306,8 @@ impl Panel {
         };
         self.capture = None;
         self.note = None;
-        if combo != self.key(action) {
-            self.set_key(action, combo.as_ref());
+        if combo != self.config.key(action) {
+            self.config.set_key(action, combo.as_ref());
             effects.push(Effect::Apply(Scope::InPlace));
         }
     }
@@ -2264,6 +2342,7 @@ impl Panel {
                     Some(Stop::Track(track)) => Control::Track(track),
                     Some(Stop::Key(action)) => Control::Key(action),
                     Some(Stop::Inputs) => Control::Inputs(!self.config.input_overlay),
+                    Some(Stop::Fresh) => Control::Fresh(!self.config.clip_clears_buffer),
                     Some(Stop::Compress) => Control::Compress(!self.config.compress),
                     Some(Stop::Display) => Control::Displays,
                     Some(Stop::Notifications) => Control::Notifications(!self.config.notifications_in_clips),
@@ -2331,6 +2410,7 @@ impl Panel {
                 let (x, y) = self.to_panel(x, y);
                 match self.scene.hit(x, y) {
                     Some(Control::Length) if self.step_length(steps) => effects.push(Effect::ApplySoon(Scope::InPlace)),
+                    Some(Control::ClipLength(clip, _)) if (0..steps.abs()).fold(false, |changed, _| self.step_clip(clip, steps.signum()) || changed) => effects.push(Effect::ApplySoon(Scope::InPlace)),
                     Some(Control::Bitrate(_)) if (0..steps.abs()).fold(false, |changed, _| self.step_bitrate(steps.signum()) || changed) => self.changed_recording(true, &mut effects),
                     _ => {}
                 }
@@ -2367,7 +2447,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
+            "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\nclips=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -2404,6 +2484,69 @@ mod tests {
         let lines: String = displays.iter().map(|display| format!("\ndisplay={display}")).collect();
         panel.set_daemon(Daemon::Running(Info::parse(&format!("state=recording\nstatus=recording\nrecord=always\nbuffered=42\nfps=60\nbitrate_mbps=20\ncodec=h264\nmonitor={monitor}{lines}"))));
         panel
+    }
+
+    #[test]
+    fn the_shorter_clips_get_a_length_and_a_key() {
+        let mut panel = panel();
+        assert!(["Short clip", "Medium clip", "Screenshot", "Short / medium", "After a clip", "30 s", "1 min"].iter().all(|text| texts(&panel).contains(&text.to_string())));
+        assert_eq!(click(&mut panel, Control::ClipLength(Clip::Short, 1)), [Effect::ApplySoon(Scope::InPlace)]);
+        click(&mut panel, Control::ClipLength(Clip::Medium, -1));
+        assert_eq!((panel.config.short_clip_secs, panel.config.medium_clip_secs), (45, 45));
+        click(&mut panel, Control::Key(Action::SaveShort));
+        assert_eq!(panel.input(chord(Key::Other, Mods { alt: true, ..Mods::default() }, "F10")), []);
+        assert_eq!(panel.note.as_ref().unwrap().0, "ALT+F10 is already the save key.");
+        assert_eq!(panel.input(chord(Key::Other, Mods { alt: true, ..Mods::default() }, "F7")), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(panel.config.short_clip_key, "ALT+F7");
+        shot("shorter-clips", &mut panel, 1.0);
+    }
+
+    #[test]
+    fn the_length_of_a_shorter_clip_stays_within_its_limits() {
+        assert_eq!([stepped_secs(30, 1), stepped_secs(30, -1), stepped_secs(33, 1), stepped_secs(33, -1)], [45, 20, 45, 30]);
+        assert_eq!([stepped_secs(MIN_SECS, -1), stepped_secs(MAX_SECS, 1)], [MIN_SECS, MAX_SECS]);
+        let mut panel = panel();
+        panel.config.short_clip_secs = MAX_SECS;
+        assert_eq!(click(&mut panel, Control::ClipLength(Clip::Short, 1)), []);
+    }
+
+    #[test]
+    fn a_clip_can_leave_the_buffer_as_it_is() {
+        let mut panel = panel();
+        assert_eq!(click(&mut panel, Control::Fresh(true)), []);
+        assert_eq!(click(&mut panel, Control::Fresh(false)), [Effect::Apply(Scope::InPlace)]);
+        assert!(!panel.config.clip_clears_buffer);
+        panel.focus = Some(Stop::Fresh);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::Apply(Scope::InPlace)]);
+        assert!(panel.config.clip_clears_buffer);
+    }
+
+    #[test]
+    fn a_daemon_from_before_the_shorter_clips_gets_none_of_their_settings() {
+        let mut panel = panel();
+        let Daemon::Running(mut info) = running(true) else { unreachable!() };
+        info.clips = false;
+        panel.set_daemon(Daemon::Running(info));
+        assert!(!["Short clip", "Medium clip", "Screenshot", "Short / medium", "After a clip"].iter().any(|text| texts(&panel).contains(&text.to_string())));
+        assert!(!panel.shown(Stop::Fresh) && !panel.shown(Stop::Key(Action::Screenshot)) && !panel.shown(Stop::ClipLength(Clip::Short)));
+    }
+
+    #[test]
+    fn the_new_rows_fit_with_everything_turned_on_and_long_keys() {
+        let long = "CTRL+ALT+SHIFT+Scroll_Lock".to_string();
+        let mut panel = Panel::new(Config { input_overlay: true, compress: true, short_clip_key: long, medium_clip_key: "CTRL+SHIFT+F10".to_string(), ..Config::default() });
+        panel.resize(1920.0, 1080.0);
+        let Daemon::Running(mut info) = running(true) else { unreachable!() };
+        info.keys[Action::Screenshot as usize] = "screenshot key ALT+F8: not registered, your Hyprland config already binds ALT+F8".to_string();
+        panel.set_daemon(Daemon::Running(info));
+        for (control, rect) in &panel.scene.hits {
+            assert!(rect.x >= PAD - 0.5 && rect.right() <= WIDTH - PAD + 0.5, "{control:?} at {rect:?}");
+        }
+        shot("everything-on", &mut panel, 1.0);
+        panel.capture = Some(Action::SaveMedium);
+        panel.rebuild();
+        assert!(panel.scene.stop(Stop::Key(Action::SaveMedium)).unwrap().right() <= WIDTH - PAD + 0.5);
+        shot("everything-on-waiting", &mut panel, 1.0);
     }
 
     const TWO: [&str; 2] = ["HDMI-A-3 LC27G5xT", "eDP-1 Built-in screen"];
@@ -2739,6 +2882,8 @@ mod tests {
         expected.extend([false, true].map(Control::Compress));
         expected.extend(Action::ALL.map(Control::Key));
         expected.push(Control::Film);
+        expected.extend([Clip::Short, Clip::Medium].into_iter().flat_map(|clip| [-1, 1].map(|by| Control::ClipLength(clip, by))));
+        expected.extend([true, false].map(Control::Fresh));
         for control in &expected {
             let (x, y) = middle(&panel, *control);
             let (x, y) = panel.to_panel(x, y);
@@ -2806,22 +2951,31 @@ mod tests {
     fn the_settings_are_split_over_two_sides() {
         let mut panel = panel();
         let height = panel.scene.height;
-        for control in [Control::Inputs(true), Control::Compress(true)] {
-            click(&mut panel, control);
+        for (on, off) in [(Control::Inputs(true), Control::Inputs(false)), (Control::Compress(true), Control::Compress(false))] {
+            click(&mut panel, on);
             // The left side is the taller one, so nothing below them moves.
             assert_eq!(panel.scene.height, height);
+            click(&mut panel, off);
         }
+        click(&mut panel, Control::Inputs(true));
+        click(&mut panel, Control::Compress(true));
+        assert_eq!(panel.scene.height, height, "both of them");
+        click(&mut panel, Control::Key(Action::Screenshot));
+        assert_eq!(panel.scene.height, height, "waiting for a key");
         // It fits a 1080p screen at a scale of 1.25 without being shrunk.
         assert!(height <= 864.0 - 2.0 * MARGIN, "{height}");
-        let right = [Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original];
+        let right = [
+            Stop::ClipLength(Clip::Short), Stop::ClipLength(Clip::Medium), Stop::Fresh,
+            Stop::Inputs, Stop::Position, Stop::Theme, Stop::Compress, Stop::Size, Stop::Encoder, Stop::Original,
+        ];
         for (stop, rect) in &panel.scene.stops {
             match stop {
                 Stop::Save | Stop::Film | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
-                stop if right.contains(stop) => assert!(rect.x == RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
+                stop if right.contains(stop) => assert!(rect.x >= RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
         }
-        assert_eq!(panel.scene.stop(Stop::Inputs).unwrap().y, panel.scene.stop(Stop::Record).unwrap().y);
+        assert_eq!(panel.scene.stop(Stop::ClipLength(Clip::Short)).unwrap().y, panel.scene.stop(Stop::Record).unwrap().y);
     }
 
     #[test]
@@ -2995,11 +3149,11 @@ mod tests {
         let mut panel = panel();
         panel.set_note("saved /home/someone/Videos/clips/Hollow Knight Silksong/Replay_2026-12-22_18-04-59.mp4", false);
         let mut info = Info::parse("state=idle\nstatus=cannot record: the capture helper is missing CAP_SYS_ADMIN, run: sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper and then start the daemon again");
-        info.keys = [
+        info.keys[..3].clone_from_slice(&[
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, your Hyprland config already binds ALT+Z".to_string(),
             String::new(),
-        ];
+        ]);
         panel.set_daemon(Daemon::Running(info));
         let mut texts = 0;
         for item in &panel.scene.items {
@@ -3145,7 +3299,7 @@ mod tests {
         assert_eq!(panel.focus, Some(Stop::Track(Track::Game)));
         // A recording runs, so all of that is staged, and the two buttons
         // for staged settings sit between the hotkeys and "Save clip".
-        for _ in 0..9 {
+        for _ in 0..15 {
             panel.input(key(Key::Tab));
         }
         assert_eq!(panel.focus, Some(Stop::Apply));
@@ -3192,7 +3346,7 @@ mod tests {
         panel.input(key(Key::Enter));
         assert_eq!(panel.input(chord(Key::Backspace, Mods::default(), "BackSpace")), [Effect::Apply(Scope::InPlace)]);
         assert_eq!(panel.config.overlay_key, "");
-        assert_eq!(panel.config.overlay_key(), None);
+        assert_eq!(panel.config.key(Action::Overlay), None);
     }
 
     #[test]
@@ -3887,11 +4041,11 @@ mod tests {
         shot("daemon-not-running", &mut panel, 1.0);
 
         let mut info = Info::parse("state=idle\ngame=\nstatus=not recording, no game is running\nrecord=games\nknown_tracks=game,background,mic,discord");
-        info.keys = [
+        info.keys[..3].clone_from_slice(&[
             "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save".to_string(),
             "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay".to_string(),
             String::new(),
-        ];
+        ]);
         panel.set_daemon(Daemon::Running(info));
         panel.config = Config { duration_secs: 45, fps: 75, bitrate_mbps: 1, codec: "av1".to_string(), audio_tracks: vec![Track::Mic], ..Config::default() };
         panel.applied = panel.config.clone();

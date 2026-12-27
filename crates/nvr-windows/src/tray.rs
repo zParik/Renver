@@ -31,7 +31,7 @@ use windows::core::{HSTRING, Owned, PCWSTR, w};
 use crate::compress;
 use crate::config::Config;
 use crate::front::{self, Program, Watch};
-use crate::hotkeys::Action;
+use crate::hotkeys::{Action, Clip};
 use crate::keys::Combo;
 use crate::menu::{self, Choice, Entry};
 use crate::overlay::{self, Handle};
@@ -46,7 +46,7 @@ static FAILED: &[u8] = include_bytes!("../assets/failed.wav");
 /// How long the longer sound is. Windows cuts it off when Renver ends.
 const SOUND: Duration = Duration::from_millis(400);
 
-/// Presses of the save key within this time are one. Each clip would hold the
+/// Presses of the key for a clip within this time are one. Each clip would hold the
 /// same seconds and take the same space.
 const ONE_PRESS: Duration = Duration::from_secs(1);
 /// How long Windows lets a program finish when the user logs off.
@@ -72,7 +72,7 @@ enum News {
     Failed(String),
     Tell(String),
     State(State),
-    Keys([Option<Combo>; 3]),
+    Keys([Option<Combo>; Action::COUNT]),
     /// The session is over.
     Ended,
 }
@@ -111,7 +111,7 @@ impl Ui for Link {
         self.send(News::State(state.clone()));
     }
 
-    fn keys(&self, keys: [Option<Combo>; 3]) {
+    fn keys(&self, keys: [Option<Combo>; Action::COUNT]) {
         self.send(News::Keys(keys));
     }
 }
@@ -138,13 +138,14 @@ struct App {
     clip: RefCell<Option<PathBuf>>,
     /// The last notification, if there was no icon to show it at.
     unshown: RefCell<Option<Notice>>,
-    last_press: Cell<Option<Instant>>,
+    /// The last press that counted, for the clips in the order of `Action::ALL`.
+    last_press: Cell<[Option<Instant>; Action::COUNT]>,
     last_sound: Cell<Option<Instant>>,
     menu_open: Cell<bool>,
     /// The hotkeys as the config file has them, in the order of `Action::ALL`,
     /// and which of them belong to another program.
-    keys: RefCell<[Option<Combo>; 3]>,
-    taken: Cell<[bool; 3]>,
+    keys: RefCell<[Option<Combo>; Action::COUNT]>,
+    taken: Cell<[bool; Action::COUNT]>,
     /// The settings panel, from when it was first opened.
     panel: RefCell<Option<Handle>>,
     quitting: Cell<bool>,
@@ -303,15 +304,18 @@ impl App {
             return panel.press(keys);
         }
         match action {
-            Action::Save => {
+            Action::Save | Action::SaveShort | Action::SaveMedium => {
                 let mut last = self.last_press.get();
-                if counts(&mut last, Instant::now()) {
-                    self.send(Event::Save);
+                if let Some(clip) = action.clip()
+                    && counts(&mut last[action as usize], Instant::now())
+                {
+                    self.send(Event::Save(clip));
                 }
                 self.last_press.set(last);
             }
             Action::Overlay => self.switch_panel(),
             Action::Record => self.send(Event::Film),
+            Action::Screenshot => self.send(Event::Screenshot),
         }
     }
 
@@ -357,7 +361,8 @@ impl App {
                 self.play(SAVED);
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
                 let text = note.map_or_else(|| file.to_string(), |note| format!("{file}\n{}", sentence(&note)));
-                self.notify("Clip saved", &text, NIIF_NOSOUND, Some(path.clone()));
+                let title = if path.extension().is_some_and(|kind| kind == "png") { "Screenshot saved" } else { "Clip saved" };
+                self.notify(title, &text, NIIF_NOSOUND, Some(path.clone()));
                 self.to_panel(|panel| panel.note(&format!("saved {}", text.replace('\n', ". ")), false));
             }
             News::Failed(reason) => {
@@ -417,7 +422,7 @@ impl App {
     }
 
     /// Gives these hotkeys to Renver in place of the ones it had.
-    fn set_keys(&self, keys: [Option<Combo>; 3]) {
+    fn set_keys(&self, keys: [Option<Combo>; Action::COUNT]) {
         let before = self.keys.replace(keys.clone());
         let changed = || Action::ALL.into_iter().filter(|action| before[*action as usize] != keys[*action as usize]);
         // Both first, because one may take over the keys of the other.
@@ -501,7 +506,7 @@ impl App {
     fn choose(&self, choice: Choice) {
         let clips = self.state.borrow().clips.clone();
         match choice {
-            Choice::Save => self.send(Event::Save),
+            Choice::Save => self.send(Event::Save(Clip::Whole)),
             Choice::Film => self.send(Event::Film),
             Choice::Record(exe) => self.send(Event::RecordUntilClosed(exe)),
             Choice::Stop => self.send(Event::StopCapturing),
@@ -633,7 +638,7 @@ impl App {
     }
 }
 
-/// Whether a press of the save key counts. `last` is the one that did.
+/// Whether a press of the key for a clip counts. `last` is the one that did.
 fn counts(last: &mut Option<Instant>, now: Instant) -> bool {
     let first = last.is_none_or(|last| now.saturating_duration_since(last) >= ONE_PRESS);
     if first {
@@ -668,6 +673,9 @@ fn key_taken(action: Action, key: &Combo) -> String {
         Action::Save => "Set save_key in the config file, or save from the tray menu.",
         Action::Overlay => "Set overlay_key in the config file to open the settings panel.",
         Action::Record => "Set record_key in the config file, or record from the tray menu.",
+        Action::SaveShort => "Set another key for short clips in the settings panel.",
+        Action::SaveMedium => "Set another key for medium clips in the settings panel.",
+        Action::Screenshot => "Set another key for screenshots in the settings panel.",
     };
     format!("{key} is used by another program. {way_out}")
 }
@@ -711,7 +719,7 @@ mod tests {
 
     use super::{App, News, below, counts, fill, key_taken, sentence};
     use crate::front::Program;
-    use crate::hotkeys::Action;
+    use crate::hotkeys::{Action, Clip};
     use crate::keys::Combo;
     use crate::overlay::Handle;
     use crate::session::{Event, State};
@@ -776,12 +784,12 @@ mod tests {
             if heard {
                 app.hear(News::Ended);
             }
-            app.send(Event::Save);
+            app.send(Event::Save(Clip::Whole));
             assert!(matches!(app.news.try_recv(), Ok(News::Failed(reason)) if reason.contains("start it again")), "{heard}");
             app.quit();
             assert!(told_to_end(), "{heard}");
             // Not while Renver ends.
-            app.send(Event::Save);
+            app.send(Event::Save(Clip::Whole));
             assert!(app.news.try_recv().is_err());
         }
     }
@@ -795,7 +803,7 @@ mod tests {
         for waits in [true, false] {
             let (events, wishes) = mpsc::channel();
             let app = App::new(events).unwrap();
-            app.keys.replace(["CTRL+F10", "CTRL+F9", "CTRL+F11"].map(|key| Combo::parse(key).unwrap()));
+            app.keys.replace(["CTRL+F10", "CTRL+F9", "CTRL+F11", "", "", "CTRL+F8"].map(|key| Combo::parse(key).unwrap()));
             let (panel, heard) = Handle::idle(waits);
             app.panel.replace(Some(panel));
             app.handle(WM_HOTKEY, WPARAM(1), LPARAM(0));
@@ -806,7 +814,7 @@ mod tests {
             } else {
                 // The second press of the panel key closes the panel.
                 assert_eq!(everything(heard), ["close"]);
-                assert!(matches!(wishes.try_recv(), Ok(Event::Save)));
+                assert!(matches!(wishes.try_recv(), Ok(Event::Save(Clip::Whole))));
             }
         }
     }
@@ -863,6 +871,32 @@ mod tests {
         let taken: Vec<u64> = (0..20).map(|press| press * 150).filter(|&at| counts(&mut last, start + Duration::from_millis(at))).collect();
         assert_eq!(taken, [0, 1050, 2100]);
         assert!(counts(&mut last, start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn each_key_does_what_it_is_for() {
+        let (events, wishes) = mpsc::channel();
+        let app = App::new(events).unwrap();
+        let press = |action: Action| {
+            app.handle(WM_HOTKEY, WPARAM(action as usize + 1), LPARAM(0));
+            wishes.try_recv().ok()
+        };
+        assert!(matches!(press(Action::Save), Some(Event::Save(Clip::Whole))));
+        // Another key right after it is no second press.
+        assert!(matches!(press(Action::SaveShort), Some(Event::Save(Clip::Short))));
+        assert!(matches!(press(Action::SaveMedium), Some(Event::Save(Clip::Medium))));
+        assert!(press(Action::SaveShort).is_none());
+        assert!(matches!(press(Action::Screenshot), Some(Event::Screenshot)) && matches!(press(Action::Screenshot), Some(Event::Screenshot)));
+        assert!(matches!(press(Action::Record), Some(Event::Film)));
+    }
+
+    #[test]
+    fn a_saved_screenshot_is_not_called_a_clip() {
+        let app = App::new(mpsc::channel().0).unwrap();
+        for (file, title) in [("a.png", "Screenshot saved"), ("a.mp4", "Clip saved")] {
+            app.hear(News::Saved(file.into(), None));
+            assert_eq!(app.unshown.borrow().as_ref().unwrap().title, title);
+        }
     }
 
     #[test]

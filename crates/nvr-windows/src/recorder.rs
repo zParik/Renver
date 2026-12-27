@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::config::{Config, InputOverlay, Track};
 use crate::ring::{Packet, Ring};
 use crate::mux::CodecParams;
 use crate::video::VideoInfo;
 use nvr_core::files::free_path;
+use nvr_core::png::{self, Picture};
 use nvr_core::film::Film;
 use nvr_core::inputs::track;
 use crate::{audio, log, mux, paths, video};
@@ -28,6 +29,14 @@ const RESERVED_NAMES: [&str; 28] = [
     "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
 ];
+
+/// Where the video thread puts a picture that somebody asked for, or why there
+/// is none.
+pub type Wanted = Sender<Result<Arc<Picture>, String>>;
+
+/// How long a screenshot may wait for its picture, which comes with the next
+/// frame.
+const PICTURE_WITHIN: Duration = Duration::from_secs(3);
 
 /// State shared by the capture threads.
 pub struct Shared {
@@ -52,6 +61,8 @@ pub struct Shared {
     pub fullscreen: AtomicBool,
     /// The game has the focus, but its picture stands still.
     pub frozen: AtomicBool,
+    /// Screenshots that wait for the next frame.
+    pub wanted: Mutex<Vec<Wanted>>,
     /// The recording ended for a reason that a new one does not have.
     pub restart_now: AtomicBool,
 }
@@ -70,6 +81,7 @@ impl Shared {
             has_picture: AtomicBool::new(false),
             fullscreen: AtomicBool::new(false),
             frozen: AtomicBool::new(false),
+            wanted: Mutex::default(),
             restart_now: AtomicBool::new(false),
         }
     }
@@ -177,38 +189,64 @@ impl Recorder {
         self.shared.ring.lock().unwrap().set_window(secs);
     }
 
-    /// Writes the current buffer to a new clip in the folder of `game`, on a
-    /// background thread, and passes the outcome to `done`. Missing folders
-    /// are created.
-    pub fn save(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+    /// Writes the current buffer, or its last `secs` seconds, to a new clip in
+    /// the folder of `game`, on a background thread, and passes the outcome to
+    /// `done`. Missing folders are created. With `clear`, the buffer lets go of
+    /// what the clip holds once that is written.
+    pub fn save(&self, game: &str, secs: Option<u32>, clear: bool, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
         // One at a time, also across recordings: a clip takes its name only
         // once it is complete, and until then another would choose the same.
         static SAVING: Mutex<()> = Mutex::new(());
         let snapshot = if self.shared.has_picture.load(Ordering::Relaxed) {
-            Ok(self.shared.ring.lock().unwrap().snapshot())
+            let ring = self.shared.ring.lock().unwrap();
+            Ok(secs.map_or_else(|| ring.snapshot(), |secs| ring.snapshot_last(secs)))
         } else {
             Err(match self.shared.whole.load(Ordering::Relaxed) {
                 true => "the screen has not been captured yet".to_string(),
                 false => "the game's window has not been captured yet".to_string(),
             })
         };
-        let (video, audio) = (self.video.clone(), self.audio.clone());
+        let (shared, video, audio) = (self.shared.clone(), self.video.clone(), self.audio.clone());
         let dir = self.output_dir.join(folder_name(game));
         let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
             let result = snapshot.and_then(|snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-                let path = file_path(&dir, "Replay");
+                let path = file_path(&dir, "Replay", "mp4");
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
                 mux::write(&snapshot, &video.params, video.fps, &audio, &path)?;
                 // The clip is worth more than this file.
                 if let Err(error) = track::save(&snapshot, video.fps, video.size.1, &layout, colors, &path) {
                     log!("the clip has no file with the keys: {error}");
                 }
+                if let (true, Some(last)) = (clear, snapshot.video.last()) {
+                    shared.ring.lock().unwrap().forget(last.time_us);
+                }
                 Ok(path)
             });
             done(result);
+        });
+    }
+
+    /// Writes the picture that is captured at the moment to a new file in the
+    /// folder of `game`, on a background thread, and passes the outcome to
+    /// `done`.
+    pub fn screenshot(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+        // As for clips. The names differ from theirs, so those need no wait.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let (sender, picture) = mpsc::channel();
+        self.shared.wanted.lock().unwrap().push(sender);
+        let dir = self.output_dir.join(folder_name(game));
+        std::thread::spawn(move || {
+            let picture = picture.recv_timeout(PICTURE_WITHIN).unwrap_or_else(|_| Err("the recording has no picture".to_string()));
+            done(picture.and_then(|picture| {
+                let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+                std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                let path = file_path(&dir, "Screenshot", "png");
+                png::write(&picture, &path)?;
+                Ok(path)
+            }));
         });
     }
 
@@ -219,7 +257,7 @@ impl Recorder {
         self.end_film();
         let dir = self.output_dir.join(folder_name(game));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let path = file_path(&dir, "Recording");
+        let path = file_path(&dir, "Recording", "mp4");
         let fps = self.video.fps;
         let (video, audio) = (self.video.clone(), self.audio.clone());
         let open = move |first: &Packet, path: &Path| {
@@ -296,18 +334,19 @@ pub fn folder_name(game: &str) -> String {
 }
 
 /// A new file in `dir` with the local time after `kind`, like
-/// `Replay_2026-01-31_18-04-59.mp4`.
-pub fn file_path(dir: &Path, kind: &str) -> PathBuf {
+/// `Replay_2026-01-31_18-04-59.mp4` with the `ending` `mp4`.
+pub fn file_path(dir: &Path, kind: &str, ending: &str) -> PathBuf {
     let now = log::local_time();
     let stem = format!(
         "{kind}_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
     );
-    free_path(dir, &stem)
+    free_path(dir, &stem, ending)
 }
 
 #[cfg(test)]
 mod tests {
+    use nvr_core::png::{self, Picture};
     use std::ffi::{CStr, CString};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
@@ -390,7 +429,7 @@ mod tests {
     fn nothing_is_saved_before_the_first_picture() {
         let folder = Folder::new("early");
         let (sender, results) = mpsc::channel();
-        recorder(&folder).save("Game", move |result| sender.send(result).unwrap());
+        recorder(&folder).save("Game", None, true, move |result| sender.send(result).unwrap());
         let result = results.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(result.unwrap_err(), "the game's window has not been captured yet");
         assert!(!folder.0.exists());
@@ -404,13 +443,58 @@ mod tests {
         let (sender, results) = mpsc::channel();
         for _ in 0..3 {
             let sender = sender.clone();
-            recorder.save("Game", move |result| sender.send(result).unwrap());
+            recorder.save("Game", None, true, move |result| sender.send(result).unwrap());
         }
         let mut clips: Vec<_> = (0..3).map(|_| results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap()).collect();
         clips.sort();
         clips.dedup();
         assert_eq!(clips.len(), 3);
         assert!(clips.iter().all(|clip| clip.starts_with(folder.0.join("Game")) && clip.is_file()));
+    }
+
+    #[test]
+    fn a_clip_clears_the_buffer_once_it_is_written_and_a_shorter_one_does_not() {
+        let folder = Folder::new("clears");
+        let mut recorder = recorder(&folder);
+        recorder.shared.has_picture.store(true, Ordering::Relaxed);
+        for second in 1..10 {
+            recorder.shared.ring.lock().unwrap().push_video(Packet { time_us: second * 1_000_000, pts: second * 30, duration: 1, key: true, data: Arc::from([0u8; 64]) });
+        }
+        let saved = |recorder: &Recorder, secs, clear| {
+            let (sender, results) = mpsc::channel();
+            recorder.save("Game", secs, clear, move |result| sender.send(result).unwrap());
+            let result = results.recv_timeout(Duration::from_secs(30)).unwrap();
+            (result.is_ok(), recorder.shared.ring.lock().unwrap().snapshot().video.len())
+        };
+        assert_eq!(saved(&recorder, Some(3), false), (true, 10));
+        // A file is where the folder of the clips should be.
+        std::fs::write(folder.0.join("no-folder"), b"").unwrap();
+        recorder.output_dir = folder.0.join("no-folder");
+        assert_eq!(saved(&recorder, None, true), (false, 10));
+        recorder.output_dir = folder.0.clone();
+        assert_eq!(saved(&recorder, None, true), (true, 1));
+    }
+
+    #[test]
+    fn a_screenshot_gets_its_picture_from_the_video_thread() {
+        let folder = Folder::new("screenshot");
+        let recorder = recorder(&folder);
+        let (sender, results) = mpsc::channel();
+        let ask = || {
+            let sender = sender.clone();
+            recorder.screenshot("Game", move |result| sender.send(result).unwrap());
+            recorder.shared.wanted.lock().unwrap().pop().unwrap()
+        };
+        let picture = Arc::new(Picture { width: 2, height: 1, stride: 8, order: png::Order::Bgra, pixels: vec![9; 8] });
+        ask().send(Ok(picture)).unwrap();
+        let path = results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(path.starts_with(folder.0.join("Game")) && path.is_file() && name.starts_with("Screenshot_") && name.ends_with(".png"), "{path:?}");
+        ask().send(Err("nothing yet".to_string())).unwrap();
+        assert_eq!(results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap_err(), "nothing yet");
+        // The recording ends.
+        drop(ask());
+        assert_eq!(results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap_err(), "the recording has no picture");
     }
 
     #[test]
@@ -458,7 +542,7 @@ mod tests {
         let recorder = recorder_with(&folder, &tracks);
         recorder.shared.has_picture.store(true, Ordering::Relaxed);
         let (sender, results) = mpsc::channel();
-        recorder.save("Game", move |result| sender.send(result).unwrap());
+        recorder.save("Game", None, true, move |result| sender.send(result).unwrap());
         let clip = results.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
         assert_eq!(titles(&clip), tracks.map(Track::title));
     }
@@ -529,7 +613,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("renver-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.mp4", "a_2.mp4", "a_3.mp4"] {
-            assert_eq!(free_path(&dir, "a"), dir.join(name));
+            assert_eq!(free_path(&dir, "a", "mp4"), dir.join(name));
             std::fs::write(dir.join(name), b"").unwrap();
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -537,7 +621,7 @@ mod tests {
 
     #[test]
     fn clips_are_named_after_the_local_time() {
-        let path = file_path(&std::env::temp_dir().join("renver-no-such-folder"), "Replay");
+        let path = file_path(&std::env::temp_dir().join("renver-no-such-folder"), "Replay", "mp4");
         let name = path.file_name().unwrap().to_str().unwrap();
         let name = name.strip_suffix(".mp4").unwrap();
         let shape: String = name.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();

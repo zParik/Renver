@@ -57,7 +57,7 @@ fn record(folder: &Folder, game: u32, tracks: &[Track]) -> Vec<Vec<f32>> {
     let recorder = Recorder::start(&config, &[game], false, Arc::new(|text| eprintln!("told: {text}"))).unwrap();
     std::thread::sleep(Duration::from_secs(8));
     let (sender, saved) = mpsc::channel();
-    recorder.save("Tones", move |result| drop(sender.send(result)));
+    recorder.save("Tones", None, true, move |result| drop(sender.send(result)));
     let saved = saved.recv_timeout(PATIENCE);
     let alive = recorder.is_alive();
     recorder.stop();

@@ -70,7 +70,7 @@ fn record_from(args: &[&str], config: Config, whole: bool, during: impl FnOnce(u
     during(window.0.id());
     let windows = std::fs::read_to_string(folder.0.join("renver.log")).unwrap().matches("recording window").count();
     let (sender, saved) = mpsc::channel();
-    recorder.save("Test window", move |result| drop(sender.send(result)));
+    recorder.save("Test window", None, true, move |result| drop(sender.send(result)));
     let saved = saved.recv_timeout(PATIENCE);
     let alive = recorder.is_alive();
     recorder.stop();
@@ -187,7 +187,7 @@ fn without_a_window_nothing_is_recorded_in_its_place() {
     let recorder = Recorder::start(&config, &[], false, Arc::new(|text| panic!("{text}"))).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let (sender, saved) = mpsc::channel();
-    recorder.save("Test window", move |result| drop(sender.send(result)));
+    recorder.save("Test window", None, true, move |result| drop(sender.send(result)));
     assert_eq!(saved.recv_timeout(PATIENCE).unwrap().unwrap_err(), "the game's window has not been captured yet");
     // The frames are there all the same, all black.
     assert!(!recorder.status().contains(" 0 of "), "{}", recorder.status());

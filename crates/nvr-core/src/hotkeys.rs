@@ -7,10 +7,36 @@ pub enum Action {
     Overlay,
     /// Starts a recording to a file, or ends the one that runs.
     Record,
+    SaveShort,
+    SaveMedium,
+    Screenshot,
+}
+
+/// Which clip is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clip {
+    /// All of the buffer.
+    Whole,
+    /// The end of the buffer, with a length of its own.
+    Short,
+    Medium,
 }
 
 impl Action {
-    pub const ALL: [Action; 3] = [Action::Save, Action::Overlay, Action::Record];
+    pub const COUNT: usize = 6;
+    /// In the order in which they get their keys: one that an earlier action
+    /// has is not registered for a later one.
+    pub const ALL: [Action; Self::COUNT] = [Action::Save, Action::Overlay, Action::Record, Action::SaveShort, Action::SaveMedium, Action::Screenshot];
+
+    /// The clip that the hotkey saves, if it saves one.
+    pub fn clip(self) -> Option<Clip> {
+        match self {
+            Action::Save => Some(Clip::Whole),
+            Action::SaveShort => Some(Clip::Short),
+            Action::SaveMedium => Some(Clip::Medium),
+            Action::Overlay | Action::Record | Action::Screenshot => None,
+        }
+    }
 
     /// The `nvr` subcommand that the hotkey runs.
     pub fn subcommand(self) -> &'static str {
@@ -18,6 +44,9 @@ impl Action {
             Action::Save => "save",
             Action::Overlay => "overlay",
             Action::Record => "record",
+            Action::SaveShort => "save-short",
+            Action::SaveMedium => "save-medium",
+            Action::Screenshot => "screenshot",
         }
     }
 
@@ -27,6 +56,9 @@ impl Action {
             Action::Save => "save key",
             Action::Overlay => "overlay key",
             Action::Record => "record key",
+            Action::SaveShort => "short clip key",
+            Action::SaveMedium => "medium clip key",
+            Action::Screenshot => "screenshot key",
         }
     }
 
@@ -37,6 +69,9 @@ impl Action {
             Action::Save => "Renver: save clip",
             Action::Overlay => "Renver: open settings",
             Action::Record => "Renver: start or stop recording",
+            Action::SaveShort => "Renver: save short clip",
+            Action::SaveMedium => "Renver: save medium clip",
+            Action::Screenshot => "Renver: take screenshot",
         }
     }
 }

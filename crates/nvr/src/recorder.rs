@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::audio;
 use crate::config::{Config, InputOverlay, Track};
@@ -16,9 +16,22 @@ use nvr_core::film::Film;
 use nvr_core::files::free_path;
 use nvr_core::inputs::track;
 use nvr_core::log;
+use nvr_core::png::{self, Picture};
 use crate::video;
 use crate::window::{Aim, Source};
 
+/// Where the video thread puts a picture that somebody asked for, or why there
+/// is none.
+pub type Wanted = Sender<Result<Arc<Picture>, String>>;
+
+/// Held while a file is written, for clips and for screenshots. Two of the same
+/// second would take the same name.
+static SAVING: Mutex<()> = Mutex::new(());
+static DRAWING: Mutex<()> = Mutex::new(());
+
+/// How long a screenshot may wait for its picture. It comes with the next
+/// frame, unless the game shows none.
+const PICTURE_WITHIN: Duration = Duration::from_secs(3);
 
 /// State shared by the capture threads.
 pub struct Shared {
@@ -35,6 +48,8 @@ pub struct Shared {
     pub input_problem: Mutex<Option<String>>,
     /// What the video thread records at the moment.
     pub source: Mutex<Source>,
+    /// Screenshots that wait for the next frame.
+    pub wanted: Mutex<Vec<Wanted>>,
 }
 
 /// The streams of a session, shared with clip writer threads.
@@ -67,6 +82,7 @@ impl Recorder {
             input_overlay: Mutex::new(config.input_overlay()),
             input_problem: Mutex::new(None),
             source: Mutex::new(Source::Screen),
+            wanted: Mutex::default(),
         });
         let mut threads = Vec::new();
         let streams = (|| {
@@ -142,19 +158,24 @@ impl Recorder {
         held.min(self.window_secs as f64).round() as u32
     }
 
-    /// Writes the current buffer to a new clip in the folder of `game`, on a
-    /// background thread, and passes the outcome to `done`. Missing folders
-    /// are created.
-    pub fn save(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
-        let snapshot = self.shared.ring.lock().unwrap().snapshot();
+    /// Writes the current buffer, or its last `secs` seconds, to a new clip in
+    /// the folder of `game`, on a background thread, and passes the outcome to
+    /// `done`. Missing folders are created. With `clear`, the buffer lets go of
+    /// what the clip holds once that is written.
+    pub fn save(&self, game: &str, secs: Option<u32>, clear: bool, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+        let snapshot = {
+            let ring = self.shared.ring.lock().unwrap();
+            secs.map_or_else(|| ring.snapshot(), |secs| ring.snapshot_last(secs))
+        };
         let (shared, streams) = (self.shared.clone(), self.streams.clone());
         let dir = self.output_dir.join(folder_name(game));
         let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
+            let writing = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
                 .and_then(|()| {
-                    let path = file_path(&dir, c"Replay_%Y-%m-%d_%H-%M-%S");
+                    let path = file_path(&dir, c"Replay_%Y-%m-%d_%H-%M-%S", "mp4");
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
                     mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path)?;
                     // The clip is worth more than this file.
@@ -163,6 +184,10 @@ impl Recorder {
                     }
                     Ok(path)
                 });
+            drop(writing);
+            if let (true, Ok(_), Some(last)) = (clear, &result, snapshot.video.last()) {
+                shared.ring.lock().unwrap().forget(last.time_us);
+            }
             done(result);
             // A clip that takes longer than its session holds the last of the
             // buffer.
@@ -174,6 +199,24 @@ impl Recorder {
         });
     }
 
+    /// Writes the picture that is recorded next to a new file in the folder of
+    /// `game`, on a background thread, and passes the outcome to `done`.
+    pub fn screenshot(&self, game: &str, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+        let (sender, picture) = mpsc::channel();
+        self.shared.wanted.lock().unwrap().push(sender);
+        let dir = self.output_dir.join(folder_name(game));
+        std::thread::spawn(move || {
+            let picture = picture.recv_timeout(PICTURE_WITHIN).unwrap_or_else(|_| Err("the recording has no picture".to_string()));
+            done(picture.and_then(|picture| {
+                let _writing = DRAWING.lock().unwrap_or_else(PoisonError::into_inner);
+                std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                let path = file_path(&dir, c"Screenshot_%Y-%m-%d_%H-%M-%S", "png");
+                png::write(&picture, &path)?;
+                Ok(path)
+            }));
+        });
+    }
+
     /// Starts to write everything from now on to a new file in the folder of
     /// `game`, until `end_film` or `stop`. Returns the file. `done` gets the
     /// outcome once it is complete.
@@ -181,7 +224,7 @@ impl Recorder {
         self.end_film();
         let dir = self.output_dir.join(folder_name(game));
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let path = file_path(&dir, c"Recording_%Y-%m-%d_%H-%M-%S");
+        let path = file_path(&dir, c"Recording_%Y-%m-%d_%H-%M-%S", "mp4");
         let fps = self.streams.video.fps;
         let streams = self.streams.clone();
         let open = move |first: &Packet, path: &Path| {
@@ -274,8 +317,8 @@ pub fn folder_name(game: &str) -> String {
 }
 
 /// A new file in `dir` that `name` gives the local time, like
-/// `Replay_2026-01-31_18-04-59.mp4`.
-fn file_path(dir: &Path, name: &std::ffi::CStr) -> PathBuf {
+/// `Replay_2026-01-31_18-04-59.mp4` for the `kind` `mp4`.
+fn file_path(dir: &Path, name: &std::ffi::CStr, kind: &str) -> PathBuf {
     let mut text = [0u8; 64];
     // SAFETY: `tm` is filled by `localtime_r` before use, and `strftime`
     // writes at most `text.len()` bytes.
@@ -286,7 +329,7 @@ fn file_path(dir: &Path, name: &std::ffi::CStr) -> PathBuf {
         libc::strftime(text.as_mut_ptr().cast(), text.len(), name.as_ptr(), &tm)
     };
     let stem = String::from_utf8_lossy(&text[..len]).into_owned();
-    free_path(dir, &stem)
+    free_path(dir, &stem, kind)
 }
 
 #[cfg(test)]

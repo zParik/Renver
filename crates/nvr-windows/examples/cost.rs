@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use nvr_windows::hotkeys::Action;
 use nvr_windows::keys::Combo;
 use nvr_windows::log;
 use nvr_windows::session::{Event, State, Ui, run_with};
@@ -69,7 +70,7 @@ impl Ui for Quiet {
     fn state(&self, state: &State) {
         self.0.lock().unwrap().push(state.text.clone());
     }
-    fn keys(&self, _: [Option<Combo>; 3]) {}
+    fn keys(&self, _: [Option<Combo>; Action::COUNT]) {}
 }
 
 fn measure(codec: &str, fps: &str, loops: &str, size: &str, more: &str) {

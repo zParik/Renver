@@ -12,17 +12,18 @@ use crate::card::Card;
 use crate::config::Config;
 use crate::encoder::Encoder;
 use crate::gbm::Buffer;
-use crate::gl::Compositor;
+use crate::gl::{Compositor, Reading};
 use crate::inputs;
 use crate::kms::Capture;
 use crate::mux::CodecParams;
-use crate::recorder::Shared;
+use crate::recorder::{Shared, Wanted};
 use crate::ring::Packet;
 use crate::size::video_size;
 use crate::toplevel::WindowCapture;
 use crate::window::alone::Alone;
 use crate::window::{self, Tracker, Watcher};
 use nvr_core::log;
+use nvr_core::png::Picture;
 use nvr_core::still::Still;
 
 /// What the video thread reports once it is recording.
@@ -76,6 +77,13 @@ fn test_pattern() -> Option<(String, u32, u32)> {
     let (card, size) = value.rsplit_once(':')?;
     let (width, height) = size.split_once('x')?;
     Some((card.to_string(), width.parse().ok()?, height.parse().ok()?))
+}
+
+/// Gives `picture` to everybody who waits for it. Somebody who has given up
+/// does not mind.
+fn hand_out(wanted: &[Wanted], picture: Result<Picture, String>) {
+    let picture = picture.map(Arc::new);
+    wanted.iter().for_each(|one| drop(one.send(picture.clone())));
 }
 
 /// Runs until `shared.stop` is set or capture fails. Takes `ready` to report
@@ -146,6 +154,8 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     // The screen stands in for the game's window at the moment, and the
     // window has shown no new picture since it last did.
     let (mut from_screen, mut stale) = (false, false);
+    // Screenshots that the card still copies, and who waits for them.
+    let mut readings: Vec<(Reading, Vec<Wanted>)> = Vec::new();
     let mut result = Ok(());
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
@@ -159,7 +169,16 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
         }
         last_tick = tick;
 
+        readings.retain(|(reading, wanted)| {
+            let Some(picture) = reading.done() else { return true };
+            hand_out(wanted, picture);
+            false
+        });
+
         result = (|| {
+            // A frame that repeats the one before holds the input overlay
+            // already, so a screenshot needs one that is drawn anew.
+            let asked = !shared.wanted.lock().unwrap().is_empty();
             let window::Aim { one_window, picked, notifications } = *shared.aim.lock().unwrap();
             // A picked window that shows no picture stays black: the user
             // asked for that window, not for what else is on the screen.
@@ -189,6 +208,8 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 }
                 None => None,
             };
+            // Where in the frame the window is. There may be black beside it.
+            let part = picture.as_ref().filter(|_| !from_screen).map_or((0, 0, width, height), |plane| (plane.meta.crtc_x, plane.meta.crtc_y, plane.meta.crtc_w, plane.meta.crtc_h));
             let mut source = tracker.source(elapsed, one_window, broken.as_ref(), picture.is_some(), wait);
             let overlay = shared.input_overlay.lock().unwrap().clone();
             let problem = inputs.follow(overlay.as_ref(), inputs::Reader::start);
@@ -206,7 +227,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                     // The window's last picture is from before the screen
                     // stood in. It is not shown again.
                     stale &= !new && !from_screen;
-                    stale || still.spares(tick, from_screen || new || news || source != recorded)
+                    stale || still.spares(tick, from_screen || new || news || asked || source != recorded)
                 }
                 window::Source::Waiting => still.spares(tick, source != recorded),
                 _ => false,
@@ -258,6 +279,22 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                     }
                 }
                 (_, Screen::TestPattern) => compositor.draw_test_pattern(tick as u64),
+            }
+            if asked {
+                // Without a new picture from the game the next frame may have
+                // one. A window without any, or a screen that is off, has none.
+                let reading = match (&source, drawn, spared) {
+                    (window::Source::Waiting, ..) => Some(Err("the game shows no picture yet".to_string())),
+                    (_, false, _) => Some(Err("the screen is off".to_string())),
+                    (_, true, true) => None,
+                    (window::Source::Window, true, false) => Some(compositor.read(part)),
+                    (_, true, false) => Some(compositor.read((0, 0, width, height))),
+                };
+                match reading {
+                    Some(Ok(reading)) => readings.push((reading, std::mem::take(&mut *shared.wanted.lock().unwrap()))),
+                    Some(Err(why)) => hand_out(&std::mem::take(&mut *shared.wanted.lock().unwrap()), Err(why)),
+                    None => {}
+                }
             }
             if let Some(overlay) = overlay.as_ref().filter(|overlay| !overlay.own_track) {
                 if drawn && !spared {

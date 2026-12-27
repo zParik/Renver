@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
 use std::time::{Duration, Instant};
 
+use nvr_core::png::{Order, Picture};
 use nvr_kms_helper::{Plane, PlaneMeta, MODIFIER_INVALID};
 
 type EglDisplay = *mut c_void;
@@ -42,6 +43,9 @@ const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const GL_ALREADY_SIGNALED: u32 = 0x911A;
 const GL_CONDITION_SATISFIED: u32 = 0x911C;
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_PIXEL_PACK_BUFFER: u32 = 0x88EB;
+const GL_STREAM_READ: u32 = 0x88E1;
+const GL_MAP_READ_BIT: u32 = 0x0001;
 /// Time between two looks at whether the card has drawn a picture.
 const DRAWN_CHECK: Duration = Duration::from_micros(250);
 /// The longest time until the second look.
@@ -108,6 +112,13 @@ unsafe extern "C" {
     fn glDisable(cap: u32);
     fn glBlendFunc(src: u32, dst: u32);
     fn glFlush();
+    fn glGenBuffers(n: i32, buffers: *mut u32);
+    fn glDeleteBuffers(n: i32, buffers: *const u32);
+    fn glBindBuffer(target: u32, buffer: u32);
+    fn glBufferData(target: u32, size: isize, data: *const c_void, usage: u32);
+    fn glReadPixels(x: i32, y: i32, width: i32, height: i32, format: u32, kind: u32, pixels: *mut c_void);
+    fn glMapBufferRange(target: u32, offset: isize, length: isize, access: u32) -> *const c_void;
+    fn glUnmapBuffer(target: u32) -> u8;
     fn glFenceSync(condition: u32, flags: u32) -> *const c_void;
     fn glClientWaitSync(sync: *const c_void, flags: u32, nanoseconds: u64) -> u32;
     fn glDeleteSync(sync: *const c_void);
@@ -253,6 +264,46 @@ impl Drop for Fence {
     fn drop(&mut self) {
         // SAFETY: nothing uses the fence after this.
         unsafe { glDeleteSync(self.0) };
+    }
+}
+
+/// A copy of a picture on its way out of the graphics card. Has to be used and
+/// dropped where a `Fence` has to be.
+pub struct Reading {
+    buffer: u32,
+    fence: Fence,
+    size: (usize, usize),
+}
+
+impl Reading {
+    /// The picture, once the card has copied it. Does not wait for that.
+    pub fn done(&self) -> Option<Result<Picture, String>> {
+        if !self.fence.passed(Duration::ZERO) {
+            return None;
+        }
+        let (width, height) = self.size;
+        let length = width * height * 4;
+        // SAFETY: the buffer has `length` bytes, which stay mapped until they
+        // are copied.
+        let pixels = unsafe {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, self.buffer);
+            let mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, length as isize, GL_MAP_READ_BIT);
+            let pixels = (!mapped.is_null()).then(|| std::slice::from_raw_parts(mapped.cast::<u8>(), length).to_vec());
+            if pixels.is_some() {
+                glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            pixels
+        };
+        let picture = pixels.map(|pixels| Picture { width, height, stride: width * 4, order: Order::Rgba, pixels });
+        Some(picture.ok_or_else(|| "the graphics card did not hand out the picture".to_string()))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the buffer after this.
+        unsafe { glDeleteBuffers(1, &self.buffer) };
     }
 }
 
@@ -750,6 +801,42 @@ impl Compositor {
         Ok(())
     }
 
+    /// Starts to copy the part of the last picture that `(x, y, width, height)`
+    /// of the screen went to, and does not wait for it.
+    pub fn read(&self, (x, y, width, height): (i32, i32, u32, u32)) -> Result<Reading, String> {
+        // The part in pixels of the texture, without edges that it shares with
+        // what is around it.
+        let span = |at: i32, length: u32, space: u32, size: u32| {
+            let scaled = |place: i64| place.clamp(0, space.into()) as f64 * f64::from(size) / f64::from(space);
+            let (start, end) = (scaled(at.into()).ceil() as i32, scaled(i64::from(at) + i64::from(length)).floor() as i32);
+            (start, end - start)
+        };
+        let ((left, wide), (top, high)) = (span(x, width, self.space.0, self.size.0), span(y, height, self.space.1, self.size.1));
+        if wide <= 0 || high <= 0 {
+            return Err("the picture is empty".to_string());
+        }
+        let size = (wide as usize, high as usize);
+        // SAFETY: the context made current in `new` is still current on this
+        // thread. The buffer has room for four bytes for each pixel, and those
+        // rows need no padding.
+        unsafe {
+            let mut buffer = 0;
+            glGenBuffers(1, &mut buffer);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+            glBufferData(GL_PIXEL_PACK_BUFFER, (size.0 * size.1 * 4) as isize, ptr::null(), GL_STREAM_READ);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer());
+            glReadPixels(left, top, wide, high, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null_mut());
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            glFlush();
+            if fence.is_null() {
+                glDeleteBuffers(1, &buffer);
+                return Err("the graphics card did not hand out the picture".to_string());
+            }
+            Ok(Reading { buffer, fence: Fence(fence), size })
+        }
+    }
+
     /// Waits until the graphics card has drawn everything asked so far, no
     /// longer than `within`. False when it has not by then.
     pub fn drawn(&self, within: Duration) -> bool {
@@ -1033,6 +1120,41 @@ mod tests {
             packets.iter().for_each(|packet| writer.video(packet).unwrap());
             writer.finish().unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_screenshot_shows_its_part_the_right_way_up_and_without_the_overlay() {
+        let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
+        let mut compositor = Compositor::new(&card, (1280, 720), (640, 360)).unwrap();
+        // The encoder reads the pictures in turn.
+        compositor.take_turns(3).unwrap();
+        let setting = InputOverlay { position: [0, 0], colors: Colors::STANDARD, own_track: false, layout: Ok(Arc::new(Layout::built_in())) };
+        let mut inputs = Overlay::new(640, 360);
+        assert_eq!(inputs.follow(Some(&setting), |_| Ok(Nobody(Mutex::default()))), None);
+        let wait = |reading: Reading| loop {
+            if let Some(picture) = reading.done() {
+                break picture.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let at = |picture: &Picture, x: usize, y: usize| picture.pixels[y * picture.stride + x * 4..][..3].to_vec();
+        let (bar, ground) = ([255, 204, 0], [26, 51, 102]);
+        for _ in 0..4 {
+            // A bar of 80 by 90 pixels in the top left corner.
+            compositor.draw_test_pattern(0);
+            let (whole, part) = (compositor.read((0, 0, 1280, 720)).unwrap(), compositor.read((101, 60, 1000, 600)).unwrap());
+            inputs.lay(&mut compositor, setting.position, setting.colors, Some(Shown { inputs: 0, motion: [0, 0] }));
+            let laid = wait(compositor.read((0, 0, 1280, 720)).unwrap());
+            compositor.give();
+            let (whole, part) = (wait(whole), wait(part));
+            assert_eq!((whole.width, whole.height, part.width, part.height), (640, 360, 499, 300));
+            assert_eq!([at(&whole, 5, 5), at(&whole, 79, 89), at(&whole, 80, 5), at(&whole, 5, 90), at(&whole, 5, 355)], [bar, bar, ground, ground, ground]);
+            assert_eq!([at(&part, 0, 0), at(&part, 28, 59), at(&part, 29, 0), at(&part, 0, 60)], [bar, bar, ground, ground]);
+            assert!(whole.pixels.chunks(4).all(|pixel| pixel[..3] == bar || pixel[..3] == ground), "the overlay is on it");
+            assert!(laid.pixels != whole.pixels, "the overlay was laid over the frame");
+        }
+        assert!(compositor.read((1280, 0, 10, 10)).is_err() && compositor.read((0, 0, 1, 1)).is_err());
     }
 
     /// Keeps the card in `NVR_TEST_CARD` as busy as a heavy game does, for

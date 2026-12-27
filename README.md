@@ -59,11 +59,12 @@ Works:
 - An optional phrase that you say to save a clip, with no key pressed. It is
   experimental. See
   [Saving a clip with your voice](#saving-a-clip-with-your-voice).
+- Keys for two shorter clips and for a screenshot. See
+  [Shorter clips](#shorter-clips) and [Screenshots](#screenshots).
 - One folder of clips per game, created on the first save.
 - A settings panel that opens with `nvr overlay`, and settings that the
   running daemon applies without a restart.
-- On Hyprland, KDE Plasma and GNOME, the daemon registers the save key and the
-  panel key itself.
+- On Hyprland, KDE Plasma and GNOME, the daemon registers the hotkeys itself.
 
 Renver costs a few percent of the frame rate when the graphics card is the limit,
 and next to nothing when the processor is. See
@@ -115,7 +116,8 @@ irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/insta
 ```
 
 The same line updates it. `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a
-recording, and `CTRL+F9` opens the settings over the game. Uninstall it under Settings > Apps. Your clips and
+recording, `CTRL+F8` takes a screenshot, and `CTRL+F9` opens the settings over
+the game. Uninstall it under Settings > Apps. Your clips and
 settings stay. The options are at the top of
 [the script](packaging/windows/install.ps1).
 
@@ -356,6 +358,9 @@ Two things follow from this:
 nvr daemon            # record whenever a game is running
 nvr daemon --always   # record all the time, for this run
 nvr save              # write the replay buffer to a clip
+nvr save-short        # write only the last 30 seconds, or what you set
+nvr save-medium       # write only the last minute, or what you set
+nvr screenshot        # save a picture of what is recorded
 nvr record            # start a recording to a file, or end the one that runs
 nvr status            # show what the daemon is doing
 nvr overlay           # open the settings panel, or close it when it is open
@@ -467,12 +472,42 @@ does not start, and one that runs is completed and ends. Clips can still be save
 The input overlay is in a recording if it goes into the picture. With "A file of
 its own" only clips get that file, and a recording shows no keys.
 
+### After a clip
+
+A clip empties the buffer, so the next one starts where it ended and the two do
+not show the same seconds twice. They can share up to 2 seconds, because video
+can only be cut at a keyframe. The buffer is emptied once the clip is on the
+disk. If saving fails, it stays as it was.
+
+"After a clip" in the settings panel turns this off with "Keep buffer", and so
+does `clip_clears_buffer = false`. Every clip then holds the whole buffer, as
+before 0.2.4.
+
+### Shorter clips
+
+Two more keys save only the end of the buffer: a short clip of 30 seconds and a
+medium one of a minute. Both lengths can be set from 5 seconds to 5 minutes.
+The keys are not set at first. Choose them in the settings panel, or use
+`nvr save-short` and `nvr save-medium`.
+
+A shorter clip never empties the buffer, so the whole clip can still be saved
+after it.
+
+### Screenshots
+
+`ALT+F8` or `nvr screenshot` saves what is being recorded at that moment as
+`Screenshot_DATE_TIME.png`, in the folder of the game. It has the size of the
+game's window or of the display, not the size of the video, and it is saved
+without the input overlay. This works only while Renver records. Otherwise a
+notification says why there is no picture.
+
 ### Where clips go
 
 ```
 ~/Videos/clips/
 ├── Hollow Knight Silksong/
-│   └── Replay_2026-12-22_18-04-59.mp4
+│   ├── Replay_2026-12-22_18-04-59.mp4
+│   └── Screenshot_2026-12-22_18-10-21.png
 └── Desktop/
     └── Replay_2026-12-22_19-30-12.mp4
 ```
@@ -576,6 +611,9 @@ closes it, and so does Esc.
 | Save clip key | Click it, then press the new combination                  |
 | Panel key     | Click it, then press the new combination                  |
 | Record key    | Click it, then press the new combination                  |
+| Short clip, Medium clip, Screenshot | The keys for these, set the same way |
+| Short / medium | How long the two shorter clips are, 5 seconds to 5 minutes |
+| After a clip  | Start fresh, or keep the buffer                           |
 
 "More options" holds the colors of the input overlay: held keys, the other keys,
 their letters and the mouse. Picking one turns on the custom theme. "Clip by
@@ -681,20 +719,24 @@ notification.
 ### Hotkeys
 
 Wayland gives applications no global hotkeys, so the compositor has to run
-`nvr save`, `nvr record` and `nvr overlay` when the keys are pressed.
+`nvr save`, `nvr record` and the others when the keys are pressed.
 
-| Hotkey    | Config key    | Default   | Runs          |
-|-----------|---------------|-----------|---------------|
-| Save clip | `save_key`    | `ALT+F10` | `nvr save`    |
-| Record    | `record_key`  | `ALT+F9`  | `nvr record`  |
-| Panel     | `overlay_key` | `ALT+Z`   | `nvr overlay` |
+| Hotkey      | Config key        | Default   | Runs              |
+|-------------|-------------------|-----------|-------------------|
+| Save clip   | `save_key`        | `ALT+F10` | `nvr save`        |
+| Record      | `record_key`      | `ALT+F9`  | `nvr record`      |
+| Panel       | `overlay_key`     | `ALT+Z`   | `nvr overlay`     |
+| Screenshot  | `screenshot_key`  | `ALT+F8`  | `nvr screenshot`  |
+| Short clip  | `short_clip_key`  | none      | `nvr save-short`  |
+| Medium clip | `medium_clip_key` | none      | `nvr save-medium` |
 
 A combination is any of `CTRL`, `ALT`, `SHIFT` and `SUPER`, then one key
 name such as `F10`, `Z` or `space`, joined by `+`. An empty string turns the
 hotkey off.
 
 GNOME, Cinnamon, MATE, XFCE and Unity use `ALT+F10` to maximize a window. There
-the save key is `CTRL+F10` and the record key `CTRL+F9` until you choose others.
+the save key is `CTRL+F10`, the record key `CTRL+F9` and the screenshot key
+`CTRL+F8` until you choose others.
 
 Renver does not replace a shortcut of yours or of the desktop. If one of the
 combinations is in use, the daemon registers nothing for that hotkey and
@@ -1000,6 +1042,12 @@ audio_tracks = ["game", "background"]   # "mic" and "discord" can be added
 save_key = "ALT+F10"      # hotkey for nvr save, "" for none; CTRL+F10 on GNOME
 overlay_key = "ALT+Z"     # hotkey for the settings panel, "" for none
 record_key = "ALT+F9"     # hotkey that starts and stops a recording, "" for none
+clip_clears_buffer = true # false: the next clip can show the same seconds again
+short_clip_key = ""       # hotkey for nvr save-short
+short_clip_secs = 30      # how long that clip is, 5 to 300
+medium_clip_key = ""      # hotkey for nvr save-medium
+medium_clip_secs = 60
+screenshot_key = "ALT+F8" # hotkey for nvr screenshot; CTRL+F8 on GNOME
 input_overlay = false     # draw held keys and mouse buttons into the video
 input_overlay_position = [2, 97]   # across and down, 0 to 100
 input_overlay_own_track = false    # true: a separate video file beside the clip

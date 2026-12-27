@@ -13,6 +13,7 @@ use crate::child;
 use crate::compress::{self, Compressor};
 use crate::config::{Config, Scope};
 use crate::detectable::{self, List};
+use crate::hotkeys::{Action, Clip};
 use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
 use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
@@ -40,13 +41,16 @@ const QUIT_PATIENCE: Duration = Duration::from_secs(10);
 const SAVE_PATIENCE: Duration = Duration::from_secs(60);
 
 const NO_GAME: &str = "no game is running";
+const NO_SCREENSHOT: &str = "Screenshot not saved";
 
 /// Folder of the clips that are saved while no game runs.
 const DESKTOP_FOLDER: &str = "Desktop";
 
 pub enum Event {
-    /// Write the buffer to a clip.
-    Save,
+    /// Write the buffer, or the end of it, to a clip.
+    Save(Clip),
+    /// Save the picture that is recorded at the moment.
+    Screenshot,
     /// Start recording to a file, or end the recording that runs.
     Film,
     Quit,
@@ -133,7 +137,7 @@ pub trait Ui: Send + Sync {
     fn state(&self, state: &State);
     /// The hotkeys in the order of `Action::ALL`, at start and when one of them
     /// changes. A state always comes before them.
-    fn keys(&self, keys: [Option<Combo>; 3]);
+    fn keys(&self, keys: [Option<Combo>; Action::COUNT]);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,7 +431,7 @@ struct Session {
     saves: usize,
     /// What the player was last told.
     state: State,
-    keys: Option<[Option<Combo>; 3]>,
+    keys: Option<[Option<Combo>; Action::COUNT]>,
     /// The settings of the last recording that was started.
     recorded_with: Config,
     /// Whether a game is followed. Read by the thread that keeps the list.
@@ -521,7 +525,8 @@ impl Session {
 
     fn take(&mut self, note: Note) {
         match note {
-            Note::From(Event::Save) => self.save(),
+            Note::From(Event::Save(clip)) => self.save(clip),
+            Note::From(Event::Screenshot) => self.screenshot(),
             Note::From(Event::Film) => self.film(),
             Note::From(Event::RecordUntilClosed(exe)) => self.record_until_closed(&exe.to_string_lossy()),
             Note::From(Event::StopCapturing) => self.stop_capturing(),
@@ -549,7 +554,7 @@ impl Session {
             }
             Note::Heard => {
                 log!("heard the phrase that saves a clip");
-                self.save();
+                self.save(Clip::Whole);
             }
         }
     }
@@ -578,8 +583,7 @@ impl Session {
         }
         self.report();
         // `Config` has checked the keys.
-        let config = &self.settings.config;
-        let keys = [config.save_key(), config.overlay_key(), config.record_key()];
+        let keys = self.settings.config.keys();
         if self.keys.as_ref() != Some(&keys) {
             self.ui.keys(keys.clone());
             self.keys = Some(keys);
@@ -934,15 +938,48 @@ impl Session {
         }
     }
 
-    fn save(&mut self) {
-        let recorder = match &self.stage {
-            Stage::Running(recorder) if self.wanted() => recorder,
-            _ => {
-                let reason = match (self.wanted(), &self.attempts.failure) {
-                    (false, _) => NO_GAME.to_string(),
-                    (_, Some(error)) => format!("cannot record: {error}"),
-                    (_, None) => "the recording is not running yet, try again in a few seconds".to_string(),
-                };
+    /// The recording that runs, or why there is none.
+    fn recorder(&self) -> Result<&Recorder, String> {
+        match (&self.stage, self.wanted(), &self.attempts.failure) {
+            (Stage::Running(recorder), true, _) => Ok(recorder),
+            (_, false, _) => Err(NO_GAME.to_string()),
+            (_, _, Some(error)) => Err(format!("cannot record: {error}")),
+            (_, _, None) => Err("the recording is not running yet, try again in a few seconds".to_string()),
+        }
+    }
+
+    /// The folder for what is saved now.
+    fn folder(&self) -> &str {
+        self.follow.game().map_or(DESKTOP_FOLDER, |game| game.name.as_str())
+    }
+
+    fn screenshot(&mut self) {
+        let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
+        self.saves += 1;
+        let done = move |result: Result<PathBuf, String>| {
+            // Dropped once the player knows.
+            let _saving = saving;
+            match result {
+                Ok(path) => {
+                    log!("saved {}", path.display());
+                    ui.saved(&path, None);
+                }
+                Err(error) => {
+                    log!("no screenshot: {error}");
+                    ui.tell(&format!("{NO_SCREENSHOT}: {error}."));
+                }
+            }
+        };
+        match self.recorder() {
+            Ok(recorder) => recorder.screenshot(self.folder(), done),
+            Err(reason) => done(Err(reason)),
+        }
+    }
+
+    fn save(&mut self, clip: Clip) {
+        let recorder = match self.recorder() {
+            Ok(recorder) => recorder,
+            Err(reason) => {
                 log!("not saved: {reason}");
                 return self.ui.failed(&reason);
             }
@@ -951,9 +988,8 @@ impl Session {
         let fullscreen = recorder.shared.fullscreen.load(Ordering::Relaxed);
         let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
         let small = compress::Settings::of(&self.settings.config).zip(self.compressor.as_ref().map(Compressor::queue));
-        self.saves += 1;
-        let folder = self.follow.game().map_or(DESKTOP_FOLDER, |game| game.name.as_str());
-        recorder.save(folder, move |result| {
+        let config = &self.settings.config;
+        recorder.save(self.folder(), config.clip_secs(clip), config.clears_buffer(clip), move |result| {
             // Dropped once the player knows.
             let _saving = saving;
             let clip = result.as_ref().ok().cloned();
@@ -962,6 +998,7 @@ impl Session {
                 queue.add(clip, settings);
             }
         });
+        self.saves += 1;
     }
 
     fn cancel_copies(&mut self) {
@@ -1069,6 +1106,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use crate::hotkeys::{Action, Clip};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
@@ -1415,7 +1453,7 @@ mod tests {
             self.add(format!("state {}", state.text));
         }
 
-        fn keys(&self, keys: [Option<Combo>; 3]) {
+        fn keys(&self, keys: [Option<Combo>; Action::COUNT]) {
             self.add(format!("keys {}", keys.map(|key| key.map(|key| key.to_string()).unwrap_or_default()).join(" ")));
         }
     }
@@ -1469,18 +1507,25 @@ mod tests {
 
     #[test]
     fn a_save_without_a_game_fails_once() {
-        let (notes, _) = told("save", "save_key = \"CTRL+F8\"\n", vec![Event::Save, Event::Quit]);
+        let (notes, _) = told("save", "save_key = \"CTRL+F8\"\n", vec![Event::Save(Clip::Whole), Event::Quit]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F8 CTRL+F9 CTRL+F11"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F8 CTRL+F9 CTRL+F11   "]);
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
     }
 
     #[test]
+    fn a_screenshot_without_a_game_says_why_there_is_none() {
+        let (notes, _) = told("screenshot", "", vec![Event::Screenshot, Event::Quit]);
+        assert_eq!(notes.starting("tell"), ["tell Screenshot not saved: no game is running."]);
+        assert_eq!(notes.starting("failed"), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_broken_config_is_told_once_with_the_reason() {
-        let (notes, _) = told("broken", "fps = 1000\n", vec![Event::Save, Event::Save, Event::Quit]);
+        let (notes, _) = told("broken", "fps = 1000\n", vec![Event::Save(Clip::Whole), Event::Save(Clip::Whole), Event::Quit]);
         let told = notes.starting("tell");
         assert!(told.len() == 1 && told[0].contains("fps must be between 1 and 240, not 1000"), "{told:?}");
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11   CTRL+F8"]);
     }
 
     #[test]
@@ -1591,7 +1636,7 @@ mod tests {
         let state = session.state();
         assert_eq!((state.config.duration_secs, state.config.fps), (45, Config::default().fps));
         assert_eq!(session.round, round, "the recording started over");
-        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11", "keys CTRL+F10 ALT+Z CTRL+F11"]);
+        assert_eq!(notes.starting("keys"), ["keys CTRL+F10 CTRL+F9 CTRL+F11   CTRL+F8", "keys CTRL+F10 ALT+Z CTRL+F11   CTRL+F8"]);
     }
 
     #[test]
@@ -1677,7 +1722,7 @@ mod tests {
         session.settings.config.record = "always".to_string();
         assert!(session.wanted() && session.whole());
         assert_eq!(session.state().text, "the recording starts");
-        session.take(Note::From(Event::Save));
+        session.take(Note::From(Event::Save(Clip::Whole)));
         assert_eq!(notes.starting("failed"), ["failed the recording is not running yet, try again in a few seconds"]);
         session.follow.scan(Instant::now(), &[game("a")]);
         assert!(session.whole(), "a game that was found is recorded with all around it");
@@ -1738,7 +1783,7 @@ mod tests {
 
     #[test]
     fn a_program_that_is_closed_cannot_be_chosen() {
-        let (notes, config) = told("closed", "", vec![Event::RecordUntilClosed(r"C:\Tools\Paint.exe".into()), Event::Save, Event::Quit]);
+        let (notes, config) = told("closed", "", vec![Event::RecordUntilClosed(r"C:\Tools\Paint.exe".into()), Event::Save(Clip::Whole), Event::Quit]);
         assert_eq!(notes.starting("tell"), ["tell Paint is not running any more."]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
         assert_eq!(config, "");

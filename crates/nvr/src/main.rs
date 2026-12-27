@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
+use nvr_core::hotkeys::Clip;
 use nvr_core::inputs::layout::Layout;
 use nvr_core::voice::Listening;
 use hotkeys::{Action, Hotkeys};
@@ -49,12 +50,17 @@ use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
   --always   record all the time for this run, whatever the config says
-  save       write the replay buffer to a clip
+  save       write the replay buffer to a clip, and start it afresh unless
+             clip_clears_buffer = false in the config
+  save-short, save-medium
+             write the last short_clip_secs or medium_clip_secs seconds to a
+             clip, and leave the buffer as it is
+  screenshot save the picture that is recorded at the moment
   record     start recording to a file, or stop and save it
   status     show what the daemon is doing
   overlay    open the settings panel, or close it when it is open
@@ -229,11 +235,6 @@ fn announce(told: Option<Source>, source: &Source) -> (Option<Source>, bool) {
         false if told == Some(Source::NoWindow) => (None, false),
         false => (told, false),
     }
-}
-
-/// The keys that `config` sets, in the order of `Action::ALL`.
-fn wanted_keys(config: &Config) -> [Option<keys::Combo>; 3] {
-    [config.save_key(), config.overlay_key(), config.record_key()]
 }
 
 impl Daemon {
@@ -453,13 +454,13 @@ impl Daemon {
         self.listening.follow(on.then(|| self.config.voice_clip_strictness.tolerance()), |line| log!("{line}"));
     }
 
-    /// Writes the replay buffer to a clip and tells the user what came of
-    /// it. A client that waits on `stream` is told too. Does nothing while
-    /// nothing records.
-    fn save(&self, mut stream: Option<UnixStream>) {
+    /// Writes the replay buffer, or the end of it, to a clip and tells the user
+    /// what came of it. A client that waits on `stream` is told too. Does
+    /// nothing while nothing records.
+    fn save(&self, clip: Clip, mut stream: Option<UnixStream>) {
         let Some(recorder) = &self.recorder else { return };
         let (queue, small) = (self.compressor.queue(), compress::Settings::of(&self.config));
-        recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), move |result| match result {
+        recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), self.config.clip_secs(clip), self.config.clears_buffer(clip), move |result| match result {
             Ok(path) => {
                 if let Some(stream) = &mut stream {
                     let _ = writeln!(stream, "saved {}", path.display());
@@ -476,6 +477,23 @@ impl Daemon {
                 notify(format!("Replay not saved: {error}"));
             }
         });
+    }
+
+    /// Saves the picture that is recorded at the moment, and tells the user
+    /// and `stream` what came of it, also when nothing records.
+    fn screenshot(&self, mut stream: UnixStream) {
+        let mut tell = move |result: Result<PathBuf, String>| {
+            let (reply, text) = match result {
+                Ok(path) => (format!("saved {}", path.display()), format!("Screenshot saved: {}", path.display())),
+                Err(error) => (format!("error: {error}"), format!("Screenshot not saved: {error}")),
+            };
+            let _ = writeln!(stream, "{reply}");
+            notify(text);
+        };
+        match &self.recorder {
+            Some(recorder) => recorder.screenshot(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), tell),
+            None => tell(Err(idle_reason(&self.failure))),
+        }
     }
 
     /// One line on what the daemon is doing.
@@ -509,7 +527,7 @@ impl Daemon {
         let Reload { config, held, kept, stops } = plan(self.always || self.filming, self.recorder.is_some(), self.game.is_some(), restart, &self.config, Config::load()?);
         let restart = self.config.needs_restart(&config);
         self.config = config;
-        self.hotkeys.apply(wanted_keys(&self.config));
+        self.hotkeys.apply(self.config.keys());
         // The phrase may be another one now.
         self.listening.renew();
         let restarted = restart && !stops && self.recorder.is_some();
@@ -584,6 +602,12 @@ impl Daemon {
                 // Says that this daemon knows the phrase that saves a clip,
                 // and why it does not listen for it although it is on.
                 info += "\nvoice=known";
+                // Says that this daemon knows the shorter clips, screenshots
+                // and whether a clip empties the buffer.
+                info += "\nclips=known";
+                for (name, action) in [("short_clip_key", Action::SaveShort), ("medium_clip_key", Action::SaveMedium), ("screenshot_key", Action::Screenshot)] {
+                    info += &format!("\n{name}={}", self.hotkeys.line(action));
+                }
                 // Says that notifications can be let into clips here: only
                 // Hyprland keeps them out while it shows the game.
                 if self.config.fullscreen_from_screen && ipc::hyprland_dir().is_some() {
@@ -633,11 +657,15 @@ impl Daemon {
                 1 => "cancelled 1 small copy, the clip is kept".to_string(),
                 count => format!("cancelled {count} small copies, the clips are kept"),
             },
-            "save" => match &self.recorder {
-                // The reply follows when the clip is written.
-                Some(_) => return self.save(Some(stream)),
-                None => format!("error: {}", idle_reason(&self.failure)),
-            },
+            "save" | "save-short" | "save-medium" => {
+                let clip = Action::ALL.into_iter().filter(|action| action.subcommand() == command).find_map(Action::clip);
+                match (clip, &self.recorder) {
+                    // The reply follows when the clip is written.
+                    (Some(clip), Some(_)) => return self.save(clip, Some(stream)),
+                    _ => format!("error: {}", idle_reason(&self.failure)),
+                }
+            }
+            "screenshot" => return self.screenshot(stream),
             "record" => self.record(),
             "release" => self.release(),
             // The panel records the phrase: saying it there is no wish for a clip.
@@ -701,7 +729,7 @@ fn daemon(always: bool) -> Result<(), String> {
         Listening::new(nvr_core::voice::path(), voice::capture, move || drop(events.send(Event::Heard)))
     };
     let mut daemon = Daemon { config, always, recorder: None, filming: false, failure: None, game: None, picked: None, by_itself: false, remembered: Remembered::load(remembered::path()), last_game: Instant::now(), retry_at: Instant::now(), hotkeys, told: None, compressor, listening };
-    daemon.hotkeys.apply(wanted_keys(&daemon.config));
+    daemon.hotkeys.apply(daemon.config.keys());
     for action in Action::ALL {
         log!("{}", daemon.hotkeys.line(action));
     }
@@ -712,7 +740,7 @@ fn daemon(always: bool) -> Result<(), String> {
             Event::HotkeysDropped => daemon.hotkeys.refresh(),
             Event::Heard => {
                 log!("heard the phrase that saves a clip");
-                daemon.save(None);
+                daemon.save(Clip::Whole, None);
             }
             Event::Quit => break,
         }
@@ -802,8 +830,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["daemon"] => daemon(false),
         ["daemon", "--always"] => daemon(true),
-        ["save"] => client("save"),
-        ["record"] => client("record"),
+        [command @ ("save" | "save-short" | "save-medium" | "screenshot" | "record")] => client(command),
         ["status"] => client("status"),
         // A hotkey starts the panel, and then nobody reads its error output.
         ["overlay"] => overlay::run().inspect_err(|error| notify_and_wait(&format!("The settings panel did not open: {error}"))),

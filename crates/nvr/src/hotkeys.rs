@@ -71,8 +71,8 @@ pub struct Hotkeys {
     desktop: Desktop,
     /// This program, as a shell word.
     program: String,
-    keys: [Option<Combo>; 3],
-    outcomes: [Option<Outcome>; 3],
+    keys: [Option<Combo>; Action::COUNT],
+    outcomes: [Option<Outcome>; Action::COUNT],
 }
 
 /// `text` as one word of a shell command.
@@ -102,7 +102,7 @@ impl Hotkeys {
     }
 
     /// Registers the keys that changed and removes the ones that were unset.
-    pub fn apply(&mut self, wanted: [Option<Combo>; 3]) {
+    pub fn apply(&mut self, wanted: [Option<Combo>; Action::COUNT]) {
         // Every removal comes first, so that two hotkeys can trade keys.
         for (index, action) in Action::ALL.into_iter().enumerate() {
             if self.keys[index] != wanted[index] && self.outcomes[index].take().is_some() {
@@ -202,6 +202,13 @@ mod tests {
         Combo::parse(text).unwrap()
     }
 
+    /// Keys for the first two hotkeys, and none for the others.
+    fn keys([save, overlay]: [Option<Combo>; 2]) -> [Option<Combo>; Action::COUNT] {
+        let mut keys: [Option<Combo>; Action::COUNT] = Default::default();
+        (keys[0], keys[1]) = (save, overlay);
+        keys
+    }
+
     fn fake() -> (Hotkeys, Arc<Mutex<Vec<String>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let backend = Fake { log: log.clone(), taken: "ALT+Z" };
@@ -215,13 +222,13 @@ mod tests {
     #[test]
     fn registers_only_what_changed() {
         let (mut hotkeys, log) = fake();
-        hotkeys.apply([combo("ALT+F10"), combo("ALT+X"), None]);
+        hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+X")]));
         assert_eq!(drain(&log), ["register save ALT+F10 /bin/nvr save", "register overlay ALT+X /bin/nvr overlay"]);
-        hotkeys.apply([combo("ALT+F10"), combo("ALT+X"), None]);
+        hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+X")]));
         assert!(drain(&log).is_empty());
-        hotkeys.apply([combo("ALT+F10"), combo("CTRL+F2"), None]);
+        hotkeys.apply(keys([combo("ALT+F10"), combo("CTRL+F2")]));
         assert_eq!(drain(&log), ["unregister overlay", "register overlay CTRL+F2 /bin/nvr overlay"]);
-        hotkeys.apply([combo("ALT+F10"), None, None]);
+        hotkeys.apply(keys([combo("ALT+F10"), None]));
         assert_eq!(drain(&log), ["unregister overlay"]);
         assert_eq!(hotkeys.line(Action::Overlay), "overlay key: not set");
         assert_eq!(hotkeys.line(Action::Save), "save key ALT+F10: registered with Fake");
@@ -230,16 +237,16 @@ mod tests {
     #[test]
     fn two_hotkeys_can_trade_keys() {
         let (mut hotkeys, log) = fake();
-        hotkeys.apply([combo("ALT+F10"), combo("ALT+X"), None]);
+        hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+X")]));
         drain(&log);
-        hotkeys.apply([combo("ALT+X"), combo("ALT+F10"), None]);
+        hotkeys.apply(keys([combo("ALT+X"), combo("ALT+F10")]));
         assert_eq!(drain(&log), ["unregister save", "unregister overlay", "register save ALT+X /bin/nvr save", "register overlay ALT+F10 /bin/nvr overlay"]);
     }
 
     #[test]
     fn a_taken_key_is_reported_and_tried_again_on_refresh() {
         let (mut hotkeys, log) = fake();
-        hotkeys.apply([combo("ALT+F10"), combo("ALT+Z"), None]);
+        hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+Z")]));
         assert_eq!(hotkeys.line(Action::Overlay), "overlay key ALT+Z: not registered, your Fake config already binds ALT+Z");
         drain(&log);
         hotkeys.refresh();
@@ -249,7 +256,7 @@ mod tests {
     #[test]
     fn clear_removes_what_was_asked_for() {
         let (mut hotkeys, log) = fake();
-        hotkeys.apply([combo("ALT+F10"), None, None]);
+        hotkeys.apply(keys([combo("ALT+F10"), None]));
         drain(&log);
         hotkeys.clear();
         assert_eq!(drain(&log), ["unregister save"]);
@@ -261,7 +268,7 @@ mod tests {
     fn without_a_backend_the_user_gets_the_line_to_add() {
         let line = |desktop| {
             let mut hotkeys = Hotkeys::with(None, desktop, "/bin/nvr".to_string());
-            hotkeys.apply([combo("ALT+F10"), combo("ALT+Z"), None]);
+            hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+Z")]));
             (hotkeys.line(Action::Save), hotkeys.line(Action::Overlay))
         };
         assert_eq!(line(Desktop::Sway).0, "save key ALT+F10: not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save");

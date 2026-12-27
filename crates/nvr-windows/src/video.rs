@@ -20,9 +20,10 @@ use crate::inputs;
 use crate::processes;
 use crate::{displays, log};
 use crate::mux::CodecParams;
-use crate::recorder::Shared;
+use crate::recorder::{Shared, Wanted};
 use crate::ring::Packet;
 use crate::scale::{Scaler, clip_size};
+use crate::screenshot::Reading;
 use crate::size::video_size;
 use crate::window::choose;
 use nvr_core::still::Still;
@@ -385,6 +386,13 @@ fn note_problem(shared: &Shared, problem: Option<String>) {
     }
 }
 
+/// Gives `picture` to everybody who waits for it. Somebody who has given up
+/// does not mind.
+fn hand_out(wanted: &[Wanted], picture: Result<nvr_core::png::Picture, String>) {
+    let picture = picture.map(Arc::new);
+    wanted.iter().for_each(|one| drop(one.send(picture.clone())));
+}
+
 /// Records until `stop` is set or something fails.
 fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, tell: &dyn Fn(&str), pace: &mut Pace) -> Result<(), String> {
     let (shared, fps) = (source.shared, source.fps);
@@ -396,6 +404,8 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
     let mut still = Still::new(fps, source.gpu.integrated);
     let mut next_look = Duration::ZERO;
     let mut picture: Option<Picture> = None;
+    // Screenshots that the card still copies, and who waits for them.
+    let mut readings: Vec<(Reading, Vec<Wanted>)> = Vec::new();
     while !shared.stop.load(Ordering::Relaxed) {
         // Frame numbers follow the clock, so a late frame leaves a gap in the
         // timestamps and the video stays in sync with real time.
@@ -424,6 +434,19 @@ fn record_frames(mut source: Source, mut encoder: Encoder, mut scaler: Scaler, t
         let is_new = new.is_some();
         // Without a new picture the last one is encoded again.
         picture = new.or(picture);
+        readings.retain(|(reading, wanted)| {
+            let Some(done) = reading.done() else { return true };
+            hand_out(wanted, done);
+            false
+        });
+        let wanted = std::mem::take(&mut *shared.wanted.lock().unwrap());
+        if !wanted.is_empty() {
+            // The keys are only drawn into the frames of the video.
+            match picture.as_ref().ok_or("there is no picture of it yet".to_string()).and_then(|(texture, content)| Reading::start(source.gpu, texture, *content)) {
+                Ok(reading) => readings.push((reading, wanted)),
+                Err(why) => hand_out(&wanted, Err(why)),
+            }
+        }
         // Nothing here fails the frame: a clip without the keys beats none.
         let overlay = shared.input_overlay.lock().unwrap().clone();
         // Without a picture of the game there is nothing to read keys for.

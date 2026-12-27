@@ -91,7 +91,7 @@ impl Hyprland {
     /// Removes the binds that carry the description of `action`.
     fn remove(&mut self, action: Action) {
         if self.lua {
-            let slot = format!("renver_binds.{}", action.subcommand());
+            let slot = slot(action);
             let _ = self.send(&format!("/eval if renver_binds and {slot} then pcall(function() {slot}:remove() end); {slot} = nil end"));
         }
         // What is left has no handle: a keyword bind, or one from a Lua state
@@ -111,6 +111,12 @@ impl Hyprland {
     }
 }
 
+/// Where the handle of the bind for `action` is kept in the Lua config.
+fn slot(action: Action) -> String {
+    // A name in Lua holds no `-`.
+    format!("renver_binds.{}", action.subcommand().replace('-', "_"))
+}
+
 impl Backend for Hyprland {
     fn name(&self) -> &'static str {
         "Hyprland"
@@ -128,7 +134,7 @@ impl Backend for Hyprland {
         }
         let description = action.description();
         let added = if self.lua {
-            let slot = format!("renver_binds.{}", action.subcommand());
+            let slot = slot(action);
             let (keys, command, description) = (lua_string(&combo.spaced()), lua_string(command), lua_string(description));
             self.send(&format!("/eval renver_binds = renver_binds or {{}}; {slot} = hl.bind({keys}, hl.dsp.exec_cmd({command}), {{ description = {description} }})"))
         } else {
@@ -373,5 +379,14 @@ mod tests {
         events.write_all(b"configreloaded>>\n").unwrap();
         assert!(reloads.recv_timeout(SETTLE + Duration::from_secs(5)).is_ok());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_action_has_a_slot_that_lua_can_name() {
+        for action in Action::ALL {
+            let slot = slot(action);
+            assert!(slot.chars().all(|c| c.is_ascii_alphanumeric() || "._".contains(c)), "{slot}");
+        }
+        assert_eq!(slot(Action::SaveShort), "renver_binds.save_short");
     }
 }

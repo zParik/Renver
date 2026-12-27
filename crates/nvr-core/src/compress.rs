@@ -518,7 +518,7 @@ fn clear_leftovers(clips: &Path) {
 fn copy_path(clip: &Path, size_mb: u32) -> PathBuf {
     let mut stem = clip.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     stem.truncate(stem.floor_char_boundary(MAX_STEM));
-    free_path(clip.parent().unwrap_or(Path::new("")), &format!("{stem}_{size_mb}MB"))
+    free_path(clip.parent().unwrap_or(Path::new("")), &format!("{stem}_{size_mb}MB"), "mp4")
 }
 
 /// Makes the small copy of `clip` and says so in words for the user. `None`
