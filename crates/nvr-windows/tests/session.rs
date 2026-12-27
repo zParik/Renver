@@ -172,8 +172,10 @@ fn a_game_is_recorded_from_its_start_to_its_end() {
     assert_eq!(clips.len(), 3, "{saved:?}");
     for clip in &clips {
         assert_eq!(clip.parent().unwrap(), folder.0.join("clips").join(name(&exe)));
-        assert!(std::fs::metadata(clip).unwrap().len() > 10_000, "{} is too small", clip.display());
     }
+    // One has it all, and the others only what came after it.
+    let sizes: Vec<u64> = clips.iter().map(|clip| std::fs::metadata(clip).unwrap().len()).collect();
+    assert!(sizes.iter().filter(|size| **size > 10_000).count() == 1 && sizes.iter().all(|size| *size > 1_000), "{sizes:?}");
 
     close(window, &notes);
     session.send(Event::Save(Clip::Whole));
