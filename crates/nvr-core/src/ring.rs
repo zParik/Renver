@@ -101,10 +101,29 @@ impl Ring {
         self.bytes += size;
         // Drop the oldest group while the rest still covers the whole window.
         while self.groups.len() >= 2 && newest - self.groups[1][0].time_us >= self.window_us {
-            let dropped = self.groups.pop_front().unwrap();
-            self.bytes -= dropped.iter().map(|p| p.data.len()).sum::<usize>();
+            self.drop_group();
         }
-        let start = self.groups[0][0].time_us;
+        self.follow_video();
+    }
+
+    /// Drops what a clip holds that ends at `end`. The group that goes on after
+    /// that stays whole, as nothing in it can be decoded without its start, and
+    /// so does the last one.
+    pub fn forget(&mut self, end: i64) {
+        while self.groups.len() >= 2 && self.groups[0].last().is_some_and(|last| last.time_us <= end) {
+            self.drop_group();
+        }
+        self.follow_video();
+    }
+
+    fn drop_group(&mut self) {
+        let dropped = self.groups.pop_front().unwrap_or_default();
+        self.bytes -= dropped.iter().map(|p| p.data.len()).sum::<usize>();
+    }
+
+    /// Drops the sound and the overlay from before the first group.
+    fn follow_video(&mut self) {
+        let Some(start) = self.groups.front().map(|group| group[0].time_us) else { return };
         for track in &mut self.audio {
             while let Some(dropped) = track.pop_front_if(|p| p.time_us < start) {
                 self.bytes -= dropped.data.len();
@@ -140,6 +159,22 @@ impl Ring {
             video: self.groups.iter().flatten().cloned().collect(),
             audio: self.audio.iter().map(|track| track.iter().cloned().collect()).collect(),
             inputs: self.inputs.iter().copied().collect(),
+        }
+    }
+
+    /// Copies the last `secs` seconds, and what it takes to start with a
+    /// keyframe. All there is when the buffer holds less.
+    pub fn snapshot_last(&self, secs: u32) -> Snapshot {
+        let end = self.groups.back().and_then(|group| group.last()).map_or(0, |last| last.time_us);
+        let from = end - i64::from(secs) * 1_000_000;
+        let first = self.groups.iter().rposition(|group| group[0].time_us <= from).unwrap_or(0);
+        let start = self.groups.get(first).map_or(0, |group| group[0].time_us);
+        // The last change before the start still holds there.
+        let shown = self.inputs.partition_point(|(time, _)| *time <= start).saturating_sub(1);
+        Snapshot {
+            video: self.groups.range(first..).flatten().cloned().collect(),
+            audio: self.audio.iter().map(|track| track.range(track.partition_point(|packet| packet.time_us < start)..).cloned().collect()).collect(),
+            inputs: self.inputs.range(shown..).copied().collect(),
         }
     }
 
@@ -267,5 +302,73 @@ mod tests {
         let snapshot = ring.snapshot();
         assert_eq!(snapshot.video[0].time_us, 3_000_000);
         assert_eq!(snapshot.inputs, [(3_000_000, shown(3)), (4_000_000, shown(4))]);
+    }
+
+    /// Ten seconds of 10 fps video with a keyframe every second, a track of
+    /// audio and a change of the overlay every second.
+    fn ten_seconds() -> Ring {
+        let mut ring = Ring::new(300, 1);
+        for frame in 0..100 {
+            let time = frame * 100_000;
+            ring.push_inputs(time, Some(Shown { inputs: (frame / 10) as u128, motion: [0, 0] }));
+            ring.push_video(packet(time, frame % 10 == 0));
+            ring.push_audio(0, packet(time, true));
+        }
+        ring
+    }
+
+    #[test]
+    fn a_shorter_clip_holds_the_end_of_the_buffer_and_leaves_it_alone() {
+        let ring = ten_seconds();
+        let clip = ring.snapshot_last(3);
+        assert!(clip.video[0].key);
+        assert_eq!((clip.video[0].time_us, clip.video.last().unwrap().time_us), (6_000_000, 9_900_000));
+        assert_eq!((clip.audio[0][0].time_us, clip.audio[0].len()), (6_000_000, 40));
+        assert_eq!(clip.inputs[0].0, 6_000_000);
+        assert_eq!(ring.snapshot().video.len(), 100);
+    }
+
+    #[test]
+    fn a_shorter_clip_starts_with_what_the_overlay_showed_already() {
+        let mut ring = Ring::new(300, 0);
+        let shown = Some(Shown { inputs: 1, motion: [0, 0] });
+        ring.push_inputs(0, shown);
+        fill(&mut ring, 10);
+        assert_eq!(ring.snapshot_last(3).inputs, [(0, shown)]);
+    }
+
+    #[test]
+    fn a_shorter_clip_of_a_buffer_with_less_holds_all_of_it() {
+        assert_eq!(ten_seconds().snapshot_last(30).video.len(), 100);
+        assert!(Ring::new(300, 1).snapshot_last(30).video.is_empty());
+    }
+
+    #[test]
+    fn what_a_clip_holds_is_forgotten_up_to_the_last_keyframe() {
+        let mut ring = ten_seconds();
+        let end = ring.snapshot().video.last().unwrap().time_us;
+        // The recording went on while the clip was written.
+        for frame in 100..125 {
+            ring.push_video(packet(frame * 100_000, frame % 10 == 5));
+            ring.push_audio(0, packet(frame * 100_000, true));
+        }
+        ring.forget(end);
+        let left = ring.snapshot();
+        // The group that started before the end goes on after it, so it stays.
+        assert_eq!(left.video[0].time_us, 9_000_000);
+        assert_eq!(left.audio[0][0].time_us, 9_000_000);
+        assert_eq!(left.inputs[0].0, 9_000_000);
+        assert_eq!(ring.bytes(), (left.video.len() + left.audio[0].len()) * 10);
+    }
+
+    #[test]
+    fn a_group_that_a_clip_holds_whole_is_forgotten_once_another_follows() {
+        let mut ring = ten_seconds();
+        ring.forget(9_900_000);
+        assert_eq!(ring.snapshot().video[0].time_us, 9_000_000, "without it, nothing could be decoded");
+        ring.push_video(packet(10_000_000, true));
+        ring.forget(9_900_000);
+        assert_eq!(ring.snapshot().video[0].time_us, 10_000_000);
+        Ring::new(300, 1).forget(9_900_000);
     }
 }
