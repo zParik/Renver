@@ -268,6 +268,20 @@ the other two games the card drew the same power with and without Renver, about
 may lose less; that has not been measured. In Age of Empires II the card drew 9 W
 more with Renver.
 
+All of this was measured on Hyprland, which draws a window a second time when it
+is recorded. That is part of the cost: on 26 December 2026 War Thunder lost 5.4%
+with its window recorded and 3.1% with the whole screen recorded. Since
+0.2.3-alpha Renver takes a fullscreen game
+[from the screen](#a-fullscreen-game-from-the-screen); the table is older than
+that. Other compositors record the whole monitor, and what that costs there has
+not been measured.
+
+If you use KDE Plasma, GNOME, another desktop or Windows, your numbers would
+help. Run the benchmark of a game at least twice with Renver recording and twice
+with it closed, at the same settings, and add the scores to the pinned issue
+[Benchmarking Renver](https://github.com/zParik/Renver/issues/4). It
+lists what to write down.
+
 ### AMD and Intel graphics
 
 These are encoded through VA-API. AMD's driver for it is part of `mesa` on
