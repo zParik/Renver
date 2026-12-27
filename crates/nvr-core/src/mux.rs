@@ -32,6 +32,39 @@ impl CodecParams {
         }
     }
 
+    /// Describes a stream that was not encoded by FFmpeg. `codec` has the name
+    /// it has in the config, and `headers` are what a player needs before
+    /// the first packet.
+    pub fn of(codec: &str, size: (u32, u32), bit_rate: i64, headers: &[u8]) -> Result<Self, String> {
+        let id = match codec {
+            "h264" => ffi::AV_CODEC_ID_H264,
+            "hevc" => ffi::AV_CODEC_ID_HEVC,
+            "av1" => ffi::AV_CODEC_ID_AV1,
+            _ => return Err(format!("cannot describe {codec} video")),
+        };
+        // SAFETY: the parameters are checked before they are filled in. The
+        // headers get memory of FFmpeg, which is freed with the parameters,
+        // and the zeros after them that its readers count on.
+        unsafe {
+            let params = Self(ffi::avcodec_parameters_alloc());
+            if params.0.is_null() {
+                return Err("out of memory".to_string());
+            }
+            let video = &mut *params.0;
+            (video.codec_type, video.codec_id) = (ffi::AVMEDIA_TYPE_VIDEO, id);
+            (video.width, video.height, video.bit_rate) = (size.0 as i32, size.1 as i32, bit_rate);
+            if !headers.is_empty() {
+                video.extradata = ffi::av_mallocz(headers.len() + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize).cast();
+                if video.extradata.is_null() {
+                    return Err("out of memory".to_string());
+                }
+                ptr::copy_nonoverlapping(headers.as_ptr(), video.extradata, headers.len());
+                video.extradata_size = headers.len() as i32;
+            }
+            Ok(params)
+        }
+    }
+
     pub fn as_ptr(&self) -> *const ffi::AVCodecParameters {
         self.0
     }
@@ -218,5 +251,38 @@ impl Drop for Writer {
     fn drop(&mut self) {
         // SAFETY: allocated in `open` and freed once.
         unsafe { ffi::av_packet_free(&mut self.packet) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_is_described_without_an_encoder() {
+        let params = CodecParams::of("hevc", (1366, 768), 30_000_000, &[1, 2, 3]).unwrap();
+        // SAFETY: the parameters live as long as `params`, and what follows
+        // the headers was allocated with them.
+        let (video, headers) = unsafe {
+            let video = &*params.as_ptr();
+            (video, std::slice::from_raw_parts(video.extradata, 3 + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize))
+        };
+        assert_eq!((video.codec_type, video.codec_id), (ffi::AVMEDIA_TYPE_VIDEO, ffi::AV_CODEC_ID_HEVC));
+        assert_eq!((video.width, video.height, video.bit_rate, video.extradata_size), (1366, 768, 30_000_000, 3));
+        assert_eq!(headers[..3], [1, 2, 3]);
+        assert!(headers[3..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn video_without_headers_has_none() {
+        let params = CodecParams::of("av1", (64, 64), 1, &[]).unwrap();
+        // SAFETY: as above.
+        let video = unsafe { &*params.as_ptr() };
+        assert_eq!((video.codec_id, video.extradata.is_null(), video.extradata_size), (ffi::AV_CODEC_ID_AV1, true, 0));
+    }
+
+    #[test]
+    fn an_unknown_codec_is_refused_by_name() {
+        assert_eq!(CodecParams::of("vp9", (64, 64), 1, &[]).err().unwrap(), "cannot describe vp9 video");
     }
 }
