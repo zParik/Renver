@@ -43,6 +43,22 @@ pub struct Ring {
     bytes: usize,
     /// Takes everything that comes in while a film is recorded.
     tap: Option<Tap>,
+    /// Where the last clip ended that the buffer let go of.
+    forgotten: Option<i64>,
+}
+
+impl Snapshot {
+    /// Drops the groups that end by `end`, but never the last one.
+    fn drop_until(&mut self, end: i64) {
+        let next = self.video.partition_point(|packet| packet.time_us <= end);
+        let Some(first) = self.video.iter().take(next + 1).rposition(|packet| packet.key) else { return };
+        self.video.drain(..first);
+        let start = self.video[0].time_us;
+        for track in &mut self.audio {
+            track.drain(..track.partition_point(|packet| packet.time_us < start));
+        }
+        self.inputs.drain(..self.inputs.partition_point(|(time, _)| *time <= start).saturating_sub(1));
+    }
 }
 
 impl Ring {
@@ -54,6 +70,7 @@ impl Ring {
             inputs: VecDeque::new(),
             bytes: 0,
             tap: None,
+            forgotten: None,
         }
     }
 
@@ -114,6 +131,15 @@ impl Ring {
             self.drop_group();
         }
         self.follow_video();
+        self.forgotten = Some(end);
+    }
+
+    /// Takes out of `clip` what the buffer let go of after it was copied: a
+    /// clip can be asked for while the one before it is still being written.
+    pub fn catch_up(&self, clip: &mut Snapshot) {
+        if let Some(end) = self.forgotten {
+            clip.drop_until(end);
+        }
     }
 
     fn drop_group(&mut self) {
@@ -315,6 +341,28 @@ mod tests {
             ring.push_audio(0, packet(time, true));
         }
         ring
+    }
+
+    #[test]
+    fn a_clip_that_waited_for_another_does_not_repeat_it() {
+        let mut ring = ten_seconds();
+        let mut clip = ring.snapshot();
+        ring.catch_up(&mut clip);
+        assert_eq!(clip.video.len(), 100, "nothing was written");
+        // The first clip ended in the middle of a group.
+        ring.forget(6_450_000);
+        ring.catch_up(&mut clip);
+        assert_eq!((clip.video[0].time_us, clip.video.len(), clip.video[0].key), (6_000_000, 40, true));
+        assert_eq!((clip.audio[0][0].time_us, clip.audio[0].len(), clip.inputs[0].0), (6_000_000, 40, 6_000_000));
+        let left = ring.snapshot();
+        assert_eq!((left.video.len(), left.audio[0].len(), left.inputs.len()), (clip.video.len(), clip.audio[0].len(), clip.inputs.len()));
+        // The last group stays, also when all of it was in the first clip.
+        ring.forget(9_900_000);
+        ring.catch_up(&mut clip);
+        assert_eq!((clip.video[0].time_us, clip.video.len()), (9_000_000, 10));
+        let mut nothing = Ring::new(5, 1).snapshot();
+        ring.catch_up(&mut nothing);
+        assert!(nothing.video.is_empty());
     }
 
     #[test]

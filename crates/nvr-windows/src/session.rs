@@ -955,6 +955,8 @@ impl Session {
 
     fn screenshot(&mut self) {
         let (ui, saving) = (self.ui.clone(), Saving(self.notes.clone()));
+        let still = self.recorder().ok().map(|recorder| &recorder.shared).filter(|shared| shared.frozen.load(Ordering::Relaxed));
+        let note = still.and_then(|shared| hint(true, shared.fullscreen.load(Ordering::Relaxed)));
         self.saves += 1;
         let done = move |result: Result<PathBuf, String>| {
             // Dropped once the player knows.
@@ -962,7 +964,7 @@ impl Session {
             match result {
                 Ok(path) => {
                     log!("saved {}", path.display());
-                    ui.saved(&path, None);
+                    ui.saved(&path, note);
                 }
                 Err(error) => {
                     log!("no screenshot: {error}");

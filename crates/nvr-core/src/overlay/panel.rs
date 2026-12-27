@@ -758,8 +758,13 @@ impl Sketch<'_> {
     }
 
     /// Small text in up to three lines below `y`. Returns where it ends.
-    fn note(&mut self, x: f32, mut y: f32, width: f32, color: Color, text: &str) -> f32 {
-        for line in self.fonts.wrap(Face::Regular, 13.0, text, width, 3) {
+    fn note(&mut self, x: f32, y: f32, width: f32, color: Color, text: &str) -> f32 {
+        self.lines(x, y, width, color, text, 3)
+    }
+
+    /// The same in `most` lines.
+    fn lines(&mut self, x: f32, mut y: f32, width: f32, color: Color, text: &str, most: usize) -> f32 {
+        for line in self.fonts.wrap(Face::Regular, 13.0, text, width, most) {
             self.text(Face::Regular, 13.0, x, y + 9.0, color, &line);
             y += 18.0;
         }
@@ -1347,8 +1352,16 @@ impl Panel {
     fn key_note(&self, action: Action) -> Option<(String, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         // `save key ALT+F10: registered with Hyprland`
-        let (_, state) = info.keys[action as usize].split_once(": ")?;
-        (state != "not set").then(|| (capitalized(state), !state.starts_with("registered")))
+        let (key, state) = info.keys[action as usize].split_once(": ")?;
+        let what_to_do = state.strip_prefix("not registered, ").filter(|rest| rest.starts_with("add to ") || rest.starts_with("bind "));
+        let keys = key.rsplit(' ').next().unwrap_or_default();
+        match (state, what_to_do) {
+            ("not set", _) => None,
+            // Two keys share a row, so what is wrong names the one it is about.
+            (_, Some(what_to_do)) => Some((capitalized(what_to_do), true)),
+            _ if state.starts_with("registered") => Some((capitalized(state), false)),
+            _ => Some((format!("{keys} is {state}"), true)),
+        }
     }
 
     /// What a running recording holds, and whether that is less than the
@@ -1676,8 +1689,18 @@ impl Panel {
         // The keys share their rows, so that more of them do not make the
         // panel taller.
         for pair in KEYS {
-            let ends = pair.into_iter().zip([PAD, PAD + SIDE - KEY_HALF]).filter(|((action, _), _)| self.shown_key(*action)).map(|((action, label), x)| self.compose_key(sketch, action, label, x, y));
-            y = ends.fold(y, f32::max);
+            for ((action, label), x) in pair.into_iter().zip([PAD, PAD + SIDE - KEY_HALF]).filter(|((action, _), _)| self.shown_key(*action)) {
+                self.compose_key(sketch, action, label, x, y);
+            }
+            // What is wrong with them has the whole width. That a key works
+            // needs no words.
+            let mut below = y + CONTROL + 6.0;
+            for (action, _) in pair.into_iter().filter(|(action, _)| self.shown_key(*action) && self.capture != Some(*action)) {
+                if let Some((note, true)) = self.key_note(action) {
+                    below = sketch.note(PAD, below, SIDE, PALE_PINK, &note);
+                }
+            }
+            y = below + ROW - CONTROL - 6.0;
         }
         let left_end = y;
 
@@ -1703,9 +1726,6 @@ impl Panel {
                 Daemon::Running(info) => info.input_problem.as_deref(),
                 _ => None,
             };
-            if let Some(problem) = problem {
-                y = sketch.note(column, y, right - column, PALE_PINK, &capitalized(problem)) + 8.0;
-            }
             let (width, height) = self.small_screen();
             let screen = Rect::new(column, y, width, height);
             let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
@@ -1716,8 +1736,12 @@ impl Panel {
             sketch.control(Control::Position, screen);
             sketch.scene.stops.push((Stop::Position, screen));
             let beside = screen.right() + 14.0;
-            sketch.note(beside, y, right - beside, GREY, "Drag to move it. Only your clips show it, not your screen.");
-            y += height + ROW - CONTROL;
+            let (about, color) = match problem {
+                Some(problem) => (capitalized(problem), PALE_PINK),
+                None => ("Drag to move it. Only your clips show it, not your screen.".to_string(), GREY),
+            };
+            let end = sketch.lines(beside, y, right - beside, color, &about, 5);
+            y = end.max(y + height) + ROW - CONTROL;
             sketch.label(y, "Overlay theme");
             sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
         }
@@ -1757,9 +1781,8 @@ impl Panel {
         y.max(left_end)
     }
 
-    /// The key of `action` in the half of a row that starts at `x`, and what is
-    /// wrong with it below. Returns where the next row is.
-    fn compose_key(&self, sketch: &mut Sketch, action: Action, label: &str, x: f32, y: f32) -> f32 {
+    /// The key of `action` in the half of a row that starts at `x`.
+    fn compose_key(&self, sketch: &mut Sketch, action: Action, label: &str, x: f32, y: f32) {
         let (control, waiting) = (Control::Key(action), self.capture == Some(action));
         let rect = Rect::new(x + KEY_HALF - KEY_BUTTON, y, KEY_BUTTON, CONTROL);
         sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
@@ -1781,11 +1804,6 @@ impl Panel {
         sketch.centered(Face::SemiBold, size, rect, ink, &text);
         sketch.control(control, rect);
         sketch.scene.stops.push((Stop::Key(action), rect));
-        // That a key works needs no words.
-        match self.key_note(action).filter(|(_, problem)| *problem && !waiting) {
-            Some((note, _)) => sketch.note(x, y + CONTROL + 6.0, KEY_HALF, PALE_PINK, &note) + ROW - CONTROL - 6.0,
-            None => y + ROW,
-        }
     }
 
     /// A value between a button that lowers it and one that raises it. `ends`
@@ -2298,7 +2316,7 @@ impl Panel {
             _ => match Combo::new(press.mods, &press.name) {
                 Err(_) => return self.note = Some(("That key cannot be a hotkey.".to_string(), true)),
                 Ok(combo) if combo.blocks_typing() => return self.note = Some(("Add CTRL, ALT or SUPER, or use a function key.".to_string(), true)),
-                Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.config.key(*other).as_ref() == Some(&combo)) {
+                Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.shown_key(*other) && self.config.key(*other).as_ref() == Some(&combo)) {
                     Some(other) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
                     None => Some(combo),
                 },
@@ -2529,6 +2547,54 @@ mod tests {
         panel.set_daemon(Daemon::Running(info));
         assert!(!["Short clip", "Medium clip", "Screenshot", "Short / medium", "After a clip"].iter().any(|text| texts(&panel).contains(&text.to_string())));
         assert!(!panel.shown(Stop::Fresh) && !panel.shown(Stop::Key(Action::Screenshot)) && !panel.shown(Stop::ClipLength(Clip::Short)));
+        // Nor does a key that is not shown stand in the way of another.
+        let taken = panel.config.key(Action::Screenshot).unwrap();
+        click(&mut panel, Control::Key(Action::Save));
+        let press = KeyPress { key: Key::Other, name: "F8".to_string(), mods: taken.mods };
+        assert_eq!(panel.input(Input::Key(press)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!((panel.config.key(Action::Save), panel.config.key(Action::Screenshot)), (Some(taken), None));
+    }
+
+    #[test]
+    fn notes_do_not_make_the_panel_taller_than_it_was_before_there_were_more_keys() {
+        let height = |notes: [&str; Action::COUNT], problem: Option<&str>| {
+            let mut panel = Panel::new(Config { input_overlay: true, compress: true, ..Config::default() });
+            panel.resize(1920.0, 1080.0);
+            let Daemon::Running(mut info) = running(true) else { unreachable!() };
+            info.keys = notes.map(str::to_string);
+            info.input_problem = problem.map(str::to_string);
+            panel.set_daemon(Daemon::Running(info));
+            for item in &panel.scene.items {
+                if let Item::Text { face, size, x, text, .. } = item {
+                    assert!(x + panel.fonts.width(*face, *size, text) <= WIDTH - PAD + 0.5, "{text}");
+                }
+            }
+            (panel.scene.height, texts(&panel).join(" "), panel)
+        };
+        let (usual, ..) = height([""; Action::COUNT], None);
+        assert!(usual <= 864.0 - 2.0 * MARGIN, "{usual}");
+        let (sway, _, mut panel) = height([
+            "save key ALT+F10: not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save",
+            "overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay",
+            "record key ALT+F9: not registered, add to your Sway config: bindsym Mod1+F9 exec nvr record",
+            "", "",
+            "screenshot key ALT+F8: not registered, add to your Sway config: bindsym Mod1+F8 exec nvr screenshot",
+        ], None);
+        shot("sway", &mut panel, 1.0);
+        let (other, ..) = height([
+            "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save",
+            "overlay key ALT+Z: not registered, bind ALT+Z to this command in your desktop's shortcut settings: nvr overlay",
+            "record key ALT+F9: not registered, bind ALT+F9 to this command in your desktop's shortcut settings: nvr record",
+            "", "",
+            "screenshot key ALT+F8: not registered, bind ALT+F8 to this command in your desktop's shortcut settings: nvr screenshot",
+        ], None);
+        // Three notes of two lines each.
+        assert!(sway <= 940.0 && other <= 940.0, "{sway} {other}");
+        let why = "nvr-input-helper may not read the keyboard, the README has the command that allows it";
+        let (broken, shown, mut panel) = height([""; Action::COUNT], Some(why));
+        shot("no-overlay", &mut panel, 1.0);
+        assert_eq!(broken, usual);
+        assert!(shown.contains("allows it"), "{shown}");
     }
 
     #[test]
@@ -3379,7 +3445,7 @@ mod tests {
         info.keys[1] = "overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string();
         panel.set_daemon(Daemon::Running(info));
         assert_eq!(panel.key_note(Action::Save), None);
-        assert_eq!(panel.key_note(Action::Overlay), Some(("Not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string(), true)));
+        assert_eq!(panel.key_note(Action::Overlay), Some(("Add to your Sway config: bindsym Mod1+z exec nvr overlay".to_string(), true)));
         assert!(panel.scene.height > before - 18.0);
         assert!(panel.take_stale());
         assert!(!panel.take_stale());

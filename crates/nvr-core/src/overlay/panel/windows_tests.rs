@@ -114,7 +114,7 @@ fn tab_stops_only_at_what_is_shown() {
 fn a_taken_key_is_a_problem_and_a_free_one_is_not() {
     let panel = panel(info(false));
     assert_eq!(panel.key_note(Action::Save), Some(("Registered with Windows".to_string(), false)));
-    assert_eq!(panel.key_note(Action::Overlay), Some(("Used by another program".to_string(), true)));
+    assert_eq!(panel.key_note(Action::Overlay), Some(("CTRL+F9 is used by another program".to_string(), true)));
 }
 
 /// Writes the pictures to look at into the folder `RENVER_SHOTS`, if it is set.

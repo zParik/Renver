@@ -210,8 +210,11 @@ impl Recorder {
         let dir = self.output_dir.join(folder_name(game));
         let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
-            let result = snapshot.and_then(|snapshot| {
+            let result = snapshot.and_then(|mut snapshot| {
                 let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+                if clear {
+                    shared.ring.lock().unwrap().catch_up(&mut snapshot);
+                }
                 std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 let path = file_path(&dir, "Replay", "mp4");
                 let audio: Vec<_> = audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();

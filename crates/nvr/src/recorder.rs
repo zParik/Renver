@@ -163,7 +163,7 @@ impl Recorder {
     /// `done`. Missing folders are created. With `clear`, the buffer lets go of
     /// what the clip holds once that is written.
     pub fn save(&self, game: &str, secs: Option<u32>, clear: bool, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
-        let snapshot = {
+        let mut snapshot = {
             let ring = self.shared.ring.lock().unwrap();
             secs.map_or_else(|| ring.snapshot(), |secs| ring.snapshot_last(secs))
         };
@@ -172,6 +172,9 @@ impl Recorder {
         let (layout, colors) = InputOverlay::look(self.shared.input_overlay.lock().unwrap().as_ref());
         std::thread::spawn(move || {
             let writing = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+            if clear {
+                shared.ring.lock().unwrap().catch_up(&mut snapshot);
+            }
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))
                 .and_then(|()| {
@@ -184,10 +187,10 @@ impl Recorder {
                     }
                     Ok(path)
                 });
-            drop(writing);
             if let (true, Ok(_), Some(last)) = (clear, &result, snapshot.video.last()) {
                 shared.ring.lock().unwrap().forget(last.time_us);
             }
+            drop(writing);
             done(result);
             // A clip that takes longer than its session holds the last of the
             // buffer.

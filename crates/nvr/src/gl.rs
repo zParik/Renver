@@ -267,6 +267,17 @@ impl Drop for Fence {
     }
 }
 
+/// Whether something failed since the last look. Takes the errors away, so that
+/// nobody else takes them for their own.
+///
+/// # Safety
+/// A context is current on this thread.
+unsafe fn failed() -> bool {
+    // Every kind of error is kept once. A lost context has no end of them.
+    // SAFETY: the caller vouches for the context.
+    (0..8).take_while(|_| unsafe { glGetError() } != GL_NO_ERROR).count() > 0
+}
+
 /// A copy of a picture on its way out of the graphics card. Has to be used and
 /// dropped where a `Fence` has to be.
 pub struct Reading {
@@ -293,6 +304,7 @@ impl Reading {
                 glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
             }
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            failed();
             pixels
         };
         let picture = pixels.map(|pixels| Picture { width, height, stride: width * 4, order: Order::Rgba, pixels });
@@ -820,6 +832,7 @@ impl Compositor {
         // thread. The buffer has room for four bytes for each pixel, and those
         // rows need no padding.
         unsafe {
+            failed();
             let mut buffer = 0;
             glGenBuffers(1, &mut buffer);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
@@ -829,8 +842,11 @@ impl Compositor {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             glFlush();
-            if fence.is_null() {
+            if failed() || fence.is_null() {
                 glDeleteBuffers(1, &buffer);
+                if !fence.is_null() {
+                    drop(Fence(fence));
+                }
                 return Err("the graphics card did not hand out the picture".to_string());
             }
             Ok(Reading { buffer, fence: Fence(fence), size })
