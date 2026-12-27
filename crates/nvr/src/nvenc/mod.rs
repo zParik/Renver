@@ -94,13 +94,9 @@ impl Nvenc {
     /// Without a copy where the driver can do that. One picture is encoded to
     /// find out, by an encoder that is closed again.
     pub fn start(config: &Config, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
-        match Self::tried(config, compositor, fps, true) {
-            Ok(nvenc) => Ok(nvenc),
-            Err(reason) => {
-                log!("the encoder gets a copy of each picture: {reason}");
-                Self::tried(config, compositor, fps, false)
-            }
-        }
+        Self::tried(config, compositor, fps, true).or_else(|reason| {
+            Self::tried(config, compositor, fps, false).inspect(|_| log!("the encoder gets a copy of each picture: {reason}"))
+        })
     }
 
     fn tried(config: &Config, compositor: &mut Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
@@ -437,6 +433,7 @@ mod tests {
     use crate::encoder::{Encoder, FFmpeg};
     use crate::mux::Writer;
     use crate::ring::Packet;
+    use nvr_core::inputs::Compositor as _;
 
     #[test]
     fn a_codec_that_the_card_lacks_is_named() {
@@ -493,6 +490,13 @@ mod tests {
     fn writes_the_same_film_with_both() {
         let (Ok(path), Ok(out)) = (std::env::var("NVR_TEST_CARD"), std::env::var("NVR_TEST_OUT")) else { return };
         let card = crate::card::Card::new(&path);
+        // Detail that changes all the time, so that the bit rate matters.
+        let (wide, high) = (1200usize, 380usize);
+        let mut seed = 1u32;
+        let details: Vec<Vec<u32>> = (0..7).map(|_| {
+            let blocks: Vec<u32> = (0..wide / 4 * high / 4).map(|_| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); seed >> 8 | 0xff00_0000 }).collect();
+            (0..wide * high).map(|at| blocks[at / wide / 4 * (wide / 4) + at % wide / 4]).collect()
+        }).collect();
         for (width, height) in [(2560, 1440), (1366, 768)] {
             let mut compositor = Compositor::new(&path, (width, height), (width, height)).unwrap();
             for codec in ["h264", "hevc", "av1"] {
@@ -505,6 +509,7 @@ mod tests {
                     let mut packets = Vec::new();
                     for pts in 0..600 {
                         compositor.draw_test_pattern(pts as u64);
+                        compositor.draw_over(Some((&details[pts as usize / 3 % 7], [0, 0, wide, high])), (wide as i32, high as i32), (pts as i32 % 100, height as i32 / 2));
                         encoder.encode(Some(&mut compositor), pts, |pts, key, data| packets.push(Packet { time_us: pts * 1_000_000 / 60, pts, duration: 1, key, data: data.into() })).unwrap();
                     }
                     let file = std::path::Path::new(&out).join(format!("{codec}-{height}-{way}.mp4"));

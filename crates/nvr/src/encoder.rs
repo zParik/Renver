@@ -54,12 +54,6 @@ fn wants_own(setting: Option<&OsStr>, failed: bool) -> bool {
     !failed && setting.is_none_or(|setting| setting != "ffmpeg")
 }
 
-/// Which of the two reasons to tell when neither way can encode `codec`. Ours
-/// says it in plain words if the codec is at fault.
-fn better_reason(codec: &str, own: String, ffmpeg: String) -> String {
-    if own.contains(codec) { own } else { ffmpeg }
-}
-
 impl Encoder {
     /// An encoder for the pictures of `compositor`, which runs on `card`.
     pub fn new(config: &Config, card: &Card, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
@@ -73,7 +67,8 @@ impl Encoder {
             }
             Err(reason) => {
                 log!("FFmpeg encodes instead: {reason}");
-                FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg).map_err(|error| better_reason(&config.codec, reason, error))
+                // If it cannot either, our reason is the clearer one.
+                FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg).map_err(|_| reason)
             }
         }
     }
@@ -385,13 +380,6 @@ mod tests {
         assert!(wants_own(Some(OsStr::new("")), false));
         assert!(!wants_own(Some(OsStr::new("ffmpeg")), false));
         assert!(!wants_own(None, true));
-    }
-
-    #[test]
-    fn the_reason_that_helps_the_user_is_told() {
-        let (codec, driver) = ("this graphics card cannot record av1 video, try another codec", "the NVIDIA driver is too old, version 530 or newer is needed");
-        assert_eq!(better_reason("av1", codec.to_string(), "cannot start the encoder av1_nvenc".to_string()), codec);
-        assert_eq!(better_reason("av1", driver.to_string(), "cannot open the NVIDIA GPU".to_string()), "cannot open the NVIDIA GPU");
     }
 
     /// Runs on the card in `NVR_TEST_CARD`, such as `/dev/dri/card1`.
