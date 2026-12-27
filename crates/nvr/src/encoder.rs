@@ -30,8 +30,6 @@ const DRAWN_WITHIN: Duration = Duration::from_secs(5);
 
 /// How the picture gets to the encoder.
 enum Way {
-    /// NVENC reads the OpenGL texture itself, which CUDA holds as an array.
-    Array { cuda: Cuda, context: *mut c_void, texture: *mut c_void, array: *mut c_void },
     /// CUDA copies the OpenGL texture into a frame of NVENC.
     Cuda { cuda: Cuda, context: *mut c_void, texture: *mut c_void },
     /// OpenGL draws into the frame of VA-API itself.
@@ -45,7 +43,7 @@ static OWN_FAILED: AtomicBool = AtomicBool::new(false);
 /// Has to be dropped before the compositor whose picture it encodes.
 pub enum Encoder {
     /// On NVIDIA, straight with the library of the driver.
-    Own(Nvenc),
+    Own(Box<Nvenc>),
     /// On AMD and Intel, and on NVIDIA when the other one does not work.
     FFmpeg(FFmpeg),
 }
@@ -64,14 +62,14 @@ fn better_reason(codec: &str, own: String, ffmpeg: String) -> String {
 
 impl Encoder {
     /// An encoder for the pictures of `compositor`, which runs on `card`.
-    pub fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+    pub fn new(config: &Config, card: &Card, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
         if !card.uses_nvenc() || !wants_own(std::env::var_os("NVR_ENCODER").as_deref(), OWN_FAILED.load(Ordering::Relaxed)) {
             return FFmpeg::new(config, card, compositor, fps).map(Self::FFmpeg);
         }
         match Nvenc::start(config, compositor, fps) {
             Ok(nvenc) => {
                 log!("Renver's own encoder records");
-                Ok(Self::Own(nvenc))
+                Ok(Self::Own(Box::new(nvenc)))
             }
             Err(reason) => {
                 log!("FFmpeg encodes instead: {reason}");
@@ -112,7 +110,7 @@ pub struct FFmpeg {
 }
 
 impl FFmpeg {
-    fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+    pub fn new(config: &Config, card: &Card, compositor: &Compositor, fps: u32) -> Result<Self, String> {
         if card.uses_nvenc() {
             return Self::nvenc(config, compositor, fps);
         }
@@ -125,19 +123,7 @@ impl FFmpeg {
         }
     }
 
-    /// Without a copy where FFmpeg and the driver can do that. One picture is
-    /// encoded to find out, by an encoder that is closed again.
     fn nvenc(config: &Config, compositor: &Compositor, fps: u32) -> Result<Self, String> {
-        let trial = Self::nvenc_by(config, compositor, fps, true).and_then(|mut trial| trial.try_array(compositor));
-        if let Err(reason) = &trial {
-            log!("the encoder gets a copy of each picture: {reason}");
-        }
-        Self::nvenc_by(config, compositor, fps, trial.is_ok())
-    }
-
-    /// With `reads_texture`, NVENC takes its pictures from the texture
-    /// itself, else from a copy that CUDA makes of it.
-    fn nvenc_by(config: &Config, compositor: &Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
         let cuda = Cuda::load()?;
         let mut encoder = Self::empty();
         // SAFETY: FFmpeg objects are created, configured and checked in the
@@ -151,20 +137,10 @@ impl FFmpeg {
             let context = (*((*device).hwctx as *mut ffi::AVCUDADeviceContext)).cuda_ctx;
             // Same byte order as the GL_RGBA8 capture texture. NVENC converts
             // it to YUV on the GPU.
-            // Named, because an older FFmpeg does not know this format.
-            let format = if reads_texture { ffi::av_get_pix_fmt(c"cuarray".as_ptr()) } else { ffi::AV_PIX_FMT_CUDA };
-            if format == ffi::AV_PIX_FMT_NONE {
-                return Err("this FFmpeg cannot encode from a CUDA array".to_string());
-            }
-            encoder.make_frames(format, ffi::AV_PIX_FMT_RGB0, compositor.size(), 0)?;
+            encoder.make_frames(ffi::AV_PIX_FMT_CUDA, ffi::AV_PIX_FMT_RGB0, compositor.size(), 0)?;
             encoder.open("nvenc", config, compositor.size(), fps, &[(c"preset", c"p4"), (c"tune", c"hq"), (c"rc", c"vbr"), (c"forced-idr", c"1")])?;
-            if reads_texture {
-                let (texture, array) = cuda.hold_texture(context, compositor.texture(), GL_TEXTURE_2D)?;
-                encoder.way = Way::Array { cuda, context, texture, array };
-            } else {
-                let texture = cuda.register_texture(context, compositor.texture(), GL_TEXTURE_2D)?;
-                encoder.way = Way::Cuda { cuda, context, texture };
-            }
+            let texture = cuda.register_texture(context, compositor.texture(), GL_TEXTURE_2D)?;
+            encoder.way = Way::Cuda { cuda, context, texture };
         }
         Ok(encoder)
     }
@@ -260,74 +236,17 @@ impl FFmpeg {
         Ok(())
     }
 
-    /// Encodes what the texture holds now and takes the encoder's answer,
-    /// to see whether NVENC reads the texture. The encoder is of no more use
-    /// afterwards.
-    fn try_array(&mut self, compositor: &Compositor) -> Result<(), String> {
-        let Way::Array { array, .. } = self.way else { return Err("the encoder copies its pictures".to_string()) };
-        let mut packets = 0;
-        // SAFETY: the frame is made for this encoder, which is open. A null
-        // frame tells it that no more follow.
-        unsafe {
-            let frame = self.array_frame(compositor, array, 0)?;
-            self.send(frame, &mut |_, _, _| packets += 1)?;
-            check(ffi::avcodec_send_frame(self.context, ptr::null()), "encoder rejected the end")?;
-            ffi::drain(self.context, self.packet, "encoder failed", |_, _| packets += 1)?;
-        }
-        if packets == 0 { Err("the encoder made no picture".to_string()) } else { Ok(()) }
-    }
-
-    /// A frame that stands for the texture itself, which CUDA sees as
-    /// `array`. Waits until the card has drawn all of the picture, because
-    /// NVENC reads it as soon as it gets the frame.
-    ///
-    /// # Safety
-    /// `array` is the mapped texture of `compositor`, and the encoder is open.
-    unsafe fn array_frame(&self, compositor: &Compositor, array: *mut c_void, pts: i64) -> Result<*mut ffi::AVFrame, String> {
-        if !compositor.drawn(DRAWN_WITHIN) {
-            return Err("the graphics card does not finish a picture".to_string());
-        }
-        // SAFETY: the caller vouches for the array. The frame gets a buffer
-        // of its own to be counted by, and the array is not FFmpeg's to free.
-        unsafe {
-            let mut frame = ffi::av_frame_alloc();
-            if frame.is_null() {
-                return Err("out of memory".to_string());
-            }
-            (*frame).format = (*self.context).pix_fmt as i32;
-            (*frame).width = (*self.context).width;
-            (*frame).height = (*self.context).height;
-            (*frame).pts = pts;
-            (*frame).hw_frames_ctx = ffi::av_buffer_ref(self.frames);
-            (*frame).buf[0] = ffi::av_buffer_alloc(8);
-            (*frame).data[0] = array as *mut u8;
-            (*frame).linesize[0] = (*self.context).width * 4;
-            if (*frame).hw_frames_ctx.is_null() || (*frame).buf[0].is_null() {
-                ffi::av_frame_free(&mut frame);
-                return Err("out of memory".to_string());
-            }
-            Ok(frame)
-        }
-    }
-
-    fn params(&self) -> Result<CodecParams, String> {
+    pub fn params(&self) -> Result<CodecParams, String> {
         // SAFETY: `context` was opened in `new` and lives as long as `self`.
         unsafe { CodecParams::from_context(self.context) }
     }
 
-    fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+    pub fn encode(&mut self, compositor: Option<&mut Compositor>, pts: i64, mut sink: impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
         // SAFETY: the frame comes from this encoder's own pool, so its buffer
         // has the size the copy assumes. Packets are only read while valid, and
         // a frame is freed once, by `send` or here.
         unsafe {
             let Some(compositor) = compositor else { return self.send_drawn(&mut sink) };
-            if let Way::Array { array, .. } = self.way {
-                let frame = self.array_frame(compositor, array, pts)?;
-                if self.keys.is_due(pts) {
-                    (*frame).pict_type = ffi::AV_PICTURE_TYPE_I;
-                }
-                return self.send(frame, &mut sink);
-            }
             let mut frame = ffi::av_frame_alloc();
             let drawn = (|| {
                 check(ffi::av_hwframe_get_buffer(self.frames, frame, 0), "cannot get a GPU frame")?;
@@ -336,7 +255,6 @@ impl FFmpeg {
                     (*frame).pict_type = ffi::AV_PICTURE_TYPE_I;
                 }
                 match &self.way {
-                    Way::Array { .. } => unreachable!("handled above"),
                     Way::Cuda { cuda, context, texture } => cuda.copy_texture(
                         *context,
                         *texture,
@@ -448,7 +366,6 @@ impl Drop for FFmpeg {
             // The encoder goes first: it may still hold the texture.
             ffi::avcodec_free_context(&mut self.context);
             match &self.way {
-                Way::Array { cuda, context, texture, .. } => cuda.release_texture(*context, *texture),
                 Way::Cuda { cuda, context, texture } => cuda.unregister_texture(*context, *texture),
                 Way::Vaapi => {}
             }
@@ -488,7 +405,7 @@ mod tests {
         }
         let mut compositor = Compositor::new(&path, (1280, 720), (1280, 720)).unwrap();
         compositor.draw_test_pattern(0);
-        let new = |compositor: &Compositor| Encoder::new(&Config::default(), &card, compositor, 60).unwrap();
+        let new = |compositor: &mut Compositor| Encoder::new(&Config::default(), &card, compositor, 60).unwrap();
         let mut packets = 0;
         let mut encode = |encoder: &mut Encoder, compositor: &mut Compositor| {
             for pts in 0..10 {
@@ -497,12 +414,12 @@ mod tests {
             encoder.encode(None, 0, |_, _, _| packets += 1).unwrap();
             std::mem::take(&mut packets)
         };
-        let mut own = new(&compositor);
+        let mut own = new(&mut compositor);
         assert!(matches!(own, Encoder::Own(_)));
         let from_own = encode(&mut own, &mut compositor);
         drop(own);
         OWN_FAILED.store(true, Ordering::Relaxed);
-        let mut other = new(&compositor);
+        let mut other = new(&mut compositor);
         OWN_FAILED.store(false, Ordering::Relaxed);
         assert!(matches!(other, Encoder::FFmpeg(_)));
         assert_eq!(encode(&mut other, &mut compositor), from_own, "both are as far behind");

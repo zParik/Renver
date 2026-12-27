@@ -30,9 +30,10 @@ pub struct Nvenc {
     cuda: Cuda,
     /// The context of CUDA that everything here is in.
     context: *mut c_void,
-    /// The texture of the compositor, as CUDA knows it.
-    texture: *mut c_void,
-    /// Whether the encoder reads the texture itself, and not a copy.
+    /// The textures of the compositor, as CUDA knows them: all that it draws
+    /// into if the encoder reads them itself, else the one that is copied.
+    textures: Vec<*mut c_void>,
+    /// Whether the encoder reads the textures themselves, and not a copy.
     reads_texture: bool,
     /// What a player needs before the first packet.
     headers: Vec<u8>,
@@ -48,8 +49,8 @@ struct Session {
     codec: Codec,
     /// Where the encoder writes to. They take turns.
     buffers: Vec<*mut c_void>,
-    /// Where the encoder reads from: the texture alone, or the copies that
-    /// take turns.
+    /// Where the encoder reads from: the textures, or copies. Both take
+    /// turns, so that nothing is drawn over a picture under way.
     inputs: Vec<Input>,
     /// The input and the buffer of each picture that the encoder has, the
     /// oldest first.
@@ -92,7 +93,7 @@ fn offered(has: &[sys::GUID], codec: Codec, name: &str) -> Result<(), String> {
 impl Nvenc {
     /// Without a copy where the driver can do that. One picture is encoded to
     /// find out, by an encoder that is closed again.
-    pub fn start(config: &Config, compositor: &Compositor, fps: u32) -> Result<Self, String> {
+    pub fn start(config: &Config, compositor: &mut Compositor, fps: u32) -> Result<Self, String> {
         match Self::tried(config, compositor, fps, true) {
             Ok(nvenc) => Ok(nvenc),
             Err(reason) => {
@@ -102,7 +103,7 @@ impl Nvenc {
         }
     }
 
-    fn tried(config: &Config, compositor: &Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
+    fn tried(config: &Config, compositor: &mut Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
         let mut trial = Self::open(config, compositor, fps, reads_texture)?;
         let mut packets = 0;
         let mut sink = |_: i64, _: bool, _: &[u8]| packets += 1;
@@ -117,7 +118,8 @@ impl Nvenc {
 
     /// With `reads_texture`, the encoder takes its pictures from the texture
     /// itself, else from copies that CUDA makes of it.
-    fn open(config: &Config, compositor: &Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
+    fn open(config: &Config, compositor: &mut Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
+        compositor.take_turns(if reads_texture { AT_ONCE } else { 1 })?;
         let codec = Codec::of(&config.codec).ok_or_else(|| format!("cannot record {} video", config.codec))?;
         let wish = Wish { codec, size: compositor.size(), fps, bit_rate: i64::from(config.bitrate_mbps) * 1_000_000 };
         let api = Api::load()?;
@@ -130,7 +132,7 @@ impl Nvenc {
             session,
             cuda,
             context,
-            texture: std::ptr::null_mut(),
+            textures: Vec::new(),
             reads_texture,
             headers: Vec::new(),
             codec: config.codec.clone(),
@@ -147,14 +149,15 @@ impl Nvenc {
         let (width, height) = self.size;
         let row = width as usize * 4;
         if self.reads_texture {
-            let (texture, array) = self.cuda.hold_texture(self.context, compositor.texture(), GL_TEXTURE_2D)?;
-            self.texture = texture;
-            return self.cuda.within(self.context, || {
+            for texture in compositor.textures() {
+                let (texture, array) = self.cuda.hold_texture(self.context, texture, GL_TEXTURE_2D)?;
+                self.textures.push(texture);
                 self.session.inputs.push(Input::default());
-                self.session.register(sys::NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY, array, self.size, row)
-            });
+                self.cuda.within(self.context, || self.session.register(sys::NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY, array, self.size, row))?;
+            }
+            return Ok(());
         }
-        self.texture = self.cuda.register_texture(self.context, compositor.texture(), GL_TEXTURE_2D)?;
+        self.textures.push(self.cuda.register_texture(self.context, compositor.texture(), GL_TEXTURE_2D)?);
         for _ in 0..AT_ONCE {
             let (address, pitch) = self.cuda.memory(self.context, row, height as usize)?;
             self.session.inputs.push(Input { address, pitch, ..Input::default() });
@@ -172,7 +175,7 @@ impl Nvenc {
     /// Encodes what `compositor` holds as frame number `pts` and hands every
     /// finished packet to `sink`. That can be packets of earlier frames.
     pub fn encode(&mut self, compositor: &Compositor, pts: i64, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
-        let turn = self.session.count % self.session.inputs.len();
+        let turn = if self.reads_texture { compositor.give() } else { self.session.count % self.session.inputs.len() };
         if self.reads_texture {
             // The encoder reads the picture as soon as it is told of it.
             if !compositor.drawn(DRAWN_WITHIN) {
@@ -181,7 +184,7 @@ impl Nvenc {
         } else {
             // CUDA waits for the picture by itself, and the encoder for CUDA.
             let input = &self.session.inputs[turn];
-            self.cuda.copy_texture(self.context, self.texture, input.address, input.pitch, self.size.0 as usize * 4, self.size.1 as usize)?;
+            self.cuda.copy_texture(self.context, self.textures[0], input.address, input.pitch, self.size.0 as usize * 4, self.size.1 as usize)?;
         }
         self.cuda.within(self.context, || {
             self.session.send(turn, self.size, pts)?;
@@ -417,11 +420,11 @@ impl Drop for Nvenc {
         for input in self.session.inputs.iter().filter(|input| input.address != 0) {
             self.cuda.free(self.context, input.address);
         }
-        if !self.texture.is_null() {
+        for texture in &self.textures {
             if self.reads_texture {
-                self.cuda.release_texture(self.context, self.texture);
+                self.cuda.release_texture(self.context, *texture);
             } else {
-                self.cuda.unregister_texture(self.context, self.texture);
+                self.cuda.unregister_texture(self.context, *texture);
             }
         }
         self.cuda.close_context(self.context);
@@ -431,6 +434,9 @@ impl Drop for Nvenc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoder::{Encoder, FFmpeg};
+    use crate::mux::Writer;
+    use crate::ring::Packet;
 
     #[test]
     fn a_codec_that_the_card_lacks_is_named() {
@@ -448,7 +454,7 @@ mod tests {
         for codec in ["h264", "hevc", "av1"] {
             for reads_texture in [true, false] {
                 let config = Config { codec: codec.to_string(), ..Config::default() };
-                let mut nvenc = Nvenc::open(&config, &compositor, 60, reads_texture).unwrap();
+                let mut nvenc = Nvenc::open(&config, &mut compositor, 60, reads_texture).unwrap();
                 // SAFETY: the parameters live until the end of the statement.
                 assert!(unsafe { (*nvenc.params().unwrap().as_ptr()).extradata_size } > 0);
                 // As if the picture stood still for half a second.
@@ -475,8 +481,120 @@ mod tests {
         let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
         let mut compositor = Compositor::new(&card, (1366, 768), (1366, 768)).unwrap();
         compositor.draw_test_pattern(0);
-        let nvenc = Nvenc::start(&Config::default(), &compositor, 60).unwrap();
-        assert_eq!(nvenc.session.inputs.len(), 1);
+        let nvenc = Nvenc::start(&Config::default(), &mut compositor, 60).unwrap();
+        assert!(nvenc.reads_texture && nvenc.session.inputs.len() == AT_ONCE);
         assert!(nvenc.session.under_way.is_empty() && !nvenc.session.ended);
+    }
+
+    /// Films the same moving picture with the texture, with copies of it and
+    /// with FFmpeg, and writes the films to the folder in `NVR_TEST_OUT`.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn writes_the_same_film_with_both() {
+        let (Ok(path), Ok(out)) = (std::env::var("NVR_TEST_CARD"), std::env::var("NVR_TEST_OUT")) else { return };
+        let card = crate::card::Card::new(&path);
+        for (width, height) in [(2560, 1440), (1366, 768)] {
+            let mut compositor = Compositor::new(&path, (width, height), (width, height)).unwrap();
+            for codec in ["h264", "hevc", "av1"] {
+                let config = Config { codec: codec.to_string(), ..Config::default() };
+                for way in ["texture", "copy", "ffmpeg"] {
+                    let mut encoder = match way {
+                        "ffmpeg" => Encoder::FFmpeg(FFmpeg::new(&config, &card, &compositor, 60).unwrap()),
+                        _ => Encoder::Own(Box::new(Nvenc::open(&config, &mut compositor, 60, way == "texture").unwrap())),
+                    };
+                    let mut packets = Vec::new();
+                    for pts in 0..600 {
+                        compositor.draw_test_pattern(pts as u64);
+                        encoder.encode(Some(&mut compositor), pts, |pts, key, data| packets.push(Packet { time_us: pts * 1_000_000 / 60, pts, duration: 1, key, data: data.into() })).unwrap();
+                    }
+                    let file = std::path::Path::new(&out).join(format!("{codec}-{height}-{way}.mp4"));
+                    let mut writer = Writer::open(&packets[0], &encoder.params().unwrap(), 60, &[], &file, false).unwrap();
+                    packets.iter().for_each(|packet| writer.video(packet).unwrap());
+                    writer.finish().unwrap();
+                }
+            }
+        }
+    }
+
+    /// The encoder reads a picture some time after it is told of it. It must
+    /// not find the next one there.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn no_picture_shows_a_later_one() {
+        let (Ok(path), Ok(out)) = (std::env::var("NVR_TEST_CARD"), std::env::var("NVR_TEST_OUT")) else { return };
+        // At the pace of a recording, for a test beside a busy card.
+        let paced = std::env::var_os("NVR_TEST_PACED").is_some();
+        let card = crate::card::Card::new(&path);
+        let (width, height) = (1366, 768);
+        let mut compositor = Compositor::new(&path, (width, height), (width, height)).unwrap();
+        let mut wrong = Vec::new();
+        for way in ["texture", "copy", "ffmpeg"] {
+            let mut encoder = match way {
+                "ffmpeg" => Encoder::FFmpeg(FFmpeg::new(&Config::default(), &card, &compositor, 60).unwrap()),
+                _ => Encoder::Own(Box::new(Nvenc::open(&Config::default(), &mut compositor, 60, way == "texture").unwrap())),
+            };
+            let mut packets = Vec::new();
+            let start = std::time::Instant::now();
+            for pts in 0..600 {
+                if paced {
+                    std::thread::sleep((start + Duration::from_micros(pts as u64 * 16_667)).saturating_duration_since(std::time::Instant::now()));
+                }
+                compositor.draw_test_pattern(pts as u64);
+                encoder.encode(Some(&mut compositor), pts, |pts, key, data| packets.push(Packet { time_us: pts * 1_000_000 / 60, pts, duration: 1, key, data: data.into() })).unwrap();
+            }
+            let file = std::path::Path::new(&out).join(format!("order-{way}.mp4"));
+            let mut writer = Writer::open(&packets[0], &encoder.params().unwrap(), 60, &[], &file, false).unwrap();
+            packets.iter().for_each(|packet| writer.video(packet).unwrap());
+            writer.finish().unwrap();
+            // One row of every picture. The bar in it is bright.
+            let decoded = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&file).args(["-vf", &format!("crop={width}:2:0:20,format=gray"), "-f", "rawvideo", "-"]).output().unwrap().stdout;
+            let rows: Vec<&[u8]> = decoded.chunks(width as usize * 2).collect();
+            assert_eq!(rows.len(), packets.len());
+            let bar = |pts: usize| pts * 8 % (width - width / 8) as usize;
+            let late: Vec<usize> = (0..rows.len()).filter(|pts| rows[*pts].iter().position(|pixel| *pixel > 110).is_none_or(|at| at.abs_diff(bar(*pts)) > 2)).collect();
+            eprintln!("{way}: {} of {} pictures show another one", late.len(), rows.len());
+            if !late.is_empty() {
+                wrong.push(way);
+            }
+        }
+        assert!(wrong.is_empty(), "wrong pictures by {wrong:?}");
+    }
+
+    /// Memory of this process in KiB.
+    fn memory() -> i64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?.parse().ok()).unwrap()
+    }
+
+    /// Memory of all cards that programs use, in MiB.
+    fn card_memory() -> i64 {
+        let told = std::process::Command::new("nvidia-smi").args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).output().unwrap();
+        String::from_utf8(told.stdout).unwrap().trim().parse().unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_hundred_sessions_leave_nothing_behind() {
+        let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
+        let mut compositor = Compositor::new(&card, (1366, 768), (1366, 768)).unwrap();
+        let mut early = (0, 0);
+        for session in 0..100 {
+            let mut nvenc = Nvenc::open(&Config::default(), &mut compositor, 60, session % 2 == 0).unwrap();
+            for pts in 0..5 {
+                compositor.draw_test_pattern(pts as u64);
+                nvenc.encode(&compositor, pts, &mut |_, _, _| ()).unwrap();
+            }
+            // Some end in the middle of their work.
+            if session % 3 == 0 {
+                nvenc.finish(&mut |_, _, _| ()).unwrap();
+            }
+            drop(nvenc);
+            if session == 10 {
+                early = (memory(), card_memory());
+            }
+        }
+        let late = (memory(), card_memory());
+        eprintln!("this process: {} to {} KiB, the card: {} to {} MiB", early.0, late.0, early.1, late.1);
+        assert!(late.0 - early.0 < 5 * 1024);
     }
 }

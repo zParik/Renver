@@ -20,6 +20,7 @@ fn main() {
         .prepend_enum_name(false)
         .derive_default(true)
         .derive_partialeq(true)
+        .no_partialeq("_?NV_ENCODE_API_FUNCTION_LIST")
         .layout_tests(false)
         .generate_comments(false)
         .generate()

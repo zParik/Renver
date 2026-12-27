@@ -325,16 +325,32 @@ unsafe fn smooth_texture() {
     }
 }
 
+/// Frees a texture and its framebuffer.
+///
+/// # Safety
+/// Both belong to the current context, and nothing uses them afterwards.
+unsafe fn free_picture((texture, framebuffer): &(u32, u32)) {
+    // SAFETY: the caller vouches for both.
+    unsafe {
+        glDeleteFramebuffers(1, framebuffer);
+        glDeleteTextures(1, texture);
+    }
+}
+
 /// Draws the planes of one output into a texture, for the encoder.
 pub struct Compositor {
     display: EglDisplay,
     context: EglContext,
     image_target: unsafe extern "C" fn(u32, EglImage),
-    texture: u32,
+    /// Textures that the pictures go to in turn, each with its framebuffer.
+    pictures: Vec<(u32, u32)>,
+    /// The one that holds the last picture.
+    current: usize,
+    /// Whether the encoder got that one, and may not have read it yet.
+    given: Cell<bool>,
     /// Holds the picture that `draw_over` lays over a frame, of this size.
     layer: u32,
     layer_size: (i32, i32),
-    framebuffer: u32,
     dst: i32,
     src: i32,
     opaque: i32,
@@ -410,10 +426,11 @@ impl Compositor {
                 display,
                 context,
                 image_target: extension(c"glEGLImageTargetTexture2DOES")?,
-                texture: 0,
+                pictures: Vec::new(),
+                current: 0,
+                given: Cell::new(false),
                 layer: 0,
                 layer_size: (0, 0),
-                framebuffer: 0,
                 dst: 0,
                 src: 0,
                 opaque: 0,
@@ -428,17 +445,7 @@ impl Compositor {
             };
 
             let (width, height) = size;
-            glGenTextures(1, &mut compositor.texture);
-            glBindTexture(GL_TEXTURE_2D, compositor.texture);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width as i32, height as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glGenFramebuffers(1, &mut compositor.framebuffer);
-            glBindFramebuffer(GL_FRAMEBUFFER, compositor.framebuffer);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.texture, 0);
-            if glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
-                return Err("cannot create capture framebuffer".to_string());
-            }
+            compositor.take_turns(1)?;
             glViewport(0, 0, width as i32, height as i32);
 
             let program = link(FRAGMENT_SHADER)?;
@@ -456,9 +463,71 @@ impl Compositor {
         }
     }
 
-    /// OpenGL name of the composited texture.
+    /// Has the pictures go to `count` textures in turn. An encoder that reads
+    /// the textures themselves does so some time after it got a picture, and
+    /// the next one must not be drawn over it meanwhile.
+    pub fn take_turns(&mut self, count: usize) -> Result<(), String> {
+        let (width, height) = self.size;
+        // The last picture stays.
+        self.pictures.rotate_left(self.current);
+        self.current = 0;
+        self.given.set(false);
+        // SAFETY: the context made current in `new` is still current on this
+        // thread. What is deleted is in no other place.
+        unsafe {
+            while self.pictures.len() > count {
+                if let Some(picture) = self.pictures.pop() {
+                    free_picture(&picture);
+                }
+            }
+            while self.pictures.len() < count {
+                let (mut texture, mut framebuffer) = (0, 0);
+                glGenTextures(1, &mut texture);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width as i32, height as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glGenFramebuffers(1, &mut framebuffer);
+                self.pictures.push((texture, framebuffer));
+                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+                if glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
+                    return Err("cannot create capture framebuffer".to_string());
+                }
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer());
+        }
+        Ok(())
+    }
+
+    /// Goes on to the next texture if the encoder may still read this one.
+    fn turn(&mut self) {
+        if self.given.take() {
+            self.current = (self.current + 1) % self.pictures.len();
+            // SAFETY: the context made current in `new` is still current on this thread.
+            unsafe { glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer()) };
+        }
+    }
+
+    /// OpenGL names of the textures that the pictures go to.
+    pub fn textures(&self) -> Vec<u32> {
+        self.pictures.iter().map(|(texture, _)| *texture).collect()
+    }
+
+    /// Which of the textures holds the last picture. The next picture goes to
+    /// another one, if there are more.
+    pub fn give(&self) -> usize {
+        self.given.set(true);
+        self.current
+    }
+
+    /// OpenGL name of the texture that holds the last picture.
     pub fn texture(&self) -> u32 {
-        self.texture
+        self.pictures[self.current].0
+    }
+
+    fn framebuffer(&self) -> u32 {
+        self.pictures[self.current].1
     }
 
     /// Size of that texture.
@@ -493,7 +562,7 @@ impl Compositor {
                 }
             };
             glUseProgram(program);
-            glBindTexture(GL_TEXTURE_2D, self.texture);
+            glBindTexture(GL_TEXTURE_2D, self.texture());
             glDisable(GL_BLEND);
             for (index, framebuffer) in framebuffers.into_iter().enumerate() {
                 let half = 1 << index;
@@ -502,7 +571,7 @@ impl Compositor {
                 glUniform1f(colors, index as f32);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer());
             glViewport(0, 0, self.size.0 as i32, self.size.1 as i32);
             glUseProgram(self.program);
             let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -537,7 +606,7 @@ impl Compositor {
                     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffers[index]);
                     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.textures[index], 0);
                     let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-                    glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+                    glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer());
                     (status != GL_FRAMEBUFFER_COMPLETE).then(|| format!("GL status {status:#x}"))
                 }
             };
@@ -631,6 +700,7 @@ impl Compositor {
     /// ones are blended with their (premultiplied) alpha.
     pub fn draw(&mut self, planes: Vec<Plane>) -> Result<(), String> {
         self.frame += 1;
+        self.turn();
         if !planes.first().is_some_and(|plane| covers(&plane.meta, self.space)) {
             // SAFETY: the context made current in `new` is still current on this thread.
             unsafe {
@@ -710,6 +780,7 @@ impl Compositor {
     /// Draws a moving test pattern instead of the screen. Used to check the
     /// encode path on machines where screen capture is not set up yet.
     pub fn draw_test_pattern(&mut self, frame: u64) {
+        self.turn();
         let (width, height) = self.size;
         let bar_width = (width / 8).max(1);
         let x = (frame * 8 % (width - bar_width).max(1) as u64) as i32;
@@ -777,8 +848,9 @@ impl Drop for Compositor {
             for target in &self.targets {
                 self.free(target);
             }
-            glDeleteFramebuffers(1, &self.framebuffer);
-            glDeleteTextures(1, &self.texture);
+            for picture in &self.pictures {
+                free_picture(picture);
+            }
             glDeleteTextures(1, &self.layer);
             eglMakeCurrent(self.display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             eglDestroyContext(self.display, self.context);
@@ -863,7 +935,7 @@ mod tests {
                 glClear(GL_COLOR_BUFFER_BIT);
             }
             glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_FRAMEBUFFER, compositor.framebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, compositor.framebuffer());
             glViewport(0, 0, compositor.size.0 as i32, compositor.size.1 as i32);
             glDeleteFramebuffers(1, &framebuffer);
         }
@@ -905,7 +977,7 @@ mod tests {
         let known = Card::new(&card);
         let size = video_size(screen, known.is_integrated());
         let mut compositor = Compositor::new(&card, screen, size).unwrap();
-        let mut encoder = Encoder::new(&Config::default(), &known, &compositor, fps).unwrap();
+        let mut encoder = Encoder::new(&Config::default(), &known, &mut compositor, fps).unwrap();
 
         const XR24: u32 = u32::from_le_bytes(*b"XR24");
         const AR24: u32 = u32::from_le_bytes(*b"AR24");

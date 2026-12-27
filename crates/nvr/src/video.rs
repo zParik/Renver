@@ -118,7 +118,7 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     let size = video_size((width, height), known.is_integrated());
     // The order matters: the encoder goes before the OpenGL context does.
     let mut compositor = Compositor::new(&card, (width, height), size)?;
-    let mut encoder = Encoder::new(config, &known, &compositor, fps)?;
+    let mut encoder = Encoder::new(config, &known, &mut compositor, fps)?;
 
     let info = VideoInfo {
         params: encoder.params()?,
