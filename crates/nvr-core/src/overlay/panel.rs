@@ -1625,7 +1625,9 @@ impl Panel {
     /// chosen it says why, and nothing else.
     fn compose_languages(&self, sketch: &mut Sketch) {
         let Some(icon) = sketch.scene.stop(Stop::Language) else { return };
-        let below = |width: f32, rows: usize| Rect::new(icon.right() - width, icon.bottom() + 6.0, width, rows as f32 * CONTROL + 12.0);
+        // The icon stands where the words of the buttons leave it. The list
+        // takes whole units, or its edges would be soft.
+        let below = |width: f32, rows: usize| Rect::new(icon.right().round() - width.ceil(), icon.bottom() + 6.0, width.ceil(), rows as f32 * CONTROL + 12.0);
         if let Some(why) = self.language_hint() {
             let list = below(self.fonts.width(Face::Regular, 13.0, why) + 40.0, 1);
             sketch.open_list(list, Control::Languages, Vec::new());

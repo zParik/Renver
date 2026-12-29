@@ -112,35 +112,40 @@ pub(super) fn walks(texts: &'static Texts, config: &Config, daemon: fn(bool) -> 
     ]
 }
 
+/// The print of each walk at a scale of 1.0 and of 1.5, as `print` makes it.
+fn prints_of(walks: Vec<(&'static str, Panel)>, print: impl Fn(&mut Panel, f32) -> u64) -> Vec<(&'static str, u64, u64)> {
+    walks.into_iter().map(|(name, mut panel)| (name, print(&mut panel, 1.0), print(&mut panel, 1.5))).collect()
+}
+
 /// Holds each walk at a scale of 1.0 and of 1.5 to its print in `prints`, but
 /// for the icon for the languages and its list.
 pub(super) fn check_prints(mut walks: Vec<(&'static str, Panel)>, prints: &[(&str, u64, u64)]) {
     walks.retain(|(name, _)| *name != "languages");
-    let print = |panel: &mut Panel, scale: f32| {
+    let found = prints_of(walks, |panel, scale| {
         let (width, _, mut pixels, _) = painted(panel, scale);
         black_out_icon(panel, scale, width, &mut pixels);
         print_of(&pixels)
-    };
-    let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(&mut panel, 1.0), print(&mut panel, 1.5))).collect();
+    });
     assert_eq!(found, prints, "{found:#x?}");
 }
 
 /// Holds the walks that `prints` names to their prints with the icon.
 pub(super) fn check_icon_prints(mut walks: Vec<(&'static str, Panel)>, prints: &[(&str, u64, u64)]) {
     walks.retain(|(name, _)| prints.iter().any(|(held, ..)| held == name));
-    let print = |panel: &mut Panel, scale: f32| print_of(&painted(panel, scale).2);
-    let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(&mut panel, 1.0), print(&mut panel, 1.5))).collect();
+    let found = prints_of(walks, |panel, scale| print_of(&painted(panel, scale).2));
     assert_eq!(found, prints, "{found:#x?}");
 }
 
 /// True when `text` holds a letter that no entry of the pseudo language can have put there.
-fn written_in_code(text: &str) -> bool {
+/// The open list of languages names each one in its own words: `own_names`.
+fn written_in_code(text: &str, own_names: bool) -> bool {
     // The keys of the sample carry their letters in every language.
     if ["Q", "W", "E"].contains(&text) {
         return false;
     }
     let same = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"];
-    let rest = same.into_iter().chain(Lang::ALL.iter().map(|lang| lang.own_name())).fold(text.to_string(), |rest, same| rest.replace(same, ""));
+    let names = Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name());
+    let rest = same.into_iter().chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
 }
 
@@ -174,7 +179,7 @@ pub(super) fn without_words(info: Info) -> Daemon {
 pub(super) fn check_words_of_walks(quiet: fn(bool) -> Daemon) {
     for (name, panel) in walks(Texts::pseudo(), &quiet_config(), quiet) {
         for text in texts(&panel) {
-            assert!(!written_in_code(&text), "{name}: {text:?}");
+            assert!(!written_in_code(&text, name == "languages"), "{name}: {text:?}");
         }
     }
 }
@@ -209,7 +214,7 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
             }
             if std::ptr::eq(words, Texts::pseudo()) {
                 for text in &texts {
-                    assert!(!written_in_code(text), "{name}: {text:?}");
+                    assert!(!written_in_code(text, false), "{name}: {text:?}");
                 }
             }
         }
@@ -221,9 +226,9 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     let sources: [(&str, &[Text], &[Text]); 5] = [
         ("window", &[Text::RecordsWindow], &[Text::RecordsPickedWindow, Text::StopCapturing, Text::StopDetecting]),
         ("waiting", &[Text::RecordsBlackUntilWindow], &[Text::RecordsBlackUntilPicture]),
-        ("screen", &[Text::RecordsScreen], &[Text::RecordsScreen]),
-        ("no_window", &[Text::ScreenAsNoWindow], &[Text::ScreenAsNoWindow]),
-        ("unsupported", &[Text::ScreenAsUnsupported], &[Text::ScreenAsUnsupported]),
+        ("screen", &[Text::RecordsScreen], &[Text::RecordsScreen, Text::StopCapturing]),
+        ("no_window", &[Text::ScreenAsNoWindow], &[Text::ScreenAsNoWindow, Text::StopCapturing]),
+        ("unsupported", &[Text::ScreenAsUnsupported], &[Text::ScreenAsUnsupported, Text::StopCapturing]),
     ];
     for (source, alone, picked) in sources {
         check(source, true, &|info| info.source = Some(source.to_string()), &same, &says(alone));
@@ -273,7 +278,7 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
 
     // The page with more options.
     for (on, about) in [(false, &[Text::NotificationsKeptOut]), (true, &[Text::NotificationsLetIn])] {
-        check("notifications", true, &|info| info.notifications = true, &|panel| (panel.more, panel.config.notifications_in_clips) = (true, on), &says(about));
+        check(&format!("notifications, let in: {on}"), true, &|info| info.notifications = true, &|panel| (panel.more, panel.config.notifications_in_clips) = (true, on), &says(about));
     }
     check("no phrase is listened for", true, &|info| info.voice_problem = Some("1234".to_string()), &|panel| (panel.more, panel.config.voice_clip) = (true, true), &|texts| vec![texts.get(Text::Experimental).to_string(), "1234.".to_string()]);
     let secs = |texts: &'static Texts, text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
@@ -291,7 +296,8 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     ];
     for (phrase, button, lines) in phrases {
         let shown = |texts: &'static Texts| [vec![texts.get(button).to_string()], lines(texts)].concat();
-        check("the phrase", true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase.clone()), &shown);
+        let name = format!("the phrase, {phrase:?} with {button:?}");
+        check(&name, true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase.clone()), &shown);
     }
 
     // What stands beside the button that saves a clip.
@@ -318,7 +324,7 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
             panel.config.set_key(action, Combo::new(alt, "7").ok().as_ref());
             press(panel, if action == Action::Save { Action::Overlay } else { Action::Save }, alt, "7");
         };
-        check("a key that is taken", true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", "ALT+7")])]);
+        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", "ALT+7")])]);
     }
 }
 
@@ -421,11 +427,13 @@ pub(super) fn check_no_list_before_the_daemon_answers(daemon: Daemon) {
 }
 
 pub(super) fn check_the_language_keeps_what_waits(daemon: Daemon) {
-    let mut panel = over(daemon, Lang::En);
+    // A German system, so that choosing English changes the texts.
+    let mut panel = over(daemon, Lang::De);
     click(&mut panel, Control::Codec(1));
     assert!(panel.staged, "a recording runs");
     click(&mut panel, Control::Languages);
     assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!(panel.lang(), Lang::ALL[0]);
     assert!(panel.staged && panel.config.codec != panel.applied.codec);
     let written = panel.to_write(Scope::InPlace);
     assert_eq!((written.language.as_str(), &written.codec), (Lang::ALL[0].code(), &panel.applied.codec), "the staged codec is not written with it");
@@ -451,16 +459,23 @@ pub(super) fn check_the_icon_is_on_both_pages(daemon: Daemon) {
 }
 
 pub(super) fn check_the_list_stays_inside_the_panel(daemon: Daemon) {
-    let mut panel = over(daemon, Lang::En);
-    let (height, icon) = (panel.scene.height, panel.scene.hit_of(Control::Languages).unwrap());
-    click(&mut panel, Control::Languages);
-    assert_eq!(panel.scene.height, height, "nothing moves");
-    let list = panel.scene.items.iter().find_map(|item| if let Item::List { rect } = item { Some(*rect) } else { None }).unwrap();
-    assert_eq!((list.y, list.right()), (icon.bottom() + 6.0, icon.right()));
-    assert!(list.x >= PAD && list.bottom() <= height - PAD, "{list:?}");
-    for row in 0..=Lang::ALL.len() {
-        let rect = panel.scene.hit_of(Control::Language(row)).unwrap();
-        assert!(rect.x >= list.x && rect.right() <= list.right() && rect.y >= list.y && rect.bottom() <= list.bottom(), "{row}: {rect:?}");
+    let Daemon::Running(info) = daemon else { unreachable!() };
+    // With the languages to choose, and with the word why there are none.
+    for language in [true, false] {
+        let mut panel = over(Daemon::Running(Info { language, ..info.clone() }), Lang::En);
+        let (height, icon) = (panel.scene.height, panel.scene.hit_of(Control::Languages).unwrap());
+        click(&mut panel, Control::Languages);
+        assert_eq!(panel.scene.height, height, "nothing moves");
+        let list = panel.scene.items.iter().find_map(|item| if let Item::List { rect } = item { Some(*rect) } else { None }).unwrap();
+        assert_eq!(list.y, icon.bottom() + 6.0);
+        // Both edges on whole units, so that they are sharp.
+        assert_eq!((list.x.fract(), list.right().fract()), (0.0, 0.0), "{list:?}");
+        assert!((list.right() - icon.right()).abs() <= 1.0, "{list:?} under {icon:?}");
+        assert!(list.x >= PAD && list.bottom() <= height - PAD, "{list:?}");
+        for row in (0..=Lang::ALL.len()).filter(|_| language) {
+            let rect = panel.scene.hit_of(Control::Language(row)).unwrap();
+            assert!(rect.x >= list.x && rect.right() <= list.right() && rect.y >= list.y && rect.bottom() <= list.bottom(), "{row}: {rect:?}");
+        }
     }
 }
 
@@ -497,16 +512,22 @@ pub(super) fn check_the_list_ends_the_wait_for_a_key(daemon: Daemon) {
     // Esc closes the list now, and is no answer to the wait.
     assert_eq!(strike(&mut panel, Key::Escape), []);
     assert!(!lists_languages(&panel) && panel.config == before);
+    // A language chosen after the wait changes that and no key.
+    click(&mut panel, Control::Languages);
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert!(!panel.captures_keys());
+    assert_eq!(panel.config, Config { language: Lang::ALL[0].code().to_string(), ..before });
 }
 
 pub(super) fn check_the_list_leaves_the_phrase(daemon: Daemon) {
-    let mut panel = over(daemon, Lang::En);
+    let mut panel = over(daemon, Lang::De);
     click(&mut panel, Control::More);
     click(&mut panel, Control::Voice(true));
     let phrase = Spoken::Recording(Step::Speak { take: 1 });
     panel.set_phrase(phrase.clone());
     assert_eq!(click(&mut panel, Control::Languages), []);
     assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)], "and no word to stop");
+    assert_eq!(panel.lang(), Lang::ALL[0]);
     assert!(panel.more && panel.phrase == phrase);
 }
 
