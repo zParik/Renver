@@ -14,6 +14,30 @@ Copyright: The Archivo Project Authors
 License: OFL-1.1
  The text is in the file itself. The font is inside nvr.
 
+Files: /usr/share/doc/renver/NotoSans-OFL.txt
+Copyright: 2022 The Noto Project Authors
+License: OFL-1.1
+ The text is in the file itself. Noto Sans is inside nvr for the Cyrillic
+ letters. It comes from the release NotoSans-v2.015 of
+ https://github.com/notofonts/latin-greek-cyrillic and was cut down to those
+ letters with pyftsubset of fonttools.
+
+Files: /usr/share/doc/renver/NotoSansArabic-OFL.txt
+Copyright: 2022 The Noto Project Authors
+License: OFL-1.1
+ The text is in the file itself. Noto Sans Arabic is inside nvr for the Arabic
+ letters. It comes from the release NotoSansArabic-v2.013 of
+ https://github.com/notofonts/arabic and was cut down to those letters with
+ pyftsubset of fonttools.
+
+Files: /usr/share/doc/renver/NotoSansCJK-OFL.txt
+Copyright: 2014-2021 Adobe
+License: OFL-1.1
+ The text is in the file itself. Noto Sans CJK SC, JP and KR are inside nvr for
+ Chinese, Japanese and Korean. They come from the release Sans2.004 of
+ https://github.com/notofonts/noto-cjk and were cut down to the characters of
+ one national standard each with pyftsubset of fonttools.
+
 Files: /usr/share/doc/renver/FFmpeg-LGPL-2.1.txt
 Copyright: 2000-2026 the FFmpeg developers
 License: LGPL-2.1-or-later

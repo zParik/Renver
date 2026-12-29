@@ -29,6 +29,22 @@ with the GCC Runtime Library Exception 3.1.
 The text in the settings panel is set in Archivo, under the SIL Open Font
 License 1.1, which is in Archivo-OFL.txt.
 
+Its Cyrillic letters are from Noto Sans, under the SIL Open Font License 1.1,
+which is in NotoSans-OFL.txt. The font comes from the release NotoSans-v2.015 of
+https://github.com/notofonts/latin-greek-cyrillic and was cut down to those
+letters with pyftsubset of fonttools.
+
+Its Arabic letters are from Noto Sans Arabic, under the SIL Open Font License
+1.1, which is in NotoSansArabic-OFL.txt. The font comes from the release
+NotoSansArabic-v2.013 of https://github.com/notofonts/arabic and was cut down to
+those letters with pyftsubset of fonttools.
+
+Its Chinese, Japanese and Korean characters are from Noto Sans CJK SC, JP and
+KR, under the SIL Open Font License 1.1, which is in NotoSansCJK-OFL.txt. The
+fonts come from the release Sans2.004 of https://github.com/notofonts/noto-cjk
+and were cut down to the characters of one national standard each with
+pyftsubset of fonttools.
+
 Rust-crates.txt has the licences of the Rust libraries inside renver.exe,
 Rust-library.html those of Rust's own library, and MinGW-w64-runtime.txt those of
 the MinGW-w64 runtime.

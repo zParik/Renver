@@ -52,7 +52,7 @@ files=$work/renver
 install -Dm755 -s -t "$files/usr/bin" "$programs/nvr" "$programs/nvr-kms-helper"
 cp -r packaging/share "$files/usr/share"
 install -Dm644 packaging/debian/renver.desktop -t "$files/etc/xdg/autostart"
-install -Dm644 -t "$files/usr/share/doc/renver" README.md crates/nvr-core/assets/Archivo-OFL.txt packaging/debian/copyright
+install -Dm644 -t "$files/usr/share/doc/renver" README.md crates/nvr-core/assets/Archivo-OFL.txt crates/nvr-core/assets/NotoSans-OFL.txt crates/nvr-core/assets/NotoSansArabic-OFL.txt crates/nvr-core/assets/NotoSansCJK-OFL.txt packaging/debian/copyright
 cp "$ffmpeg/LICENSE.txt" "$files/usr/share/doc/renver/FFmpeg-LGPL-2.1.txt"
 pack renver
 
@@ -64,7 +64,7 @@ pack renver-input-helper
 name=renver-$version-x86_64-linux
 mkdir "$work/$name"
 install -m755 -s -t "$work/$name" "$programs/nvr" "$programs/nvr-kms-helper" "$programs/nvr-input-helper"
-install -m644 -t "$work/$name" README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt packaging/debian/copyright
+install -m644 -t "$work/$name" README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt crates/nvr-core/assets/NotoSans-OFL.txt crates/nvr-core/assets/NotoSansArabic-OFL.txt crates/nvr-core/assets/NotoSansCJK-OFL.txt packaging/debian/copyright
 install -m644 "$ffmpeg/LICENSE.txt" "$work/$name/FFmpeg-LGPL-2.1.txt"
 cp -r packaging/share "$work/$name/share"
 chmod -R u=rwX,go=rX "$work/$name"

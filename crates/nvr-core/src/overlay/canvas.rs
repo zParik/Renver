@@ -81,6 +81,39 @@ pub enum Face {
     Wordmark,
 }
 
+/// The writing systems that Archivo has no letters for. Cut-down Noto fonts,
+/// made by `packaging/fonts.sh`, ship inside the program for them.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Cyrillic,
+    Chinese,
+    Japanese,
+    Korean,
+    Arabic,
+}
+
+#[cfg(test)]
+impl Family {
+    /// The font that stands for `face`. Noto Sans CJK has no semi-bold, so
+    /// its medium stands for that one.
+    pub fn bytes(self, face: Face) -> &'static [u8] {
+        let regular = face == Face::Regular;
+        match self {
+            Self::Cyrillic if regular => include_bytes!("../../assets/NotoSans-Cyrillic-Regular.ttf"),
+            Self::Cyrillic => include_bytes!("../../assets/NotoSans-Cyrillic-SemiBold.ttf"),
+            Self::Chinese if regular => include_bytes!("../../assets/NotoSansSC-Regular.otf"),
+            Self::Chinese => include_bytes!("../../assets/NotoSansSC-Medium.otf"),
+            Self::Japanese if regular => include_bytes!("../../assets/NotoSansJP-Regular.otf"),
+            Self::Japanese => include_bytes!("../../assets/NotoSansJP-Medium.otf"),
+            Self::Korean if regular => include_bytes!("../../assets/NotoSansKR-Regular.otf"),
+            Self::Korean => include_bytes!("../../assets/NotoSansKR-Medium.otf"),
+            Self::Arabic if regular => include_bytes!("../../assets/NotoSansArabic-Regular.ttf"),
+            Self::Arabic => include_bytes!("../../assets/NotoSansArabic-SemiBold.ttf"),
+        }
+    }
+}
+
 /// Added to every space, the no-break one too, as a share of the font size.
 /// Archivo's own space is so narrow that at the panel's sizes, where letters
 /// start on whole pixels, words run together.
@@ -528,6 +561,24 @@ mod tests {
         let horse = Stencil::horse();
         assert!((1.5..1.8).contains(&horse.aspect()), "the horse is wider than tall");
         assert_eq!(Stencil::translate().aspect(), 1.0);
+    }
+
+    #[test]
+    fn the_built_in_fonts_are_read_and_small() {
+        for (family, sample, most) in [
+            (Family::Cyrillic, 'Я', 40_000),
+            (Family::Chinese, '录', 900_000),
+            (Family::Japanese, 'あ', 800_000),
+            (Family::Korean, '한', 400_000),
+            (Family::Arabic, 'ب', 250_000),
+        ] {
+            for face in [Face::Regular, Face::SemiBold] {
+                let bytes = family.bytes(face);
+                assert!(bytes.len() <= most, "{family:?} {face:?}: {}", bytes.len());
+                let font = Font::from_bytes(bytes, FontSettings::default()).unwrap();
+                assert_ne!(font.lookup_glyph_index(sample), 0, "{family:?} {face:?}");
+            }
+        }
     }
 
     #[test]
