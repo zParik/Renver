@@ -7,20 +7,24 @@
 # - A clip is a "剪辑", Steam's word, counted with "个". To save one is "保存", and
 #   "保存" is used for nothing else but the settings. A clip that is saved by
 #   mistake is "误存".
-# - To record is "录制", also for one window. The status is "正在录制". What gets
-#   into a video or onto a track is "录进" or "录到".
+# - To record is "录制", also for one window. The status is "正在录制"
+#   or "未在录制". What gets into a video or onto a track is "录进" or "录到".
 # - The buffer is the "缓冲区", and it is "清空" (cleared) or "保留" (kept). "缓存",
 #   as OBS says, would read as the cache that one clears to free space.
 # - The voice phrase is the "口令". It is "录入", as a phone says of a fingerprint,
 #   and never "录制". A take of it is a "遍" ("第 2 遍"), and one that did not count
 #   is "无效". Renver "识别" the phrase (recognises, not hears).
-# - The picked window is the "所选窗口". Its button says "不再录制此窗口", and the
-#   one that ends a recording "停止录制", so that the two cannot be mixed up.
-#   Detecting a window is told by what it does: "自动录制".
+# - The picked window is the "所选窗口". Its button says "取消选择此窗口", and the
+#   one that ends a recording "停止录制", so that the two cannot be mixed up. It
+#   does not say "不再录制", since a window that is detected is recorded again when
+#   it next opens. Detecting is told by what it does: "自动录制". Its two buttons
+#   begin with "以后" (from now on), since they change nothing that runs, and
+#   "下次" would mean one time only.
 # - A hotkey is a "快捷键", a key of the keyboard a "按键", the input overlay
 #   "按键显示", the daemon the "守护进程", the usual word on Linux. A display is
 #   a "显示器", and what a video shows the "画面".
-# - The track of all other programs is "其他应用", since "后台" names no source.
+# - The track of all other programs is "其他程序", since "后台" names no source and
+#   "应用" is the button that applies changes.
 #
 # A space stands between Chinese characters and Latin letters or digits, as in
 # the Steam client, and none beside a full-width sign. It is a no-break space
@@ -52,7 +56,7 @@ memory_gb = "约占 {n} GB 内存"
 all_the_time = "始终"
 during_games = "玩游戏时"
 track_game = "游戏"
-track_background = "其他应用"
+track_background = "其他程序"
 track_mic = "麦克风"
 set_by_always = "已由 --always 设定"
 restart_daemon_to_change = "重启守护进程后可更改"
@@ -68,7 +72,7 @@ warn_restarts_length = "应用后会清空缓冲区中 {length}的内容，并�
 warn_restarts = "应用后会清空缓冲区，并重新开始录制。要保留其中的内容，请先保存剪辑。"
 warn_mode_waits = "此更改尚未应用。应用时不会清空缓冲区。"
 warn_idle = "这些设置尚未应用。当前没有在录制，因此不会丢失任何内容。"
-idle = "空闲"
+idle = "未在录制"
 daemon_not_running = "守护进程未运行"
 how_to_start_daemon = "启动命令：nvr daemon。设置会立即保存，并在守护进程启动后生效。"
 recording = "正在录制"
@@ -95,10 +99,10 @@ record = "录制模式"
 display = "显示器"
 choose_a_display = "选择显示器"
 this_window = "此窗口"
-stop_capturing = "不再录制此窗口"
+stop_capturing = "取消选择此窗口"
 capture_until_it_closes = "录制到窗口关闭"
-stop_detecting = "取消自动录制"
-detect_next_time = "下次打开时自动录制"
+stop_detecting = "以后不再自动录制"
+detect_next_time = "以后打开时自动录制"
 buffer_length = "缓冲区时长"
 frame_rate = "帧率"
 bitrate_label = "码率"
@@ -122,7 +126,7 @@ gpu_or_cpu = "GPU 更快，还能减轻 CPU 负担，但画质较差。"
 original = "原始剪辑"
 keep = "保留"
 discard = "删除"
-press_keys = "请按快捷键"
+press_keys = "按下新快捷键"
 no_key = "未设置"
 short_and_medium = "短/中剪辑时长"
 after_a_clip = "保存剪辑后"
@@ -143,7 +147,7 @@ phrase_kept = "口令已录入，时长 {secs} 秒。"
 cancel = "取消"
 take_ready = "第 {take} 遍，共 {takes} 遍。请准备。"
 take_refused = "上一遍无效：{why}。"
-take_speak = "第 {take} 遍，共 {takes} 遍。请现在说出口令。"
+take_speak = "第 {take} 遍，共 {takes} 遍。现在请说出口令。"
 phrase_recorded = "口令已录入。"
 notifications = "通知"
 keep_out = "不录进视频"
@@ -154,15 +158,15 @@ clip_by_voice = "语音保存剪辑"
 say_your_phrase = "说出口令即可保存剪辑。Renver 在录制视频期间会使用麦克风识别口令。"
 experimental = "实验性功能"
 phrase = "语音口令"
-strictness = "识别严格度"
+strictness = "识别严格程度"
 strict = "严格"
 normal = "标准"
 loose = "宽松"
-strict_or_loose = "选“严格”，误存的剪辑更少；选“宽松”，口令更容易识别成功。"
+strict_or_loose = "严格模式下误存的剪辑更少，宽松模式下口令更容易被识别。"
 goes_into = "按键显示方式"
 the_picture = "合成到视频"
 a_file_of_its_own = "存为单独文件"
-color_turns_on_custom = "选择颜色后会启用“自定义”主题。配置文件中还可以设置其他任意颜色。"
+color_turns_on_custom = "选择颜色后会启用自定义主题。配置文件中还可以设置其他任意颜色。"
 key_cannot_be_used = "此按键不能用作快捷键。"
 key_needs_a_modifier = "请加上 CTRL、ALT 或 SUPER，或者改用功能键。"
 key_is_save = "{combo} 已是保存剪辑的快捷键。"
