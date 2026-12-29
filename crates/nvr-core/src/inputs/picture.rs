@@ -321,6 +321,18 @@ mod tests {
         pixels.iter().map(|pixel| *pixel != 0).collect()
     }
 
+    /// A number for a picture: FNV-1a over the bytes of its pixels.
+    fn print_of(pixels: &[u32]) -> u64 {
+        pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |print, byte| (print ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    #[test]
+    fn the_key_picture_is_painted_as_before() {
+        const PRINTS: [u64; 2] = [0x5c99_6c99_2b03_e2fc, 0xa5fa_9971_7bf8_e344];
+        let found = [0, 0b1011].map(|state| print_of(&painted(1080, state, Colors::STANDARD)));
+        assert_eq!(found, PRINTS, "{found:#x?}");
+    }
+
     #[test]
     fn every_shape_is_inside_the_overlay_and_apart_from_the_others() {
         let (width, height) = built_in_size(1080);

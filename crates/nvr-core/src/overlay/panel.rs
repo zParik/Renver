@@ -3504,19 +3504,24 @@ mod tests {
         assert_eq!(panel.source_note(), None);
     }
 
+    /// The colours of a painted frame over a stand-in for a game: a slow
+    /// gradient, seen through what the panel leaves.
+    fn over_game(width: usize, height: usize, pixels: &[u32]) -> impl Iterator<Item = [u8; 3]> {
+        pixels.iter().enumerate().map(move |(index, pixel)| {
+            let (x, y) = (index % width, index / width);
+            let game = [90 + 120 * x / width, 110 + 60 * y / height, 150 - 70 * x / width];
+            let rest = 255 - (pixel >> 24) as usize;
+            std::array::from_fn(|at| ((pixel >> [16, 8, 0][at] & 0xff) as usize + game[at] * rest / 255) as u8)
+        })
+    }
+
     /// Writes a painted frame as a PPM picture into the folder named by
     /// `NVR_PANEL_SHOTS`, for looking at the panel without a display.
     fn shot(name: &str, panel: &mut Panel, scale: f32) {
         let Some(folder) = std::env::var_os("NVR_PANEL_SHOTS") else { return };
         let (width, height, pixels, _) = painted(panel, scale);
         let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
-        for (index, pixel) in pixels.iter().enumerate() {
-            // The game: a slow gradient, seen through what the panel leaves.
-            let (x, y) = (index % width, index / width);
-            let game = [90 + 120 * x / width, 110 + 60 * y / height, 150 - 70 * x / width];
-            let rest = 255 - (pixel >> 24) as usize;
-            data.extend([16, 8, 0].iter().zip(game).map(|(shift, under)| ((pixel >> shift & 0xff) as usize + under * rest / 255) as u8));
-        }
+        data.extend(over_game(width, height, &pixels).flatten());
         std::fs::write(std::path::Path::new(&folder).join(format!("{name}.ppm")), data).unwrap();
     }
 
@@ -3560,6 +3565,118 @@ mod tests {
 
     fn texts(panel: &Panel) -> Vec<String> {
         panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
+    }
+
+    /// A number for a frame: FNV-1a over the bytes of its pixels.
+    fn print_of(pixels: &[u32]) -> u64 {
+        pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |print, byte| (print ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// A round icon button will stand in the top row, left of "More options".
+    /// Its place, a little grown, is painted black and so left out of the print.
+    /// Returns what was painted there.
+    fn black_out_icon(panel: &Panel, scale: f32, width: usize, pixels: &mut [u32]) -> Vec<u32> {
+        let more = panel.scene.hit_of(Control::More).unwrap();
+        let (left, top) = (more.x - 10.0 - CONTROL - 4.0, more.y - 4.0);
+        let (fit, origin) = panel.placement();
+        let across = |x: f32| (origin.0 + x * fit) * scale;
+        let down = |y: f32| (origin.1 + y * fit) * scale;
+        let columns = across(left).floor() as usize..across(left + CONTROL + 8.0).ceil() as usize;
+        let mut covered = Vec::new();
+        for y in down(top).floor() as usize..down(top + CONTROL + 8.0).ceil() as usize {
+            for pixel in &mut pixels[y * width..][columns.clone()] {
+                covered.push(std::mem::replace(pixel, 0xff00_0000));
+            }
+        }
+        covered
+    }
+
+    /// Panels in the states whose pictures are held, over `daemon`, which says
+    /// whether it records.
+    fn walks(daemon: fn(bool) -> Daemon) -> Vec<(&'static str, Panel)> {
+        let over = |daemon: Daemon| {
+            let mut panel = Panel::new(Config::default());
+            panel.resize(1920.0, 1080.0);
+            panel.set_daemon(daemon);
+            panel
+        };
+        // While it records, with something else to say.
+        let says = |change: &dyn Fn(&mut Info)| {
+            let Daemon::Running(mut info) = daemon(true) else { unreachable!() };
+            change(&mut info);
+            over(Daemon::Running(info))
+        };
+        let pressed = |mut panel: Panel, control: Control| {
+            click(&mut panel, control);
+            panel
+        };
+        let old = || Daemon::Running(Info::default());
+        let more = || pressed(over(daemon(true)), Control::More);
+        let mut phrase = pressed(more(), Control::Voice(true));
+        phrase.set_phrase(Spoken::Recording(Step::Speak { take: 1 }));
+        let displays = says(&|info| {
+            info.record = Some("always".to_string());
+            info.displays = [("HDMI-A-3", "LC27G5xT"), ("eDP-1", "Built-in screen")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() }).to_vec();
+        });
+        vec![
+            ("recording", over(daemon(true))),
+            ("idle", over(daemon(false))),
+            ("no daemon", over(Daemon::NotRunning)),
+            ("old daemon", over(old())),
+            ("more", more()),
+            ("more old daemon", pressed(over(old()), Control::More)),
+            ("staged", pressed(over(daemon(true)), Control::Codec(1))),
+            ("copies", says(&|info| info.copies = 3)),
+            ("key waits", pressed(over(daemon(true)), Control::Key(Action::Save))),
+            ("phrase", phrase),
+            ("compress", pressed(over(daemon(true)), Control::Compress(true))),
+            ("film", says(&|info| info.film = Some(Some(75)))),
+            ("displays", pressed(displays, Control::Displays)),
+        ]
+    }
+
+    /// The print of each walk at a scale of 1.0 and of 1.5.
+    const PRINTS: [(&str, u64, u64); 13] = [
+        ("recording", 0xe0fd_ad7f_3f14_bf1d, 0x923b_e21d_3264_ddb0),
+        ("idle", 0x3d7d_d5c7_32f0_0c62, 0xe68f_7f4f_623e_428c),
+        ("no daemon", 0x6288_0b30_ebb5_a056, 0xce98_730f_494e_c2b4),
+        ("old daemon", 0xf9e4_8460_fc68_8ad3, 0xcc78_b731_6c58_a0fc),
+        ("more", 0x6a29_dc4d_0b65_1304, 0xa9b5_4b30_b884_d1f9),
+        ("more old daemon", 0x3710_86a5_eb86_c140, 0xeccb_ca36_33ab_4bcb),
+        ("staged", 0xbc7e_dbf9_00ff_606c, 0x655e_426a_1b48_eb32),
+        ("copies", 0xbad4_48fd_16ea_cc2a, 0x628f_335c_a067_2064),
+        ("key waits", 0x53a7_c009_eded_5103, 0x684f_1711_b085_c7e5),
+        ("phrase", 0xf3e5_5b9c_2f32_d333, 0xe56d_01a4_1a3d_0cad),
+        ("compress", 0x2e6a_37c5_89df_63d9, 0x0632_90fe_65c8_beed),
+        ("film", 0xee66_bd39_b836_d14c, 0x4f43_9be8_1b4b_3687),
+        ("displays", 0x4ace_f3a6_c278_4393, 0xf596_de37_1a0d_f33c),
+    ];
+
+    #[test]
+    fn the_english_panel_is_painted_as_before() {
+        let print = |name: &str, panel: &mut Panel, scale: f32| {
+            let (width, _, mut pixels, _) = painted(panel, scale);
+            let covered = black_out_icon(panel, scale, width, &mut pixels);
+            assert!(covered.windows(2).all(|pair| pair[0] == pair[1]), "{name}: something is drawn where the icon will stand, at {scale}");
+            print_of(&pixels)
+        };
+        let found: Vec<(&str, u64, u64)> = walks(running).into_iter().map(|(name, mut panel)| (name, print(name, &mut panel, 1.0), print(name, &mut panel, 1.5))).collect();
+        assert_eq!(found, PRINTS, "{found:#x?}");
+    }
+
+    /// Writes every walk as a PNG picture into the folder named by
+    /// `RENVER_PICTURES`.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn pictures() {
+        let Some(folder) = std::env::var_os("RENVER_PICTURES") else { return };
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, mut panel) in walks(running) {
+            let (width, height, pixels, _) = painted(&mut panel, 1.0);
+            let pixels = over_game(width, height, &pixels).flat_map(|[red, green, blue]| [red, green, blue, 255]).collect();
+            let picture = crate::png::Picture { width, height, stride: width * 4, order: crate::png::Order::Rgba, pixels };
+            crate::png::write(&picture, &std::path::Path::new(&folder).join(format!("en-{name}.png"))).unwrap();
+        }
     }
 
     /// The pills and rings drawn right on a control.
