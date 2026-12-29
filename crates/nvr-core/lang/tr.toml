@@ -3,12 +3,15 @@
 #
 # The player is addressed with "siz" as in the Steam client, while buttons are
 # short imperatives ("Kapat"). "Kaydetmek" means both to save and to record, so
-# here it is only used for saving. Recording is "kayıt" and "kayda almak". No
-# suffix is written on a word in braces, because it would have to follow the
+# here it is only used for saving. Recording is "kayıt" and "kayda almak".
+# Picking a window to record is "yakalamak", as in OBS.
+#
+# No suffix is written on a word in braces, because it would have to follow the
 # sound of a value that is not known. "Daemon" gets no suffix either: players do
 # not agree on how to say it. The overlay is a "gösterge", a phrase a "sesli
-# komut". Strict and loose are a low and a high "hassasiyet", the word that
-# players know from microphones.
+# komut", and a take of it a "tekrar", because all of them are needed. Strict and
+# loose are a low and a high "hassasiyet", the word that players know from
+# microphones.
 
 decimal = ","
 
@@ -34,7 +37,7 @@ memory_gb = "yaklaşık {n} GB RAM"
 all_the_time = "Her zaman"
 during_games = "Oyun oynarken"
 track_game = "Oyun"
-track_background = "Diğerleri"
+track_background = "Arka plan"
 track_mic = "Mikrofon"
 set_by_always = "--always ile ayarlandı"
 restart_daemon_to_change = "Bunu değiştirmek için daemon yeniden başlatılmalı"
@@ -43,7 +46,7 @@ key_reader_missing = "Tuş okuma bileşeni kurulu değil"
 ffmpeg_missing = "ffmpeg.exe veya ffprobe.exe eksik"
 start_daemon_to_use = "Bunu kullanmak için daemon başlatılmalı"
 hyprland_only = "Yalnızca Hyprland üzerinde çalışır"
-no_window_to_capture = "Kayda alınacak başka pencere yok"
+no_window_to_capture = "Yakalanacak başka pencere yok"
 warn_stops_length = "Değişiklikleri uygularsanız bir oyun başlayana kadar kayıt durur ve arabellek ({length}) temizlenir. İçindekileri kaybetmemek için önce bir klip kaydedin."
 warn_stops = "Değişiklikleri uygularsanız bir oyun başlayana kadar kayıt durur ve arabellek temizlenir. İçindekileri kaybetmemek için önce bir klip kaydedin."
 warn_restarts_length = "Değişiklikleri uygularsanız kayıt yeniden başlar ve arabellek ({length}) temizlenir. İçindekileri kaybetmemek için önce bir klip kaydedin."
@@ -78,9 +81,9 @@ display = "Ekran"
 choose_a_display = "Ekran seç"
 this_window = "Bu pencere"
 stop_capturing = "Pencere seçimini kaldır"
-capture_until_it_closes = "Kapanana dek kayda al"
+capture_until_it_closes = "Kapanana kadar yakala"
 stop_detecting = "Algılamayı durdur"
-detect_next_time = "Her açılışta algıla"
+detect_next_time = "Açıldığında algıla"
 buffer_length = "Arabellek süresi"
 frame_rate = "Kare hızı"
 bitrate_label = "Bit hızı"
@@ -113,9 +116,9 @@ keep_buffer = "Arabelleği koru"
 next_clip_starts_after_this = "Yeni klip, öncekinin bittiği yerden başlar."
 clips_can_overlap = "Peş peşe kliplerde aynı anlar yer alabilir."
 held_key = "Basılı tuş"
-its_letter = "Tuşun harfi"
+its_letter = "Basılı tuşun harfi"
 other_keys = "Diğer tuşlar"
-their_letters = "Tuşların harfi"
+their_letters = "Diğer tuşların harfi"
 mouse = "Fare"
 record_phrase = "Komutu kayda al"
 record_a_phrase_to_use = "Bunu kullanmak için sesli komutunuzu kayda alın."
@@ -123,9 +126,9 @@ record_again = "Yeniden kayda al"
 phrase_kept_short = "Komut kayda alındı ({secs} sn). Daha uzun bir komut, yanlışlıkla kaydedilen klipleri azaltır."
 phrase_kept = "Komut kayda alındı ({secs} sn)."
 cancel = "İptal"
-take_ready = "Deneme {take}/{takes}. Hazırlanın."
-take_refused = "Son deneme geçerli sayılmadı: {why}."
-take_speak = "Deneme {take}/{takes}. Komutu şimdi söyleyin."
+take_ready = "Tekrar {take}/{takes}. Hazırlanın."
+take_refused = "Önceki tekrar sayılmadı: {why}."
+take_speak = "Tekrar {take}/{takes}. Komutu şimdi söyleyin."
 phrase_recorded = "Komut kayda alındı."
 notifications = "Bildirimler"
 keep_out = "Videoda gizle"
