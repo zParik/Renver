@@ -1,10 +1,12 @@
 //! Drawing for the settings panel: pills, rings, text and pictures, into a
 //! buffer of 32-bit pixels with premultiplied alpha.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use fontdue::{Font, FontSettings, Metrics};
+
+use crate::lang::Lang;
 
 /// A colour as 0xRRGGBB. The config file has it as `"#rrggbb"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -83,8 +85,7 @@ pub enum Face {
 
 /// The writing systems that Archivo has no letters for. Cut-down Noto fonts,
 /// made by `packaging/fonts.sh`, ship inside the program for them.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Family {
     Cyrillic,
     Chinese,
@@ -93,8 +94,34 @@ pub enum Family {
     Arabic,
 }
 
-#[cfg(test)]
 impl Family {
+    pub const ALL: [Family; 5] = [Self::Cyrillic, Self::Chinese, Self::Japanese, Self::Korean, Self::Arabic];
+
+    /// The one that `lang` is written in, if that is not Archivo.
+    pub fn of(lang: Lang) -> Option<Family> {
+        match lang {
+            Lang::Ru => Some(Self::Cyrillic),
+            Lang::ZhHans => Some(Self::Chinese),
+            Lang::Ja => Some(Self::Japanese),
+            Lang::Ko => Some(Self::Korean),
+            Lang::Ar => Some(Self::Arabic),
+            Lang::En | Lang::Es | Lang::De | Lang::Fr | Lang::PtBr | Lang::It | Lang::Pl | Lang::Tr => None,
+        }
+    }
+
+    /// Whether its fonts can have `character`: false only when they do not. A
+    /// font takes up to 20 milliseconds to read, too many to find out that it
+    /// has no sign for the emoji in the name of a window.
+    fn may_have(self, character: char) -> bool {
+        let sign = matches!(character, '\u{2010}'..='\u{266f}' | '\u{3000}'..='\u{33ff}' | '\u{ff00}'..='\u{ffef}');
+        match self {
+            Self::Cyrillic => matches!(character, '\u{400}'..='\u{45f}' | '\u{2116}'),
+            Self::Chinese | Self::Japanese => sign || matches!(character, '\u{4e00}'..='\u{9fff}'),
+            Self::Korean => sign || matches!(character, '\u{ac00}'..='\u{d7a3}'),
+            Self::Arabic => matches!(character, '\u{600}'..='\u{6ff}' | '\u{200c}'..='\u{200f}'),
+        }
+    }
+
     /// The font that stands for `face`. Noto Sans CJK has no semi-bold, so
     /// its medium stands for that one.
     pub fn bytes(self, face: Face) -> &'static [u8] {
@@ -131,66 +158,191 @@ fn holds_words(character: char) -> bool {
     matches!(character, '\u{a0}' | '\u{202f}' | '\u{2007}')
 }
 
-pub struct Fonts {
-    /// The fonts, and the height of their capital letters as a share of the
-    /// font size. Read when needed first, as that takes milliseconds.
-    faces: [OnceCell<(Font, f32)>; 3],
-    /// Rendered glyphs by face, character and pixel size.
-    glyphs: HashMap<(Face, char, u32), (Metrics, Vec<u8>)>,
+/// Which font a glyph is from: Archivo for `None`.
+pub type Source = (Option<Family>, Face);
+
+/// A font that ships inside the program, read.
+struct BuiltIn {
+    font: Font,
+    /// How large its glyphs are drawn, as a share of the size asked for.
+    scale: f32,
 }
 
-fn font(faces: &[OnceCell<(Font, f32)>; 3], face: Face) -> &(Font, f32) {
-    faces[face as usize].get_or_init(|| {
-        let bytes: &[u8] = match face {
-            Face::Regular => include_bytes!("../../assets/Archivo-Regular.ttf"),
-            Face::SemiBold => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
-            Face::Wordmark => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
+/// The font of `source`. Reading one takes milliseconds, so each is read when
+/// it is needed first, and then stays for all `Fonts`.
+fn built_in(source: Source) -> &'static BuiltIn {
+    static READ: [[OnceLock<BuiltIn>; 3]; Family::ALL.len() + 1] = [const { [const { OnceLock::new() }; 3] }; Family::ALL.len() + 1];
+    let (family, face) = source;
+    READ[family.map_or(0, |family| family as usize + 1)][face as usize].get_or_init(|| {
+        let bytes: &[u8] = match (family, face) {
+            (Some(family), _) => family.bytes(face),
+            (None, Face::Regular) => include_bytes!("../../assets/Archivo-Regular.ttf"),
+            (None, Face::SemiBold) => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
+            (None, Face::Wordmark) => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
         };
         let font = Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
-        let capital = font.metrics('H', 1000.0).height as f32 / 1000.0;
-        (font, capital)
+        let scale = match family {
+            // Its capital letters are taller than those of Archivo, which stand
+            // beside them.
+            Some(Family::Cyrillic) => capital(&built_in((None, face)).font, 'H') / capital(&font, 'Н'),
+            _ => 1.0,
+        };
+        BuiltIn { font, scale }
     })
 }
 
+/// The height of a capital letter of `font` as a share of the font size.
+fn capital(font: &Font, letter: char) -> f32 {
+    font.metrics(letter, 1000.0).height as f32 / 1000.0
+}
+
+/// A glyph with its place in a row, counted from where the row starts on its
+/// baseline, to the right and down, in units of the size asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    pub source: Source,
+    /// Its number in that font.
+    pub index: u16,
+    pub x: f32,
+    pub y: f32,
+    /// The byte of the text at which the character that it stands for begins.
+    pub at: usize,
+}
+
+/// A text as the glyphs that show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub glyphs: Vec<Glyph>,
+    pub width: f32,
+}
+
+pub struct Fonts {
+    /// The fonts for what Archivo lacks, in the order in which they are asked.
+    others: Vec<Family>,
+    /// Rendered glyphs by font, number and the size asked for.
+    pictures: HashMap<(Source, u16, u32), (Metrics, Vec<u8>)>,
+    /// The other fonts that these have used.
+    #[cfg(test)]
+    read: std::cell::RefCell<Vec<Family>>,
+}
+
 impl Fonts {
+    /// Archivo alone. The recorder has these.
     pub fn new() -> Self {
-        Self { faces: [const { OnceCell::new() }; 3], glyphs: HashMap::new() }
+        Self {
+            others: Vec::new(),
+            pictures: HashMap::new(),
+            #[cfg(test)]
+            read: Default::default(),
+        }
     }
 
-    fn face(&self, face: Face) -> &(Font, f32) {
-        font(&self.faces, face)
+    /// Archivo, then the font that `lang` is written in, then the others: a
+    /// name of a game can be in any script. The font of the language is read
+    /// here, both of its weights at the same time.
+    pub fn for_lang(lang: Lang) -> Self {
+        let own = Family::of(lang);
+        let others = own.into_iter().chain(Family::ALL.into_iter().filter(|family| Some(*family) != own)).collect();
+        let fonts = Self { others, ..Self::new() };
+        if own.is_some() {
+            std::thread::scope(|scope| {
+                scope.spawn(|| built_in((own, Face::SemiBold)));
+                fonts.font((own, Face::Regular));
+            });
+        }
+        fonts
     }
 
-    /// How far `character` moves the pen at `size`.
-    fn advance(&self, face: Face, size: f32, character: char) -> f32 {
+    /// The fonts beside Archivo that these have used, in the order of their
+    /// first use.
+    #[cfg(test)]
+    fn read(&self) -> Vec<Family> {
+        self.read.borrow().clone()
+    }
+
+    fn font(&self, source: Source) -> &'static BuiltIn {
+        #[cfg(test)]
+        if let Some(family) = source.0.filter(|family| !self.read.borrow().contains(family)) {
+            self.read.borrow_mut().push(family);
+        }
+        built_in(source)
+    }
+
+    /// The glyph for `character`: the one of Archivo, or else of the first
+    /// other font that has one.
+    fn find(&self, face: Face, character: char) -> Option<(Source, u16)> {
+        let others = self.others.iter().filter(|family| face != Face::Wordmark && family.may_have(character));
+        std::iter::once(None).chain(others.copied().map(Some)).find_map(|family| {
+            let index = self.font((family, face)).font.lookup_glyph_index(character);
+            (index != 0).then_some(((family, face), index))
+        })
+    }
+
+    /// The glyph that is drawn for `character` at `size`, and how far it moves
+    /// the pen. A character that no font has is Archivo's box.
+    fn set(&self, face: Face, size: f32, character: char) -> (Source, u16, f32) {
+        let (source, index) = self.find(face, character).unwrap_or(((None, face), 0));
+        let BuiltIn { font, scale } = self.font(source);
         let wider = if matches!(character, ' ' | '\u{a0}') { WIDER_SPACE * size } else { 0.0 };
-        self.face(face).0.metrics(character, size).advance_width + wider
+        (source, index, font.metrics_indexed(index, size * scale).advance_width + wider)
+    }
+
+    /// The glyphs for `text` with the first at `start`, and where they end.
+    fn glyphs(&self, face: Face, size: f32, text: &str, start: f32) -> (Vec<Glyph>, f32) {
+        let mut pen = start;
+        let place = |(at, character)| {
+            let (source, index, advance) = self.set(face, size, character);
+            let x = pen;
+            pen += advance;
+            Glyph { source, index, x, y: 0.0, at }
+        };
+        let glyphs = text.char_indices().map(place).collect();
+        (glyphs, pen)
+    }
+
+    /// `text` set at `size`.
+    pub fn row(&self, face: Face, size: f32, text: &str) -> Row {
+        let (glyphs, width) = self.glyphs(face, size, text, 0.0);
+        Row { glyphs, width }
+    }
+
+    /// Whether every character of `text` is in one of these fonts, in both of
+    /// the weights that texts are set in.
+    pub fn shows(&self, text: &str) -> bool {
+        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character).is_some()))
     }
 
     /// Width of `text` set at `size`.
     pub fn width(&self, face: Face, size: f32, text: &str) -> f32 {
-        text.chars().map(|character| self.advance(face, size, character)).sum()
+        self.row(face, size, text).width
     }
 
-    /// Whether `face` has a sign for all of `text`.
+    /// Whether `face` of Archivo has a sign for all of `text`.
     pub fn has(&self, face: Face, text: &str) -> bool {
-        text.chars().all(|character| self.face(face).0.lookup_glyph_index(character) != 0)
+        text.chars().all(|character| self.font((None, face)).font.has_glyph(character))
     }
 
     /// Height of a capital letter at `size`.
     pub fn cap_height(&self, face: Face, size: f32) -> f32 {
-        self.face(face).1 * size
+        capital(&self.font((None, face)).font, 'H') * size
+    }
+
+    /// `text` with a no-break space in Archivo's sign for it, U+00A0, where
+    /// Archivo has none for the one that is there. Spaces come from Archivo in
+    /// every language.
+    pub(super) fn with_held_spaces(&self, face: Face, text: &str) -> String {
+        let drawn = |character: char| if holds_words(character) && !self.has(face, character.encode_utf8(&mut [0; 4])) { '\u{a0}' } else { character };
+        text.chars().map(drawn).collect()
     }
 
     /// Breaks `text` at spaces into at most `lines` lines no wider than
     /// `width`. A no-break space is part of the word around it. What does not
     /// fit is cut, and the last line then ends in three dots. A no-break space
-    /// that `face` has no sign for becomes the one it has, U+00A0, so that a
+    /// that Archivo has no sign for becomes the one it has, U+00A0, so that a
     /// name of a window never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
-        let drawn = |character: char| if holds_words(character) && !self.has(face, character.encode_utf8(&mut [0; 4])) { '\u{a0}' } else { character };
-        let text: String = text.chars().map(drawn).collect();
-        let advance = |character: char| self.advance(face, size, character);
+        let text = self.with_held_spaces(face, text);
+        let advance = |character: char| self.set(face, size, character).2;
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
         // Width of the last line, added to as the line grows.
@@ -236,9 +388,9 @@ impl Fonts {
         out
     }
 
-    fn glyph(&mut self, face: Face, character: char, pixels: f32) -> &(Metrics, Vec<u8>) {
-        let font = &font(&self.faces, face).0;
-        self.glyphs.entry((face, character, pixels.to_bits())).or_insert_with(|| font.rasterize(character, pixels))
+    fn picture(&mut self, source: Source, index: u16, pixels: f32) -> &(Metrics, Vec<u8>) {
+        let BuiltIn { font, scale } = self.font(source);
+        self.pictures.entry((source, index, pixels.to_bits())).or_insert_with(|| font.rasterize_indexed(index, pixels * scale))
     }
 }
 
@@ -475,13 +627,14 @@ impl<'a> Canvas<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, fonts: &mut Fonts, face: Face, size: f32, x: f32, baseline: f32, color: Color, text: &str) {
         let pixels = size * self.scale;
-        let mut pen = x * self.scale + self.origin.0;
+        let start = x * self.scale + self.origin.0;
         let base = (baseline * self.scale + self.origin.1).round() as i64;
-        for character in text.chars() {
-            let advance = fonts.advance(face, pixels, character);
-            let (metrics, cover) = fonts.glyph(face, character, pixels);
-            let left = pen.round() as i64 + metrics.xmin as i64;
-            let top = base - metrics.ymin as i64 - metrics.height as i64;
+        // A row from 0 that is moved to `start` afterwards rounds otherwise, and
+        // now and then a letter would be a pixel off.
+        for glyph in fonts.glyphs(face, pixels, text, start).0 {
+            let (metrics, cover) = fonts.picture(glyph.source, glyph.index, pixels);
+            let left = glyph.x.round() as i64 + metrics.xmin as i64;
+            let top = base + glyph.y.round() as i64 - metrics.ymin as i64 - metrics.height as i64;
             for row in 0..metrics.height {
                 let y = top + row as i64;
                 if y < 0 || y >= self.height as i64 {
@@ -494,7 +647,6 @@ impl<'a> Canvas<'a> {
                     }
                 }
             }
-            pen += advance;
         }
     }
 }
@@ -502,6 +654,7 @@ impl<'a> Canvas<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::Lang;
 
     #[test]
     fn a_pill_is_solid_inside_and_leaves_its_corners_out() {
@@ -578,6 +731,151 @@ mod tests {
                 let font = Font::from_bytes(bytes, FontSettings::default()).unwrap();
                 assert_ne!(font.lookup_glyph_index(sample), 0, "{family:?} {face:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_glyph_of_every_built_in_font_is_drawn_with_ink() {
+        for (lang, sample) in [(Lang::Ru, "Я"), (Lang::ZhHans, "录"), (Lang::Ja, "あ"), (Lang::Ko, "한"), (Lang::Ar, "ب")] {
+            let mut fonts = Fonts::for_lang(lang);
+            for face in [Face::Regular, Face::SemiBold] {
+                for size in [13.0, 14.0, 15.0] {
+                    let row = fonts.row(face, size, sample);
+                    assert_eq!(row.glyphs[0].source, (Family::of(lang), face), "{sample}");
+                    let mut pixels = vec![0u32; 24 * 24];
+                    Canvas::new(&mut pixels, 24, 24).text(&mut fonts, face, size, 2.0, 18.0, WHITE, sample);
+                    let inked = pixels.iter().filter(|pixel| **pixel >> 24 > 0x80).count();
+                    assert!(inked > 10, "{sample} {face:?} at {size}: {inked} pixels");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_in_archivo_gives_the_row_of_today() {
+        let (plain, chinese) = (Fonts::new(), Fonts::for_lang(Lang::ZhHans));
+        let font = Font::from_bytes(include_bytes!("../../assets/Archivo-SemiBold.ttf") as &[u8], FontSettings::default()).unwrap();
+        let today: f32 = "Save clip".chars().map(|character| font.metrics(character, 14.0).advance_width + if character == ' ' { WIDER_SPACE * 14.0 } else { 0.0 }).sum();
+        assert_eq!(plain.row(Face::SemiBold, 14.0, "Save clip").width, today);
+        assert_eq!(chinese.row(Face::SemiBold, 14.0, "Save clip").width, today);
+    }
+
+    #[test]
+    fn other_letters_come_from_the_font_of_the_language_first() {
+        let sources = |fonts: &Fonts, text: &str| fonts.row(Face::Regular, 14.0, text).glyphs.iter().map(|glyph| glyph.source.0).collect::<Vec<_>>();
+        assert_eq!(sources(&Fonts::for_lang(Lang::ZhHans), "保存 clip")[..2], [Some(Family::Chinese); 2]);
+        assert_eq!(sources(&Fonts::for_lang(Lang::Ja), "直"), [Some(Family::Japanese)]);
+        assert_eq!(sources(&Fonts::for_lang(Lang::En), "直"), [Some(Family::Chinese)]);
+        assert_eq!(sources(&Fonts::new(), "直"), [None]);
+    }
+
+    #[test]
+    fn a_character_that_no_font_has_is_a_box_and_no_crash() {
+        for text in ["🎮 Game", "เกม", "𠀀"] {
+            let row = Fonts::for_lang(Lang::En).row(Face::Regular, 14.0, text);
+            assert!(row.width.is_finite() && row.width > 0.0, "{text}");
+            assert!(!Fonts::for_lang(Lang::En).shows(text));
+        }
+    }
+
+    #[test]
+    fn the_plain_fonts_read_nothing_but_archivo() {
+        let mut fonts = Fonts::new();
+        let text = "保存 Сохранить 저장 حفظ";
+        fonts.row(Face::Regular, 14.0, text);
+        fonts.width(Face::SemiBold, 14.0, text);
+        fonts.wrap(Face::Regular, 14.0, text, 40.0, 2);
+        assert!(!fonts.shows(text) && !fonts.has(Face::Regular, text));
+        Canvas::new(&mut [0; 40 * 20], 40, 20).text(&mut fonts, Face::SemiBold, 14.0, 0.0, 15.0, WHITE, text);
+        assert_eq!(fonts.read(), []);
+    }
+
+    #[test]
+    fn a_font_is_read_when_a_row_needs_it() {
+        assert_eq!(Fonts::for_lang(Lang::Ja).read(), [Family::Japanese], "at once");
+        let fonts = Fonts::for_lang(Lang::En);
+        assert_eq!(fonts.read(), []);
+        // No font has a sign for these, and none is read to find that out.
+        fonts.row(Face::Regular, 14.0, "Save clip 🎮 ⚔ เกม");
+        assert_eq!(fonts.read(), []);
+        // The wordmark stays in Archivo.
+        assert_eq!(fonts.row(Face::Wordmark, 14.0, "Я한").glyphs.iter().map(|glyph| (glyph.source, glyph.index)).collect::<Vec<_>>(), [((None, Face::Wordmark), 0); 2]);
+        assert_eq!(fonts.read(), []);
+        fonts.row(Face::Regular, 14.0, "한국어");
+        assert_eq!(fonts.read(), [Family::Korean]);
+        fonts.row(Face::Regular, 14.0, "Русский");
+        assert_eq!(fonts.read(), [Family::Korean, Family::Cyrillic]);
+    }
+
+    #[test]
+    fn a_font_is_asked_for_every_character_that_it_has() {
+        for family in Family::ALL {
+            for face in [Face::Regular, Face::SemiBold] {
+                let archivo = &built_in((None, face)).font;
+                let passed: Vec<char> = built_in((Some(family), face)).font.chars().keys().copied().filter(|character| !archivo.has_glyph(*character) && !family.may_have(*character)).collect();
+                assert!(passed.is_empty(), "{family:?} {face:?}: {passed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn russian_takes_its_letters_from_noto_and_the_rest_from_archivo() {
+        let fonts = Fonts::for_lang(Lang::Ru);
+        for face in [Face::Regular, Face::SemiBold] {
+            // Archivo has the sign № itself.
+            let text = "Клип: 30\u{a0}с №1";
+            let row = fonts.row(face, 14.0, text);
+            assert!(fonts.shows(text));
+            assert_eq!(row.glyphs.len(), text.chars().count());
+            for (glyph, (at, character)) in row.glyphs.iter().zip(text.char_indices()) {
+                let noto = matches!(character, '\u{400}'..='\u{45f}');
+                assert_eq!((glyph.at, glyph.source), (at, (noto.then_some(Family::Cyrillic), face)), "{character:?}");
+            }
+            // Each starts where the ones before it end.
+            for pair in row.glyphs.windows(2) {
+                assert_eq!(pair[1].x, fonts.width(face, 14.0, &text[..pair[1].at]));
+            }
+            assert_eq!(row.width, fonts.width(face, 14.0, text));
+        }
+    }
+
+    #[test]
+    fn russian_capitals_are_as_tall_as_archivos() {
+        for face in [Face::Regular, Face::SemiBold] {
+            let noto = built_in((Some(Family::Cyrillic), face));
+            eprintln!("{face:?}: Cyrillic is drawn at {} of the size", noto.scale);
+            assert!((0.9..1.0).contains(&noto.scale));
+            let height = |source: Source, character: char| built_in(source).font.metrics(character, 100.0 * built_in(source).scale).bounds.height;
+            let (own, other) = (height((None, face), 'H'), height((Some(Family::Cyrillic), face), 'Н'));
+            assert!((own - other).abs() < 0.1, "{face:?}: {own} and {other}");
+        }
+        for family in [Family::Chinese, Family::Japanese, Family::Korean, Family::Arabic] {
+            assert_eq!(built_in((Some(family), Face::Regular)).scale, 1.0);
+        }
+    }
+
+    #[test]
+    fn letters_stay_on_the_pixels_they_were_on() {
+        let archivo = Font::from_bytes(include_bytes!("../../assets/Archivo-SemiBold.ttf") as &[u8], FontSettings::default()).unwrap();
+        // In each a letter starts so close to the middle of a pixel that the
+        // order in which its place is added up decides which one it goes to.
+        for (text, size, scale, x) in [("Record key", 14.0, 1.25, 176.0), ("Record key", 15.0, 1.5, 176.0), ("Short clip", 13.0, 4.0 / 3.0, 412.3)] {
+            let mut before = vec![0u32; 700 * 40];
+            let mut pen: f32 = x * scale;
+            for character in text.chars() {
+                let (metrics, cover) = archivo.rasterize(character, size * scale);
+                for (at, alpha) in cover.iter().enumerate() {
+                    let left = (pen.round() as i32 + metrics.xmin) as usize + at % metrics.width;
+                    let top = (30 - metrics.ymin) as usize - metrics.height + at / metrics.width;
+                    blend(&mut before[top * 700 + left], WHITE, u32::from(*alpha));
+                }
+                pen += metrics.advance_width + if character == ' ' { WIDER_SPACE * size * scale } else { 0.0 };
+            }
+            let mut now = vec![0u32; 700 * 40];
+            let mut canvas = Canvas::new(&mut now, 700, 40);
+            canvas.place(scale, (0.0, 0.0));
+            canvas.text(&mut Fonts::new(), Face::SemiBold, size, x, 30.0 / scale, WHITE, text);
+            assert!(now == before, "{text:?} at {size} times {scale}");
         }
     }
 
@@ -684,13 +982,29 @@ mod tests {
         assert_eq!(wrap("Picking a color turns on the custom theme. The config file takes any other color too.", 468.0), ["Picking a color turns on the custom theme. The config file takes any other color", "too."]);
     }
 
+    /// Says how long the panel waits for the fonts of its language, with
+    /// `cargo test --release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures"]
+    fn the_fonts_of_a_language_are_read_in_time() {
+        // English needs these as well.
+        for face in [Face::Regular, Face::SemiBold] {
+            built_in((None, face));
+        }
+        for (lang, text) in [(Lang::Ru, "Сохранить"), (Lang::ZhHans, "保存剪辑"), (Lang::Ja, "クリップを保存"), (Lang::Ko, "클립 저장"), (Lang::Ar, "حفظ")] {
+            let start = std::time::Instant::now();
+            Fonts::for_lang(lang).row(Face::Regular, 14.0, text);
+            eprintln!("{:?}: {:.1} ms", Family::of(lang).unwrap(), start.elapsed().as_secs_f32() * 1000.0);
+        }
+    }
+
     /// Says how long a font takes, with `cargo test -- --ignored`.
     #[test]
     #[ignore = "measures"]
     fn reading_a_font_is_measured() {
         for face in [Face::Regular, Face::SemiBold, Face::Wordmark] {
-            let (fonts, start) = (Fonts::new(), std::time::Instant::now());
-            fonts.face(face);
+            let start = std::time::Instant::now();
+            built_in((None, face));
             eprintln!("{face:?}: {:?}", start.elapsed());
         }
     }

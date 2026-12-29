@@ -356,6 +356,16 @@ fn only_the_names_of_the_daemon_may_be_cut() {
 }
 
 #[test]
+fn a_name_that_no_font_has_still_fits() {
+    check_a_name_without_glyphs_fits(quiet);
+}
+
+#[test]
+fn the_letters_follow_the_language() {
+    check_the_letters_follow_the_language(quiet);
+}
+
+#[test]
 fn what_only_some_states_show_is_judged_too() {
     check_a_state_beside_the_walks_is_judged(&Config::default(), panel_in, quiet);
 }

@@ -1,6 +1,6 @@
 //! What the tests of both versions need to hold the panel to how it is painted.
 
-use super::super::canvas::may_end_a_line;
+use super::super::canvas::{Family, may_end_a_line};
 use super::*;
 use std::collections::HashSet;
 
@@ -24,7 +24,7 @@ pub(super) fn texts(panel: &Panel) -> Vec<String> {
 
 /// `panel`, with its words taken from `texts`.
 pub(super) fn speaking(mut panel: Panel, texts: &'static Texts) -> Panel {
-    panel.texts = texts;
+    panel.speak(texts);
     panel.rebuild();
     panel
 }
@@ -337,8 +337,9 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()), &says(&[Text::ChooseADisplay]));
 
     // Where a text takes a value, it is the one that needs the most room in the
-    // words of the panel. These fonts measure it again for what has to be shown.
-    let fonts = &Fonts::new();
+    // words of the panel. The fonts for the texts measure it again for what has
+    // to be shown.
+    let fonts = |texts: &Texts| Fonts::for_lang(texts.lang());
     /// What the daemon said to the panel, to change it.
     fn told(panel: &mut Panel) -> &mut Info {
         let Daemon::Running(info) = &mut panel.daemon else { unreachable!() };
@@ -356,7 +357,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         };
         let warns = |with_length: Text, without: Text| {
             move |texts: &'static Texts| {
-                let warning = if known { texts.fill(with_length, &[("length", &length_text(texts, widest_buffer(fonts, texts)))]) } else { texts.get(without).to_string() };
+                let warning = if known { texts.fill(with_length, &[("length", &length_text(texts, widest_buffer(&fonts(texts), texts)))]) } else { texts.get(without).to_string() };
                 vec![warning, texts.get(Text::ApplyAndClearBuffer).to_string()]
             }
         };
@@ -369,7 +370,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             fill_buffer(panel);
             (panel.config.bitrate_mbps, panel.staged) = (bitrate(&panel.fonts, panel.texts), true);
         };
-        let shown = |texts: &'static Texts| [warns(Text::WarnRestartsLength, Text::WarnRestarts)(texts), vec![texts.fill(Text::Bitrate, &[("n", &bitrate(fonts, texts).to_string())])]].concat();
+        let shown = |texts: &'static Texts| [warns(Text::WarnRestartsLength, Text::WarnRestarts)(texts), vec![texts.fill(Text::Bitrate, &[("n", &bitrate(&fonts(texts), texts).to_string())])]].concat();
         check(restarts, true, &|_| {}, &restart, &shown);
     }
     check("the mode waits", true, &|info| info.record = always.clone(), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true), &says(&[Text::WarnModeWaits, Text::Apply]));
@@ -400,15 +401,15 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (clip, clip);
         };
         check(name, true, &|_| {}, &change, &|texts| {
-            let (duration_secs, bitrate_mbps) = widest_memory(fonts, texts, gigabytes);
-            vec![length_text(texts, lengths(fonts, texts)), length_text(texts, duration_secs), memory_text(texts, &Config { duration_secs, bitrate_mbps, ..Config::default() })]
+            let (duration_secs, bitrate_mbps) = widest_memory(&fonts(texts), texts, gigabytes);
+            vec![length_text(texts, lengths(&fonts(texts), texts)), length_text(texts, duration_secs), memory_text(texts, &Config { duration_secs, bitrate_mbps, ..Config::default() })]
         });
     }
-    check("the widest time of a recording", true, &|_| {}, &|panel| told(panel).film = Some(Some(widest_recording(&panel.fonts))), &|texts| vec![film_label(texts, Some(widest_recording(fonts)))]);
+    check("the widest time of a recording", true, &|_| {}, &|panel| told(panel).film = Some(Some(widest_recording(&panel.fonts))), &|texts| vec![film_label(texts, Some(widest_recording(&fonts(texts))))]);
     // One, and the number that is widest in any form. The walk shows 3.
     for many in [false, true] {
         let copies = |fonts: &Fonts, texts: &Texts, text: Text| if many { widest_copies(fonts, texts, text) } else { 1 };
-        let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies(fonts, texts, text) as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
+        let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies(&fonts(texts), texts, text) as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
         let [left, wait] = [Text::CopiesLeft, Text::CopiesWait].map(|text| move |panel: &mut Panel| told(panel).copies = copies(&panel.fonts, panel.texts, text));
         check("copies while nothing runs", false, &|info| info.game = String::new(), &left, &counts(Text::CopiesLeft));
         check("copies that wait", true, &|_| {}, &wait, &counts(Text::CopiesWait));
@@ -436,15 +437,15 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     let take = |texts: &Texts, text: Text, take: usize| texts.fill(text, &[("take", &take.to_string()), ("takes", &TAKES.to_string())]);
     let takes = |fonts: &Fonts, texts: &Texts, text: Text| widest(fonts, Face::Regular, 13.0, 1..=TAKES, |number| take(texts, text, number));
     let ready = |fonts: &Fonts, texts: &Texts, refused: Option<&str>| Spoken::Recording(Step::Ready { take: takes(fonts, texts, Text::TakeReady), refused: refused.map(str::to_string) });
-    let get_ready = |texts: &Texts| take(texts, Text::TakeReady, takes(fonts, texts, Text::TakeReady));
+    let get_ready = |texts: &Texts| take(texts, Text::TakeReady, takes(&fonts(texts), texts, Text::TakeReady));
     type Phrased<'a> = &'a dyn Fn(&Fonts, &'static Texts) -> Spoken;
     let phrases: [(&str, Phrased, Text, Shown); 8] = [
         ("missing", &|_, _| Spoken::Missing, Text::RecordPhrase, &says(&[Text::RecordAPhraseToUse])),
-        ("short", &|fonts, texts| Spoken::Kept(short(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, short(fonts, texts))]),
-        ("kept", &|fonts, texts| Spoken::Kept(long(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, long(fonts, texts))]),
+        ("short", &|fonts, texts| Spoken::Kept(short(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, short(&fonts(texts), texts))]),
+        ("kept", &|fonts, texts| Spoken::Kept(long(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, long(&fonts(texts), texts))]),
         ("a take comes", &|fonts, texts| ready(fonts, texts, None), Text::Cancel, &|texts| vec![get_ready(texts)]),
         ("a take was refused", &|fonts, texts| ready(fonts, texts, Some("1234")), Text::Cancel, &|texts| vec![get_ready(texts), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
-        ("a take runs", &|fonts, texts| Spoken::Recording(Step::Speak { take: takes(fonts, texts, Text::TakeSpeak) }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak, takes(fonts, texts, Text::TakeSpeak))]),
+        ("a take runs", &|fonts, texts| Spoken::Recording(Step::Speak { take: takes(fonts, texts, Text::TakeSpeak) }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak, takes(&fonts(texts), texts, Text::TakeSpeak))]),
         ("every take is kept", &|_, _| Spoken::Recording(Step::Done), Text::Cancel, &says(&[Text::PhraseRecorded])),
         ("failed", &|_, _| Spoken::Failed("1234".to_string()), Text::RecordPhrase, &|_| vec!["1234.".to_string()]),
     ];
@@ -457,12 +458,12 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     check("nothing to say", true, &|_| {}, &same, &says(&[Text::EscCloses]));
     // Every other note, beside the wider of the two buttons for a recording.
     let film = |panel: &mut Panel| told(panel).film = Some(widest_film(&panel.fonts, panel.texts));
-    let with_film = |entries: &'static [Text]| move |texts: &'static Texts| [says(entries)(texts), vec![film_label(texts, widest_film(fonts, texts))]].concat();
+    let with_film = |entries: &'static [Text]| move |texts: &'static Texts| [says(entries)(texts), vec![film_label(texts, widest_film(&fonts(texts), texts))]].concat();
     let drop = |panel: &mut Panel| {
         film(panel);
         (panel.applied.bitrate_mbps, panel.staged) = (bitrate_now(&panel.fonts, panel.texts), true);
     };
-    check("changes to drop", true, &|_| {}, &drop, &|texts| vec![film_label(texts, widest_film(fonts, texts)), texts.get(Text::EscDropsChanges).to_string(), texts.fill(Text::BitrateNow, &[("n", &bitrate_now(fonts, texts).to_string())])]);
+    check("changes to drop", true, &|_| {}, &drop, &|texts| vec![film_label(texts, widest_film(&fonts(texts), texts)), texts.get(Text::EscDropsChanges).to_string(), texts.fill(Text::BitrateNow, &[("n", &bitrate_now(&fonts(texts), texts).to_string())])]);
     for action in Action::ALL {
         let wait = |panel: &mut Panel| {
             film(panel);
@@ -494,7 +495,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             // This is about the note, which stays.
             panel.config.set_key(action, None);
         };
-        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())]), film_label(texts, widest_film(fonts, texts))]);
+        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())]), film_label(texts, widest_film(&fonts(texts), texts))]);
     }
 }
 
@@ -776,10 +777,10 @@ fn begins_a_name(panel: &Panel, text: &str) -> bool {
     let Daemon::Running(info) = &panel.daemon else { return false };
     let names = std::iter::once(&info.game).chain(&info.picked).chain(info.window.as_ref().map(|(_, name)| name)).chain(info.displays.iter().map(|display| &display.label));
     let kept = text.trim_end_matches('…').trim_end();
-    // As `wrap` sets a name: a space that holds words stays, as U+00A0 where
-    // the font lacks it.
-    let set = |name: &str| name.split(may_end_a_line).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").replace(['\u{202f}', '\u{2007}'], "\u{a0}");
-    !kept.is_empty() && names.into_iter().any(|name| set(name).starts_with(kept))
+    // As `wrap` sets a name in either weight.
+    let words = |name: &str| name.split(may_end_a_line).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let set = |name: &str, face: Face| panel.fonts.with_held_spaces(face, &words(name));
+    !kept.is_empty() && names.into_iter().any(|name| [Face::Regular, Face::SemiBold].into_iter().any(|face| set(name, face).starts_with(kept)))
 }
 
 /// What of the panel does not fit as it does in English, one line for each.
@@ -1111,6 +1112,38 @@ pub(super) fn check_only_a_name_may_be_cut(quiet: fn(bool) -> Daemon) {
     assert!(faults.len() == 1 && faults.iter().all(|fault| fault.contains("Clip beginnt dort") && fault.ends_with("…\" is cut")), "{faults:?}");
 }
 
+/// The boxes for letters that no font has take room like any others.
+pub(super) fn check_a_name_without_glyphs_fits(quiet: fn(bool) -> Daemon) {
+    for name in ["🎮 Game", "เกม", "𠀀"] {
+        for state in ["recording", "displays"] {
+            let shown = |name: &str| {
+                let mut panel = walk(state, Texts::of(Lang::En), quiet);
+                let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
+                let displays = [("1234", name), ("5678", "5678")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() }).to_vec();
+                panel.set_daemon(Daemon::Running(Info { game: name.to_string(), window: Some((7, name.to_string())), displays, record: Some("always".to_string()), ..info }));
+                panel
+            };
+            let panel = shown(name);
+            // The game and the window, and the display in its row and its list.
+            let places = texts(&panel).iter().filter(|text| *text == name).count();
+            assert_eq!(places, if state == "displays" { 4 } else { 3 }, "{name}, {state}");
+            fits_like_english(&format!("{name}, {state}"), &panel, &shown("1234"), true);
+        }
+    }
+}
+
+/// 直 is written otherwise in Japanese than in Chinese.
+pub(super) fn check_the_letters_follow_the_language(quiet: fn(bool) -> Daemon) {
+    let made = |lang: Lang| Texts::made_up(lang, "decimal = \".\"\n[text]\n");
+    let source = |panel: &Panel| panel.fonts.row(Face::Regular, 14.0, "直").glyphs[0].source;
+    for (lang, family) in [(Lang::Ja, Family::Japanese), (Lang::ZhHans, Family::Chinese)] {
+        assert_eq!(source(&walk("recording", made(lang), quiet)), (Some(family), Face::Regular));
+    }
+    // Back in English, a name is in the first font that has it.
+    let japanese = walk("recording", made(Lang::Ja), quiet);
+    assert_eq!(source(&speaking(japanese, Texts::of(Lang::En))), (Some(Family::Chinese), Face::Regular));
+}
+
 /// Each of the two buttons for a window can stand beside either of the others.
 pub(super) fn check_every_pair_of_buttons_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
     let pairs: [(&[&str], &str); 2] = [
@@ -1223,11 +1256,11 @@ pub(super) fn check_a_state_beside_the_walks_is_judged(config: &Config, panel_in
     assert!(found.iter().any(|line| line.starts_with("de recording and ") && line.contains("\"Bilder in der Sekunde\"")), "{found:?}");
 }
 
-/// The characters of `text` that the panel cannot draw, each of them once.
+/// The characters of `text` that none of `fonts` has, each of them once.
 fn undrawable(fonts: &Fonts, text: &str) -> Vec<char> {
     let mut missing = Vec::new();
     for character in text.chars() {
-        let drawn = [Face::Regular, Face::SemiBold].into_iter().all(|face| fonts.has(face, character.encode_utf8(&mut [0; 4])));
+        let drawn = fonts.shows(character.encode_utf8(&mut [0; 4]));
         if !drawn && !missing.contains(&character) {
             missing.push(character);
         }
@@ -1244,15 +1277,19 @@ pub(super) fn check_a_character_without_a_glyph_is_named() {
     let fonts = Fonts::new();
     assert_eq!(undrawable(&fonts, "Clip 文"), ['文']);
     assert_eq!(undrawable(&fonts, "Guardar clip ¿ñ?"), []);
+    for (lang, text) in [(Lang::Ru, "Клип: 30 с"), (Lang::ZhHans, "保存 clip。"), (Lang::Ja, "クリップを保存"), (Lang::Ko, "클립 저장"), (Lang::Ar, "حفظ 30")] {
+        assert_eq!(undrawable(&Fonts::for_lang(lang), text), [], "{text}");
+        assert_eq!(undrawable(&Fonts::for_lang(lang), &format!("{text}🎮ก🎮")), ['🎮', 'ก'], "{text}");
+    }
     assert_eq!(missing_line("pl", "save_clip", 'ł'), "pl save_clip: 'ł' U+0142");
 }
 
-/// Holds every language to the fonts of the panel, and says of all of them at
-/// once what cannot be drawn.
+/// Holds every language to the fonts that the panel has for it, and says of all
+/// of them at once what cannot be drawn.
 pub(super) fn check_every_character_has_a_glyph() {
-    let fonts = Fonts::new();
     let mut lines: Vec<String> = Vec::new();
     for lang in Lang::ALL {
+        let fonts = Fonts::for_lang(*lang);
         let texts = Texts::of(*lang);
         let entries = Text::ALL.iter().flat_map(|text| texts.forms(*text).into_iter().map(|form| (text.name(), form)));
         // The list of languages shows each name, whatever the panel speaks.

@@ -916,16 +916,17 @@ impl Panel {
     /// the settings name another.
     pub fn with_system(config: Config, system: Lang) -> Self {
         let asked = lang::chosen(&config.language, system);
+        let texts = Texts::of(asked);
         let mut panel = Self {
             // A file that cannot be used is told of by the daemon.
             layout: config.layout().unwrap_or_else(|_| Layout::built_in()),
             applied: config.clone(),
             staged: false,
             config,
-            texts: Texts::of(asked),
+            texts,
             system,
             asked,
-            fonts: Fonts::new(),
+            fonts: Fonts::for_lang(texts.lang()),
             scene: Scene::default(),
             surface: (0.0, 0.0),
             hover: None,
@@ -1380,12 +1381,18 @@ impl Panel {
         self.texts.lang()
     }
 
+    /// Takes the words from `texts`, and the fonts for their language.
+    fn speak(&mut self, texts: &'static Texts) {
+        (self.texts, self.fonts) = (texts, Fonts::for_lang(texts.lang()));
+    }
+
     fn rebuild(&mut self) {
         // Only when the settings ask for another language: words that were
         // given to the panel otherwise stay.
         let asked = lang::chosen(&self.config.language, self.system);
         if asked != self.asked {
-            (self.asked, self.texts) = (asked, Texts::of(asked));
+            self.asked = asked;
+            self.speak(Texts::of(asked));
         }
         let scene = self.compose();
         self.stale |= scene != self.scene;
@@ -3943,6 +3950,16 @@ mod tests {
     #[test]
     fn only_the_names_of_the_daemon_may_be_cut() {
         check_only_a_name_may_be_cut(quiet);
+    }
+
+    #[test]
+    fn a_name_that_no_font_has_still_fits() {
+        check_a_name_without_glyphs_fits(quiet);
+    }
+
+    #[test]
+    fn the_letters_follow_the_language() {
+        check_the_letters_follow_the_language(quiet);
     }
 
     #[test]
