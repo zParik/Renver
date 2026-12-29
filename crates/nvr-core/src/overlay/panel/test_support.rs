@@ -271,6 +271,20 @@ fn widest_recording(fonts: &Fonts) -> u32 {
     part(89, 3600) + 36_000 + part(59, 60) + part(59, 1)
 }
 
+/// The recording that makes the button for it widest, which leaves the note
+/// beside it the least room: none while the button starts one, or the widest time.
+fn widest_film(fonts: &Fonts, texts: &Texts) -> Option<u32> {
+    let width = |label: &str| fonts.width(Face::SemiBold, 15.0, label);
+    // The button has the width of this time, whatever the time is.
+    let stop = width(&texts.fill(Text::StopRecording, &[("time", "0:00:00")]));
+    (stop > width(texts.get(Text::StartRecording))).then(|| widest_recording(fonts))
+}
+
+/// What the button for a recording says at `film`.
+fn film_label(texts: &Texts, film: Option<u32>) -> String {
+    film.map_or_else(|| texts.get(Text::StartRecording).to_string(), |secs| texts.fill(Text::StopRecording, &[("time", &clock(secs))]))
+}
+
 /// The names of keys that need the most room, the widest first. An older system
 /// lacks the first, and Windows has only the last.
 const WIDEST_KEYS: [&str; 3] = ["XF86ElectronicPrivacyScreenOn", "Hangul_SunkyeongeumMieum", "XF86AudioLowerVolume"];
@@ -389,7 +403,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             vec![length_text(texts, lengths(fonts, texts)), length_text(texts, duration_secs), memory_text(texts, &Config { duration_secs, bitrate_mbps, ..Config::default() })]
         });
     }
-    check("the widest time of a recording", true, &|_| {}, &|panel| told(panel).film = Some(Some(widest_recording(&panel.fonts))), &|texts| vec![texts.fill(Text::StopRecording, &[("time", &clock(widest_recording(fonts)))])]);
+    check("the widest time of a recording", true, &|_| {}, &|panel| told(panel).film = Some(Some(widest_recording(&panel.fonts))), &|texts| vec![film_label(texts, Some(widest_recording(fonts)))]);
     // One, and the number that is widest in any form. The walk shows 3.
     for many in [false, true] {
         let copies = |fonts: &Fonts, texts: &Texts, text: Text| if many { widest_copies(fonts, texts, text) } else { 1 };
@@ -440,17 +454,28 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
 
     // What stands beside the button that saves a clip.
     check("nothing to say", true, &|_| {}, &same, &says(&[Text::EscCloses]));
-    let drop = |panel: &mut Panel| (panel.applied.bitrate_mbps, panel.staged) = (bitrate_now(&panel.fonts, panel.texts), true);
-    check("changes to drop", true, &|_| {}, &drop, &|texts| vec![texts.get(Text::EscDropsChanges).to_string(), texts.fill(Text::BitrateNow, &[("n", &bitrate_now(fonts, texts).to_string())])]);
+    // Every other note, beside the wider of the two buttons for a recording.
+    let film = |panel: &mut Panel| told(panel).film = Some(widest_film(&panel.fonts, panel.texts));
+    let with_film = |entries: &'static [Text]| move |texts: &'static Texts| [says(entries)(texts), vec![film_label(texts, widest_film(fonts, texts))]].concat();
+    let drop = |panel: &mut Panel| {
+        film(panel);
+        (panel.applied.bitrate_mbps, panel.staged) = (bitrate_now(&panel.fonts, panel.texts), true);
+    };
+    check("changes to drop", true, &|_| {}, &drop, &|texts| vec![film_label(texts, widest_film(fonts, texts)), texts.get(Text::EscDropsChanges).to_string(), texts.fill(Text::BitrateNow, &[("n", &bitrate_now(fonts, texts).to_string())])]);
     for action in Action::ALL {
-        check(&format!("a key that waits: {action:?}"), true, &|_| {}, &|panel| panel.capture = Some(action), &says(&[Text::EscCancelsKey, Text::PressKeys]));
+        let wait = |panel: &mut Panel| {
+            film(panel);
+            panel.capture = Some(action);
+        };
+        check(&format!("a key that waits: {action:?}"), true, &|_| {}, &wait, &with_film(&[Text::EscCancelsKey, Text::PressKeys]));
     }
     let press = |panel: &mut Panel, action: Action, mods: Mods, name: &str| {
+        film(panel);
         panel.capture = Some(action);
         panel.input(Input::Key(KeyPress { key: Key::Other, mods, name: name.to_string() }));
     };
-    check("no key at all", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "?"), &says(&[Text::KeyCannotBeUsed]));
-    check("a key for typing", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "7"), &says(&[Text::KeyNeedsAModifier]));
+    check("no key at all", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "?"), &with_film(&[Text::KeyCannotBeUsed]));
+    check("a key for typing", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "7"), &with_film(&[Text::KeyNeedsAModifier]));
     let taken = [
         (Action::Save, Text::KeyIsSave),
         (Action::Overlay, Text::KeyIsOverlay),
@@ -468,7 +493,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             // This is about the note, which stays.
             panel.config.set_key(action, None);
         };
-        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())])]);
+        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())]), film_label(texts, widest_film(fonts, texts))]);
     }
 }
 
@@ -1122,6 +1147,62 @@ pub(super) fn check_the_widest_length_is_judged(config: &Config, panel_in: fn(&'
     for (entry, state) in [("warn_stops_length", "the mode stops it"), ("warn_restarts_length", "it starts over")] {
         let found = misfits_everywhere(made_up("", &[&format!("{entry} = \"{warning}\"")]), config, panel_in, quiet);
         assert!(found.len() == 1 && found[0].starts_with(&format!("de {state}, with the widest length: the panel is ")), "{found:?}");
+    }
+}
+
+/// Every note at the bottom has to fit beside the wider of the two buttons of a
+/// recording. That is the one that stops it here, and then the one that starts it.
+pub(super) fn check_notes_are_judged_beside_the_wider_button(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let fonts = Fonts::new();
+    let combo = widest_combo().to_string();
+    let notes = [
+        ("esc_cancels_key", "a key that waits: Save and "),
+        ("esc_drops_changes", "changes to drop: \""),
+        ("key_cannot_be_used", "no key at all: \""),
+        ("key_needs_a_modifier", "a key for typing: \""),
+        ("key_is_save", "a key that is taken: Save: \""),
+        ("key_is_overlay", "a key that is taken: Overlay: \""),
+        ("key_is_record", "a key that is taken: Record: \""),
+        ("key_is_short", "a key that is taken: SaveShort: \""),
+        ("key_is_medium", "a key that is taken: SaveMedium: \""),
+        ("key_is_screenshot", "a key that is taken: Screenshot: \""),
+    ];
+    for (start, stop_is_wider) in [("Aufnehmen", true), ("Eine Aufnahme in eine Datei beginnen", false)] {
+        let button = format!("start_recording = \"{start}\"");
+        // The room for a note, from the panel itself.
+        let room = |film: Option<u32>| {
+            let mut panel = panel_in(made_up("", &[&button]));
+            let Daemon::Running(mut said) = quiet(true) else { unreachable!() };
+            said.film = Some(film);
+            panel.set_daemon(Daemon::Running(said));
+            panel.rebuild();
+            WIDTH - PAD - panel.scene.stop(Stop::Film).unwrap().right() - 18.0
+        };
+        let (beside_start, beside_stop) = (room(None), room(Some(0)));
+        assert_eq!(beside_stop < beside_start, stop_is_wider);
+        let lines = |note: &str, room: f32| fonts.wrap(Face::Regular, 13.0, &note.replace("{combo}", &combo), room, 3).len();
+        // Each has a word of its own, which is added until the note fits beside
+        // the narrower button only.
+        let word = |entry: &str| format!("Wort{}", notes.iter().position(|(other, _)| *other == entry).unwrap());
+        let entries = notes.map(|(entry, _)| {
+            let combo = if entry.starts_with("key_is_") { "{combo} " } else { "" };
+            let mut longer = (1..60).map(|words| format!("{combo}{}", vec![word(entry); words].join(" ")));
+            let note = longer.find(|note| lines(note, beside_start.max(beside_stop)) == 2 && lines(note, beside_start.min(beside_stop)) == 3).unwrap();
+            format!("{entry} = \"{note}\"")
+        });
+        let entries: Vec<&str> = entries.iter().map(String::as_str).chain([button.as_str()]).collect();
+        let found = misfits_everywhere(made_up("", &entries), config, panel_in, quiet);
+        for (entry, state) in notes {
+            // Two of the walks show a note beside the button that starts one.
+            let state = match (entry, stop_is_wider) {
+                ("esc_cancels_key", false) => "key waits and ",
+                ("esc_drops_changes", false) => "staged and ",
+                _ => state,
+            };
+            let its = found.iter().filter(|line| line.contains(&word(entry)) && line.ends_with("…\" is cut")).collect::<Vec<_>>();
+            assert!(its.len() == 1 && its[0].starts_with(&format!("de {state}")), "{start}, {entry}: {found:#?}");
+        }
+        assert_eq!(found.len(), notes.len(), "{start}: {found:#?}");
     }
 }
 

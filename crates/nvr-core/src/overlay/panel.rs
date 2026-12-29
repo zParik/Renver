@@ -3911,6 +3911,11 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_judged_beside_the_wider_button() {
+        check_notes_are_judged_beside_the_wider_button(&held_config(), panel_in, quiet);
+    }
+
+    #[test]
     fn a_panel_without_its_lines_is_a_fault() {
         check_missing_lines_are_a_fault(quiet);
     }

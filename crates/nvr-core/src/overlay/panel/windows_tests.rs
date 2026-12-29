@@ -321,6 +321,11 @@ fn a_warning_is_judged_with_the_widest_length() {
 }
 
 #[test]
+fn a_note_is_judged_beside_the_wider_button() {
+    check_notes_are_judged_beside_the_wider_button(&Config::default(), panel_in, quiet);
+}
+
+#[test]
 fn a_panel_without_its_lines_is_a_fault() {
     check_missing_lines_are_a_fault(quiet);
 }
