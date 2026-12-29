@@ -1381,20 +1381,26 @@ impl Panel {
         self.texts.lang()
     }
 
-    /// Takes the words from `texts`, and the fonts for their language.
-    fn speak(&mut self, texts: &'static Texts) {
-        (self.texts, self.fonts) = (texts, Fonts::for_lang(texts.lang()));
+    /// Takes the words from `texts`, and the fonts for their language. Gives
+    /// back the fonts from before.
+    fn speak(&mut self, texts: &'static Texts) -> Fonts {
+        self.texts = texts;
+        let fonts = self.fonts.followed_by(texts.lang());
+        std::mem::replace(&mut self.fonts, fonts)
     }
 
     fn rebuild(&mut self) {
         // Only when the settings ask for another language: words that were
         // given to the panel otherwise stay.
         let asked = lang::chosen(&self.config.language, self.system);
-        if asked != self.asked {
+        let before = (asked != self.asked).then(|| {
             self.asked = asked;
-            self.speak(Texts::of(asked));
-        }
+            self.speak(Texts::of(asked))
+        });
         let scene = self.compose();
+        // The new fonts have taken over what both need, so that only the rest is
+        // freed.
+        drop(before);
         self.stale |= scene != self.scene;
         self.scene = scene;
     }
@@ -3955,6 +3961,11 @@ mod tests {
     #[test]
     fn a_name_that_no_font_has_still_fits() {
         check_a_name_without_glyphs_fits(quiet);
+    }
+
+    #[test]
+    fn a_change_of_language_reads_no_font_again() {
+        check_a_change_of_language_reads_no_font_again(quiet);
     }
 
     #[test]

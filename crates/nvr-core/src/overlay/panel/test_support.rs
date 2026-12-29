@@ -1144,6 +1144,23 @@ pub(super) fn check_the_letters_follow_the_language(quiet: fn(bool) -> Daemon) {
     assert_eq!(source(&speaking(japanese, Texts::of(Lang::En))), (Some(Family::Chinese), Face::Regular));
 }
 
+/// Archivo stays, and so does the font for the name of a game.
+pub(super) fn check_a_change_of_language_reads_no_font_again(quiet: fn(bool) -> Daemon) {
+    let mut panel = walk("recording", Texts::of(Lang::En), quiet);
+    let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
+    panel.fonts = Fonts::on_a_shelf_of_their_own().followed_by(Lang::En);
+    panel.set_daemon(Daemon::Running(Info { game: "録画".to_string(), ..info }));
+    let before = panel.fonts.places();
+    let sources: Vec<_> = before.iter().map(|(source, _)| *source).collect();
+    assert_eq!(sources[..3], [Face::Regular, Face::SemiBold, Face::Wordmark].map(|face| (None, face)));
+    assert!(sources.len() > 3, "the game's name needs another: {sources:?}");
+    for lang in [Lang::De, Lang::En] {
+        panel.config.language = lang.code().to_string();
+        panel.rebuild();
+        assert_eq!((panel.lang(), panel.fonts.places()), (lang, before.clone()));
+    }
+}
+
 /// Each of the two buttons for a window can stand beside either of the others.
 pub(super) fn check_every_pair_of_buttons_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
     let pairs: [(&[&str], &str); 2] = [

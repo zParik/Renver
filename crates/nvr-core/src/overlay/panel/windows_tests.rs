@@ -361,6 +361,11 @@ fn a_name_that_no_font_has_still_fits() {
 }
 
 #[test]
+fn a_change_of_language_reads_no_font_again() {
+    check_a_change_of_language_reads_no_font_again(quiet);
+}
+
+#[test]
 fn the_letters_follow_the_language() {
     check_the_letters_follow_the_language(quiet);
 }
