@@ -291,8 +291,33 @@ fn a_long_word_widens_the_save_button() {
 }
 
 #[test]
-fn the_button_of_a_key_gives_way_to_a_longer_label() {
-    check_a_key_gives_way_to_its_label(quiet);
+fn the_button_of_a_key_is_as_wide_in_every_language() {
+    check_a_key_is_as_wide_in_every_language(quiet);
+}
+
+#[test]
+fn a_label_of_a_key_that_is_too_long_is_found() {
+    check_a_long_label_of_a_key_is_found(quiet);
+}
+
+#[test]
+fn a_long_key_is_whole_in_every_language() {
+    check_long_keys_are_whole(panel_in, quiet);
+}
+
+#[test]
+fn every_pair_of_buttons_for_a_window_is_judged() {
+    check_every_pair_of_buttons_is_judged(&Config::default(), panel_in, quiet);
+}
+
+#[test]
+fn the_page_with_everything_on_is_judged() {
+    check_the_tallest_page_is_judged(&Config::default(), panel_in, quiet);
+}
+
+#[test]
+fn a_panel_without_its_lines_is_a_fault() {
+    check_missing_lines_are_a_fault(quiet);
 }
 
 #[test]

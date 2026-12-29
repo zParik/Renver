@@ -4,8 +4,10 @@
 # How to translate:
 # - `decimal` is the sign between whole numbers and their parts, as in 2.5.
 # - `labels = 160` below `decimal` gives the names of the settings that much
-#   width, from 96 to 200, and leaves the rest to the controls beside them. Leave
-#   the line out if your names fit the usual 148.
+#   width, from 96 to 200, and leaves the rest to the controls beside them. From
+#   about 174 on the audio tracks reach too far to the right, unless their names
+#   are shorter than the English ones. Leave the line out if your names fit the
+#   usual 148.
 # - Each line under [text] is `name = "text"`. Keep the name, translate the text.
 # - A word in braces, like {n}, is filled in by Renver. Keep it as it is, braces
 #   and all, and put it where your sentence needs it.

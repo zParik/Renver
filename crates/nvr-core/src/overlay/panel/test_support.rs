@@ -143,7 +143,7 @@ fn written_in_code(text: &str, own_names: bool) -> bool {
     if ["Q", "W", "E"].contains(&text) {
         return false;
     }
-    let same = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"];
+    let same = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"];
     let names = Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name());
     let rest = same.into_iter().chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
@@ -248,6 +248,9 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         check(source, true, &|info| info.source = Some(source.to_string()), &same, &says(alone));
         check(source, true, &|info| (info.source, info.picked, info.remembered) = (Some(source.to_string()), Some("1234".to_string()), Some(true)), &same, &says(picked));
     }
+    // The two buttons for a window change each by itself.
+    check("a picked window that is new", true, &|info| (info.picked, info.remembered) = (Some("1234".to_string()), Some(false)), &same, &says(&[Text::StopCapturing, Text::DetectNextTime]));
+    check("a window that is known", true, &|info| info.remembered = Some(true), &same, &says(&[Text::CaptureUntilItCloses, Text::StopDetecting]));
     check("nothing to pick", true, &|info| info.window = None, &same, &says(&[Text::NoWindowToCapture]));
     check("no picking here", true, &|info| info.capture = Some(false), &same, &says(&[Text::HyprlandOnly]));
     check("a mode that is set", true, &|info| info.always = true, &same, &says(&[Text::AllTheTime, Text::SetByAlways]));
@@ -273,6 +276,19 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     check("the overlay", true, &|_| {}, &|panel| panel.config.input_overlay = true, &says(&[Text::DragToMove, Text::OverlayTheme]));
     check("a clip that empties the buffer", true, &|_| {}, &same, &says(&[Text::NextClipStartsAfterThis]));
     check("a buffer that stays", true, &|_| {}, &|panel| panel.config.clip_clears_buffer = false, &says(&[Text::ClipsCanOverlap]));
+    // The page has no room to spare then. The warning about a size is longer
+    // for the larger one.
+    for (clears, size, name, note) in [(true, 50, "everything on, and a clip that empties the buffer", Text::NextClipStartsAfterThis), (false, 10, "everything on, and a buffer that stays", Text::ClipsCanOverlap)] {
+        let change = |panel: &mut Panel| (panel.config.input_overlay, panel.config.compress, panel.config.clip_clears_buffer, panel.config.compress_size_mb) = (true, true, clears, size);
+        let warning = |texts: &'static Texts| texts.fill(Text::SizeWarning, &[("secs", &good_secs(size).unwrap().to_string()), ("size", &size.to_string())]);
+        check(name, true, &|_| {}, &change, &|texts| vec![texts.get(note).to_string(), texts.get(Text::OverlayTheme).to_string(), warning(texts), texts.get(Text::Original).to_string()]);
+    }
+    let long_keys = |panel: &mut Panel| {
+        for (action, combo) in Action::ALL.into_iter().zip(LONG_KEYS) {
+            panel.config.set_key(action, Combo::parse(combo).unwrap().as_ref());
+        }
+    };
+    check("the longest keys", true, &|_| {}, &long_keys, &|_| LONG_KEYS.map(str::to_string).to_vec());
     check("much memory", true, &|_| {}, &|panel| (panel.config.duration_secs, panel.config.bitrate_mbps) = (60, 200), &|texts| vec![texts.fill(Text::MemoryGb, &[("n", &texts.number(1.5, 1))])]);
     let long = |panel: &mut Panel| (panel.config.duration_secs, panel.config.short_clip_secs, panel.config.medium_clip_secs, panel.config.bitrate_mbps) = (295, 150, 150, MAX_BITRATE);
     check("the longest lengths", true, &|_| {}, &long, &|texts| {
@@ -586,6 +602,10 @@ pub(super) fn check_only_one_list_is_open(daemon: Daemon) {
 /// English is 4.0, between two choices.
 const APART: f32 = 4.0;
 
+/// Keys in the order of `Action::ALL` that are nearly as wide as the button of
+/// a key has room for: 105.8 of 106.0 units.
+const LONG_KEYS: [&str; Action::COUNT] = ["SHIFT+SUPER+F1", "SHIFT+SUPER+F2", "SHIFT+SUPER+F3", "SHIFT+SUPER+F4", "SHIFT+SUPER+F5", "SHIFT+SUPER+F6"];
+
 /// What the sum of many widths may be off by.
 const SLACK: f32 = 0.1;
 
@@ -599,11 +619,24 @@ fn placed_texts(panel: &Panel) -> Vec<(&str, Rect)> {
     panel.scene.items.iter().filter_map(placed).collect()
 }
 
-/// Whether `text` was cut to fit. A text that is written with dots at its end,
-/// or the last line of one, was not.
-fn is_cut(texts: &Texts, text: &str) -> bool {
-    let written = |entry: &str| entry.ends_with('…') && (entry == text || text != "…" && entry.ends_with(&format!(" {text}")));
-    text.ends_with('…') && !Text::ALL.iter().flat_map(|entry| texts.forms(*entry)).any(written)
+/// Whether `text` is `entry` with something in each of its places.
+fn fills(entry: &str, text: &str) -> bool {
+    let place = entry.split_once('{').and_then(|(before, rest)| Some((before, rest.split_once('}')?.1)));
+    match place {
+        Some((before, after)) => text.strip_prefix(before).is_some_and(|rest| rest.char_indices().skip(1).any(|(at, _)| fills(after, &rest[at..]))),
+        None => entry == text,
+    }
+}
+
+/// Whether the last of `lines` was cut to fit. It was not when it ends a text
+/// that is written with dots, by itself or with some of the lines before it.
+fn is_cut(texts: &Texts, lines: &[&str]) -> bool {
+    let whole = |first: usize| {
+        let shown = lines[first..].join(" ");
+        Text::ALL.iter().flat_map(|entry| texts.forms(*entry)).any(|entry| entry.ends_with('…') && fills(entry, &shown))
+    };
+    // No text of the panel has more than five lines.
+    lines.last().is_some_and(|text| text.ends_with('…')) && !(lines.len().saturating_sub(5)..lines.len()).any(whole)
 }
 
 /// Whether `text` is the beginning of a name that the daemon gives.
@@ -623,11 +656,12 @@ fn misfits(panel: &Panel, english: &Panel, names_are_long: bool) -> Vec<String> 
         faults.push(format!("the panel is {height} units tall, and the English one {}", english.scene.height));
     }
     let texts = placed_texts(panel);
-    for (text, _) in &texts {
+    let shown: Vec<&str> = texts.iter().map(|(text, _)| *text).collect();
+    for (index, text) in shown.iter().enumerate() {
         if text.is_empty() {
             faults.push("a text is empty".to_string());
         }
-        if is_cut(panel.texts, text) && !(names_are_long && begins_a_name(panel, text)) {
+        if is_cut(panel.texts, &shown[..=index]) && !(names_are_long && begins_a_name(panel, text)) {
             faults.push(format!("{text:?} is cut"));
         }
     }
@@ -671,7 +705,10 @@ fn misfits(panel: &Panel, english: &Panel, names_are_long: bool) -> Vec<String> 
     // sides. A row may reach into the space between them, but not as far as
     // to be taken for one of the other side.
     let lines: Vec<f32> = panel.scene.items.iter().filter_map(|item| if let Item::Pill { rect, .. } = item { (rect.w == WIDTH - 2.0 * PAD).then_some(rect.y) } else { None }).collect();
-    let [top, bottom] = lines[..] else { panic!("the lines across the panel are not two: {lines:?}") };
+    let [top, bottom] = lines[..] else {
+        faults.push(format!("the lines across the panel are not two: {lines:?}"));
+        return faults;
+    };
     for (name, rect) in things.iter().filter(|(_, rect)| !panel.more && rect.y > top && rect.bottom() < bottom) {
         if rect.x < WIDTH / 2.0 && rect.right() > WIDTH / 2.0 {
             faults.push(format!("{name} crosses the middle between the two sides, which is at {}: it spans {:.1} to {:.1}", WIDTH / 2.0, rect.x, rect.right()));
@@ -787,24 +824,78 @@ pub(super) fn check_a_long_word_widens_the_save_button(quiet: fn(bool) -> Daemon
     assert_eq!(complaint("recording", long, quiet), "");
 }
 
-pub(super) fn check_a_key_gives_way_to_its_label(quiet: fn(bool) -> Daemon) {
-    let long = made_up("", &["save_clip_key = \"Clip-Taste hier\"", "press_keys = \"Tasten drücken\""]);
-    let panel = walk("key waits", long, quiet);
-    let [key, other] = [Action::Save, Action::Overlay].map(|action| panel.scene.stop(Stop::Key(action)).unwrap());
-    let label = panel.fonts.width(Face::SemiBold, 15.0, "Clip-Taste hier");
-    assert_eq!((other.w, other.right()), (122.0, PAD + 224.0));
-    assert!(key.right() == other.right() && key.w < 122.0 && key.w > 92.0, "{key:?}");
-    assert!((key.x - PAD - label - 8.0).abs() < SLACK, "{key:?}");
-    // What the key says is written smaller then, and not left out.
-    assert!(texts(&panel).contains(&"Tasten drücken".to_string()), "{:?}", texts(&panel));
-    assert_eq!(complaint("key waits", long, quiet), "");
+pub(super) fn check_a_key_is_as_wide_in_every_language(quiet: fn(bool) -> Daemon) {
+    let entries = ["save_clip_key", "short_clip", "panel_key", "medium_clip", "record_key", "screenshot"].map(|name| format!("{name} = \"Taste für Aufnahmen\""));
+    let long = made_up("", &entries.each_ref().map(String::as_str));
+    let [panel, english] = [long, Texts::of(Lang::En)].map(|texts| walk("recording", texts, quiet));
+    for action in Action::ALL {
+        let key = panel.scene.stop(Stop::Key(action)).unwrap();
+        assert_eq!((key.w, Some(key)), (122.0, english.scene.stop(Stop::Key(action))), "{action:?}");
+    }
+    // The labels of English leave the space that they are meant to.
+    for (_, label) in KEYS.into_iter().flatten() {
+        let width = english.fonts.width(Face::SemiBold, 15.0, english.texts.get(label));
+        assert!(width <= KEY_HALF - KEY_BUTTON - KEY_GAP, "{label:?}: {width}");
+    }
+}
 
-    // It is never narrower than a key needs, so a label can be too long.
-    let longer = made_up("", &["save_clip_key = \"Taste zum Speichern\"", "press_keys = \"Jetzt die neuen Tasten drücken\""]);
-    assert_eq!(walk("key waits", longer, quiet).scene.stop(Stop::Key(Action::Save)).unwrap().w, 92.0);
-    let said = complaint("key waits", longer, quiet);
-    assert!(said.contains("\"Taste zum Speichern\" runs into Key(Save)"), "{said}");
+pub(super) fn check_a_long_label_of_a_key_is_found(quiet: fn(bool) -> Daemon) {
+    let fonts = Fonts::new();
+    let width = |label: &str| fonts.width(Face::SemiBold, 15.0, label);
+    let said = |label: &str| complaint("recording", made_up("", &[&format!("save_clip_key = \"{label}\"")]), quiet);
+    // The half of a row leaves 102 units beside the button.
+    for (label, room, fault) in [("Clips sichern", 88.0..92.0, None), ("Clip-Taste hier", 101.0..102.0, Some("stands only 0.3 units from")), ("Clip abspeichern", 110.0..118.0, Some("runs into"))] {
+        assert!(room.contains(&width(label)), "{label}: {}", width(label));
+        let said = said(label);
+        match fault {
+            Some(fault) => assert!(said.contains(&format!("\"{label}\" {fault} Key(Save) \"ALT + 1\"")), "{said}"),
+            None => assert_eq!(said, ""),
+        }
+    }
+
+    // What a key says is written smaller when it is long, and not left out.
+    let words = |press: &str| made_up("", &[&format!("press_keys = \"{press}\"")]);
+    let size = |press: &str| walk("key waits", words(press), quiet).scene.items.iter().find_map(|item| match item {
+        Item::Text { size, text, .. } if text == press => Some(*size),
+        _ => None,
+    });
+    assert_eq!((size("Drücken"), size("Tasten drücken")), (Some(14.0), Some(14.0)));
+    assert_eq!(size("Taste nun drücken"), Some(12.0));
+    assert_eq!(complaint("key waits", words("Taste nun drücken"), quiet), "");
+    let said = complaint("key waits", words("Jetzt die neuen Tasten drücken"), quiet);
     assert!(said.contains("…\" is cut"), "{said}");
+}
+
+/// The longest keys that English shows whole are whole in every language, and
+/// one that is not is found.
+pub(super) fn check_long_keys_are_whole(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let mut seen = 0;
+    beside_walks(panel_in, quiet, &mut |name, made, _| {
+        if name != "the longest keys" {
+            return;
+        }
+        seen += 1;
+        let english = made(Texts::of(Lang::En));
+        for texts in std::iter::once(Texts::of(Lang::En)).chain([made_up("labels = 160", &["save_clip_key = \"Taste für Aufnahmen\""])]) {
+            let mut panel = made(texts);
+            for (action, combo) in Action::ALL.into_iter().zip(LONG_KEYS) {
+                let key = panel.scene.stop(Stop::Key(action)).unwrap();
+                let shown = panel.scene.items.iter().find_map(|item| if let Item::Text { size, text, .. } = item { (text == combo).then_some(*size) } else { None });
+                assert_eq!(shown, Some(12.0), "{combo}");
+                // Hardly any room is left, so that a narrower button would cut it.
+                let left = key.w - 16.0 - panel.fonts.width(Face::SemiBold, 12.0, combo);
+                assert!((0.0..1.0).contains(&left), "{combo}: {left}");
+            }
+            for item in &mut panel.scene.items {
+                if let Item::Text { text, .. } = item && text == LONG_KEYS[1] {
+                    *text = "SHIFT+SUPER…".to_string();
+                }
+            }
+            let faults = misfits(&panel, &english, false);
+            assert!(faults.contains(&"\"SHIFT+SUPER…\" is cut".to_string()), "{faults:?}");
+        }
+    });
+    assert_eq!(seen, 1);
 }
 
 pub(super) fn check_a_label_that_is_too_long_is_found(quiet: fn(bool) -> Daemon) {
@@ -827,6 +918,14 @@ pub(super) fn check_a_text_that_is_cut_is_found(quiet: fn(bool) -> Daemon) {
     let texts = made_up("", &dots);
     assert!(placed_texts(&walk("phrase", texts, quiet)).iter().any(|(text, _)| text.ends_with('…') && !dots[1].contains(&format!("\"{text}"))));
     assert_eq!(complaint("phrase", texts, quiet), "");
+    // Nor is one whose places are filled in, but it can be cut all the same.
+    let sentence = "Sag deinen Satz jetzt bitte laut und deutlich in das Mikrofon, damit Renver ihn sich merken kann und später";
+    for (speak, cut) in [("Runde {take} von {takes}…".to_string(), false), (format!("{sentence} erkennt, Runde {{take}} von {{takes}}…"), false), (format!("{sentence} {sentence} {sentence} {{take}} von {{takes}}…"), true)] {
+        let texts = made_up("", &[&format!("take_speak = \"{speak}\"")]);
+        let shown = walk("phrase", texts, quiet);
+        assert!(placed_texts(&shown).iter().any(|(text, _)| text.ends_with('…')), "{speak}");
+        assert_eq!(complaint("phrase", texts, quiet).contains("…\" is cut"), cut, "{speak}");
+    }
 }
 
 pub(super) fn check_a_button_that_meets_another_is_found(quiet: fn(bool) -> Daemon) {
@@ -868,6 +967,32 @@ pub(super) fn check_only_a_name_may_be_cut(quiet: fn(bool) -> Daemon) {
     let cut = shown(made_up("", &[&format!("next_clip_starts_after_this = \"{}\"", "Der nächste Clip beginnt dort. ".repeat(12).trim())]));
     let faults = misfits(&cut, &english, true);
     assert!(faults.len() == 1 && faults.iter().all(|fault| fault.contains("Clip beginnt dort") && fault.ends_with("…\" is cut")), "{faults:?}");
+}
+
+/// Each of the two buttons for a window can stand beside either of the others.
+pub(super) fn check_every_pair_of_buttons_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let pairs: [(&[&str], &str); 2] = [
+        (&["capture_until_it_closes = \"Aufnehmen\"", "stop_capturing = \"Aufnahme davon beenden\"", "detect_next_time = \"Nächstes Mal erkennen\""], "de a picked window that is new: Next \"Nächstes Mal erkennen\" crosses the middle"),
+        (&["capture_until_it_closes = \"Aufnehmen bis zum Ende\"", "stop_detecting = \"Nicht mehr erkennen\""], "de a window that is known: Next \"Nicht mehr erkennen\" crosses the middle"),
+    ];
+    for (entries, fault) in pairs {
+        let found = misfits_everywhere(made_up("", entries), config, panel_in, quiet);
+        assert!(found.len() == 1 && found[0].starts_with(fault), "and nowhere else: {found:?}");
+    }
+}
+
+/// The page with everything on it has no room for a line more.
+pub(super) fn check_the_tallest_page_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let entries = ["next_clip_starts_after_this = \"Der nächste Clip beginnt dort, wo dieser hier aufgehört hat.\"", "clips_can_overlap = \"Clips dürfen zum Teil dieselben Bilder und denselben Ton enthalten.\""];
+    let found = misfits_everywhere(made_up("", &entries), config, panel_in, quiet);
+    assert!(found.len() == 1 && found[0].starts_with("de everything on, and a clip that empties the buffer and 1 more: the panel is "), "{found:?}");
+}
+
+/// A panel without its two lines is a fault like the others.
+pub(super) fn check_missing_lines_are_a_fault(quiet: fn(bool) -> Daemon) {
+    let (mut panel, english) = (walk("recording", Texts::of(Lang::En), quiet), walk("recording", Texts::of(Lang::En), quiet));
+    panel.scene.items.retain(|item| !matches!(item, Item::Pill { rect, .. } if rect.h == 1.0));
+    assert_eq!(misfits(&panel, &english, false), ["the lines across the panel are not two: []"]);
 }
 
 /// What only some states show is looked at in every language too.

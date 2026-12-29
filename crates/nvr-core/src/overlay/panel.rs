@@ -294,10 +294,11 @@ const KEYS: [[(Action, Text); 2]; 3] = [
 ];
 /// Width of a key with its label, two of which stand in a row.
 const KEY_HALF: f32 = 224.0;
-/// Width of the button of a key, the least it gives way to a longer label, and
-/// the space between the two.
+/// Width of the button of a key. It is the same in every language, so that a
+/// long label never cuts the keys of the player.
 const KEY_BUTTON: f32 = 122.0;
-const LEAST_KEY_BUTTON: f32 = 92.0;
+/// The space that a label is meant to keep from that button.
+#[cfg(test)]
 const KEY_GAP: f32 = 8.0;
 
 /// A phrase shorter than this many seconds is told to be short.
@@ -1892,9 +1893,8 @@ impl Panel {
     /// The key of `action` in the half of a row that starts at `x`.
     fn compose_key(&self, sketch: &mut Sketch, action: Action, label: &str, x: f32, y: f32) {
         let (control, waiting) = (Control::Key(action), self.capture == Some(action));
-        let taken = sketch.text(Face::SemiBold, 15.0, x, y + CONTROL / 2.0, WHITE, label) + KEY_GAP;
-        let width = (KEY_HALF - taken).clamp(LEAST_KEY_BUTTON, KEY_BUTTON);
-        let rect = Rect::new(x + KEY_HALF - width, y, width, CONTROL);
+        let rect = Rect::new(x + KEY_HALF - KEY_BUTTON, y, KEY_BUTTON, CONTROL);
+        sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
         let word = |text: Text| sketch.texts.get(text).to_string();
         let (text, short, ink) = match self.config.key(action) {
             _ if waiting => (word(Text::PressKeys), word(Text::PressKeys), PALE_PINK),
@@ -1903,7 +1903,7 @@ impl Panel {
         };
         // Long combinations are written closer together, long words smaller,
         // and both are cut at last.
-        let room = width - 16.0;
+        let room = KEY_BUTTON - 16.0;
         let (size, text) = match self.fonts.width(Face::SemiBold, 14.0, &text) <= room {
             true => (14.0, text),
             false => (12.0, self.fonts.wrap(Face::SemiBold, 12.0, &short, room, 1).into_iter().next().unwrap_or_default()),
@@ -3881,8 +3881,33 @@ mod tests {
     }
 
     #[test]
-    fn the_button_of_a_key_gives_way_to_a_longer_label() {
-        check_a_key_gives_way_to_its_label(quiet);
+    fn the_button_of_a_key_is_as_wide_in_every_language() {
+        check_a_key_is_as_wide_in_every_language(quiet);
+    }
+
+    #[test]
+    fn a_label_of_a_key_that_is_too_long_is_found() {
+        check_a_long_label_of_a_key_is_found(quiet);
+    }
+
+    #[test]
+    fn a_long_key_is_whole_in_every_language() {
+        check_long_keys_are_whole(panel_in, quiet);
+    }
+
+    #[test]
+    fn every_pair_of_buttons_for_a_window_is_judged() {
+        check_every_pair_of_buttons_is_judged(&held_config(), panel_in, quiet);
+    }
+
+    #[test]
+    fn the_page_with_everything_on_is_judged() {
+        check_the_tallest_page_is_judged(&held_config(), panel_in, quiet);
+    }
+
+    #[test]
+    fn a_panel_without_its_lines_is_a_fault() {
+        check_missing_lines_are_a_fault(quiet);
     }
 
     #[test]
