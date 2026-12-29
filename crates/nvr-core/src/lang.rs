@@ -370,10 +370,16 @@ texts! {
     KeyIsScreenshot => "key_is_screenshot",
 }
 
+/// Width of the column of labels, for a file that does not set it.
+const LABELS: f32 = 148.0;
+/// The least and the most that a file may set. The controls need the rest.
+const LABELS_RANGE: [f32; 2] = [96.0, 200.0];
+
 /// A language file as it is written.
 #[derive(Deserialize)]
 struct File {
     decimal: String,
+    labels: Option<f32>,
     text: BTreeMap<String, Written>,
 }
 
@@ -387,6 +393,10 @@ enum Written {
 /// Reads a file, and refuses one that is not put together as it should be.
 fn parse(source: &str) -> Result<File, String> {
     let file: File = toml::from_str(source).map_err(|error| error.to_string())?;
+    let [least, most] = LABELS_RANGE;
+    if let Some(labels) = file.labels.filter(|labels| !(least..=most).contains(labels)) {
+        return Err(format!("labels is not between {least} and {most}: {labels}"));
+    }
     for (name, entry) in &file.text {
         let Written::Counted(forms) = entry else { continue };
         if let Some(form) = forms.keys().find(|form| Form::named(form).is_none()) {
@@ -439,6 +449,7 @@ impl Entry {
 pub struct Texts {
     lang: Lang,
     decimal: &'static str,
+    labels: f32,
     /// In the order of `Text::ALL`.
     entries: Vec<Entry>,
 }
@@ -466,7 +477,7 @@ impl Texts {
 
     /// These texts, for a language that has none of its own.
     fn in_place_of(&self, lang: Lang) -> Texts {
-        Texts { lang, decimal: self.decimal, entries: self.entries.clone() }
+        Texts { lang, decimal: self.decimal, labels: self.labels, entries: self.entries.clone() }
     }
 
     /// Reads the file of a language. What it lacks is taken from `english`,
@@ -483,7 +494,7 @@ impl Texts {
                 None => english.map(|english| english.entries[text as usize].clone()).ok_or_else(|| format!("{} is missing", text.name())),
             })
             .collect::<Result<_, _>>()?;
-        Ok(Texts { lang, decimal: kept(file.decimal), entries })
+        Ok(Texts { lang, decimal: kept(file.decimal), labels: file.labels.unwrap_or(LABELS), entries })
     }
 
     pub fn lang(&self) -> Lang {
@@ -521,6 +532,19 @@ impl Texts {
         format!("{value:.places$}").replace('.', self.decimal)
     }
 
+    /// The width of the column of labels to the left of the controls, in units
+    /// of the panel.
+    pub fn labels(&self) -> f32 {
+        self.labels
+    }
+
+    /// The texts of a file that only a test knows. What it lacks is English.
+    #[cfg(test)]
+    pub fn made_up(lang: Lang, source: &str) -> &'static Texts {
+        let texts = Texts::read(lang, Some(source), Some(Texts::of(Lang::En)));
+        Box::leak(Box::new(texts.unwrap_or_else(|error| panic!("{error}: {source}"))))
+    }
+
     /// English with every letter turned into x, so that a text which does not
     /// come from here shows. The widths stay close to the English ones.
     #[cfg(test)]
@@ -537,7 +561,7 @@ impl Texts {
                     Entry::Counted(forms) => Entry::Counted(forms.iter().map(|&(form, text)| (form, turned(text))).collect()),
                 })
                 .collect();
-            Texts { lang: Lang::En, decimal: english.decimal, entries }
+            Texts { lang: Lang::En, decimal: english.decimal, labels: english.labels, entries }
         })
     }
 }
@@ -680,6 +704,10 @@ mod tests {
             .filter(|&wanted| wanted == Form::Other || numbers(wanted) > 0)
             .collect();
         let mut faults = Vec::new();
+        if !counts && let Written::Counted(_) = theirs {
+            // The panel would only ever show `other`.
+            faults.push(": forms for an entry that does not count".to_string());
+        }
         let forms: Vec<(Option<Form>, &str)> = match theirs {
             Written::Plain(text) => {
                 // Only a language with one form for every number can do so.
@@ -810,6 +838,37 @@ mod tests {
         assert_eq!(faults(Lang::En, &english.replace("decimal = \".\"", "decimal = \"\u{66b}\"")), [""; 0]);
         // A file that cannot be read has that one fault.
         assert_eq!(faults(Lang::De, "[text").len(), 1);
+    }
+
+    #[test]
+    fn a_file_may_set_the_width_of_the_labels() {
+        let with = |labels: &str| format!("decimal = \".\"\n{labels}\n[text]\n");
+        for (labels, width) in [("", 148.0), ("labels = 120", 120.0), ("labels = 96", 96.0), ("labels = 200", 200.0), ("labels = 131.5", 131.5)] {
+            assert_eq!(Texts::made_up(Lang::De, &with(labels)).labels(), width, "{labels}");
+        }
+        assert_eq!(Texts::of(Lang::En).labels(), 148.0);
+        // A language without a file has the English texts, and their width.
+        assert_eq!(Texts::of(Lang::En).in_place_of(Lang::De).labels(), 148.0);
+
+        let english = source(Lang::En).unwrap();
+        let faults_with = |labels: &str| faults(Lang::En, &english.replace("\n[text]\n", &format!("\n{labels}\n[text]\n")));
+        for labels in ["", "labels = 96", "labels = 160", "labels = 200"] {
+            assert_eq!(faults_with(labels), [""; 0], "{labels}");
+        }
+        for width in ["95.9", "0", "-120", "201", "nan", "inf"] {
+            let found = faults_with(&format!("labels = {width}"));
+            assert!(found.len() == 1 && found[0].starts_with("labels is not between 96 and 200: "), "{width}: {found:?}");
+        }
+        for labels in ["labels = \"160\"", "labels = true"] {
+            assert_eq!(faults_with(labels).len(), 1, "{labels}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_does_not_count_has_no_forms() {
+        let forms = r#"close = { one = "a", other = "b" }"#;
+        assert_eq!(faults_of(Lang::De, forms), ["close: forms for an entry that does not count"]);
+        assert_eq!(faults_of(Lang::De, r#"close = { other = "b" }"#), ["close: forms for an entry that does not count"]);
     }
 
     #[test]

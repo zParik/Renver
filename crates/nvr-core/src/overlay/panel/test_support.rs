@@ -193,22 +193,18 @@ fn shows(shown: &[String], wanted: &str) -> bool {
 /// What a state has to show, in the words of the texts that it is given.
 type Shown<'a> = &'a dyn Fn(&'static Texts) -> Vec<String>;
 
+/// Makes the panel of a state, in the words of the texts that it is given.
+type Made<'a> = &'a dyn Fn(&'static Texts) -> Panel;
+
 /// Holds what no walk shows to words that come from the file, too. `panel_in`
 /// makes a panel with the words of the texts that it is given.
 pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
     // Each state names what it is about, in `shown`. A panel that does not show
     // that never came into the state, and would prove nothing. The English one
     // is asked too, because many short words are the same in x.
-    let check = |name: &str, recording: bool, info: &dyn Fn(&mut Info), change: &dyn Fn(&mut Panel), shown: Shown| {
+    beside_walks(panel_in, quiet, &mut |name, made, shown| {
         for words in [Texts::of(Lang::En), Texts::pseudo()] {
-            let mut panel = panel_in(words);
-            (panel.config, panel.applied) = (quiet_config(), quiet_config());
-            let Daemon::Running(mut said) = quiet(recording) else { unreachable!() };
-            info(&mut said);
-            panel.set_daemon(Daemon::Running(said));
-            change(&mut panel);
-            panel.rebuild();
-            let texts = texts(&panel);
+            let texts = texts(&made(words));
             for wanted in shown(words) {
                 assert!(shows(&texts, &wanted), "{name}: {wanted:?} is not shown: {texts:?}");
             }
@@ -218,6 +214,24 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
                 }
             }
         }
+    });
+}
+
+/// Goes through the states that no walk shows, and has `see` look at each: its
+/// name, how it is made with the words of some texts, and what it has to show.
+fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon, see: &mut dyn FnMut(&str, Made, Shown)) {
+    let mut check = |name: &str, recording: bool, info: &dyn Fn(&mut Info), change: &dyn Fn(&mut Panel), shown: Shown| {
+        let made = |words: &'static Texts| {
+            let mut panel = panel_in(words);
+            (panel.config, panel.applied) = (quiet_config(), quiet_config());
+            let Daemon::Running(mut said) = quiet(recording) else { unreachable!() };
+            info(&mut said);
+            panel.set_daemon(Daemon::Running(said));
+            change(&mut panel);
+            panel.rebuild();
+            panel
+        };
+        see(name, &made, shown);
     };
     let same = |_: &mut Panel| {};
     let says = |entries: &'static [Text]| move |texts: &'static Texts| entries.iter().map(|text| texts.get(*text).to_string()).collect::<Vec<_>>();
@@ -260,7 +274,13 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     check("a clip that empties the buffer", true, &|_| {}, &same, &says(&[Text::NextClipStartsAfterThis]));
     check("a buffer that stays", true, &|_| {}, &|panel| panel.config.clip_clears_buffer = false, &says(&[Text::ClipsCanOverlap]));
     check("much memory", true, &|_| {}, &|panel| (panel.config.duration_secs, panel.config.bitrate_mbps) = (60, 200), &|texts| vec![texts.fill(Text::MemoryGb, &[("n", &texts.number(1.5, 1))])]);
-    for copies in [1, 2] {
+    let long = |panel: &mut Panel| (panel.config.duration_secs, panel.config.short_clip_secs, panel.config.medium_clip_secs, panel.config.bitrate_mbps) = (295, 150, 150, MAX_BITRATE);
+    check("the longest lengths", true, &|_| {}, &long, &|texts| {
+        let memory = texts.fill(Text::MemoryGb, &[("n", &texts.number(11.1, 1))]);
+        vec![length_text(texts, 150), length_text(texts, 295), memory, texts.fill(Text::Bitrate, &[("n", &MAX_BITRATE.to_string())])]
+    });
+    // A number for each form that any of the languages has; the walk shows 3.
+    for copies in [1, 2, 11, 100] {
         let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
         check("copies while nothing runs", false, &|info| (info.copies, info.game) = (copies, String::new()), &same, &counts(Text::CopiesLeft));
         check("copies that wait", true, &|info| info.copies = copies, &same, &counts(Text::CopiesWait));
@@ -303,7 +323,9 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     // What stands beside the button that saves a clip.
     check("nothing to say", true, &|_| {}, &same, &says(&[Text::EscCloses]));
     check("changes to drop", true, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true), &says(&[Text::EscDropsChanges]));
-    check("a key that waits", true, &|_| {}, &|panel| panel.capture = Some(Action::Save), &says(&[Text::EscCancelsKey, Text::PressKeys]));
+    for action in Action::ALL {
+        check(&format!("a key that waits: {action:?}"), true, &|_| {}, &|panel| panel.capture = Some(action), &says(&[Text::EscCancelsKey, Text::PressKeys]));
+    }
     let press = |panel: &mut Panel, action: Action, mods: Mods, name: &str| {
         panel.capture = Some(action);
         panel.input(Input::Key(KeyPress { key: Key::Other, mods, name: name.to_string() }));
@@ -558,6 +580,303 @@ pub(super) fn check_only_one_list_is_open(daemon: Daemon) {
         assert_eq!(click_stop(&mut panel, button), []);
         assert_eq!(open(&panel), expected, "{button:?}");
     }
+}
+
+/// Least space between two things that stand beside each other. The least in
+/// English is 4.0, between two choices.
+const APART: f32 = 4.0;
+
+/// What the sum of many widths may be off by.
+const SLACK: f32 = 0.1;
+
+/// The texts of the panel, each with the place that its letters take, from the
+/// accents to the tails.
+fn placed_texts(panel: &Panel) -> Vec<(&str, Rect)> {
+    let placed = |item| match item {
+        &Item::Text { face, size, x, baseline, ref text, .. } => Some((text.as_str(), Rect::new(x, baseline - 0.9 * size, panel.fonts.width(face, size, text), 1.15 * size))),
+        _ => None,
+    };
+    panel.scene.items.iter().filter_map(placed).collect()
+}
+
+/// Whether `text` was cut to fit. A text that is written with dots at its end,
+/// or the last line of one, was not.
+fn is_cut(texts: &Texts, text: &str) -> bool {
+    let written = |entry: &str| entry.ends_with('…') && (entry == text || text != "…" && entry.ends_with(&format!(" {text}")));
+    text.ends_with('…') && !Text::ALL.iter().flat_map(|entry| texts.forms(*entry)).any(written)
+}
+
+/// Whether `text` is the beginning of a name that the daemon gives.
+fn begins_a_name(panel: &Panel, text: &str) -> bool {
+    let Daemon::Running(info) = &panel.daemon else { return false };
+    let names = std::iter::once(&info.game).chain(&info.picked).chain(info.window.as_ref().map(|(_, name)| name)).chain(info.displays.iter().map(|display| &display.label));
+    let kept = text.trim_end_matches('…').trim_end();
+    !kept.is_empty() && names.into_iter().any(|name| name.split_whitespace().collect::<Vec<_>>().join(" ").starts_with(kept))
+}
+
+/// What of the panel does not fit as it does in English, one line for each.
+/// With `names_are_long`, a name that the daemon gives may be cut.
+fn misfits(panel: &Panel, english: &Panel, names_are_long: bool) -> Vec<String> {
+    let mut faults = Vec::new();
+    let height = panel.scene.height;
+    if height != english.scene.height {
+        faults.push(format!("the panel is {height} units tall, and the English one {}", english.scene.height));
+    }
+    let texts = placed_texts(panel);
+    for (text, _) in &texts {
+        if text.is_empty() {
+            faults.push("a text is empty".to_string());
+        }
+        if is_cut(panel.texts, text) && !(names_are_long && begins_a_name(panel, text)) {
+            faults.push(format!("{text:?} is cut"));
+        }
+    }
+
+    // An open list covers what is below it.
+    let covered = panel.scene.items.iter().any(|item| matches!(item, Item::List { .. }));
+    // What stands in the panel by itself: each control with the text in it,
+    // and each text that is in none.
+    let inside = |rect: &Rect, control: &Rect| rect.x >= control.x + APART && rect.right() <= control.right() - APART && rect.y >= control.y && rect.bottom() <= control.bottom();
+    let free = texts.iter().filter(|(_, rect)| !panel.scene.hits.iter().any(|(_, control)| inside(rect, control)));
+    let mut things: Vec<(String, Rect)> = free.map(|(text, rect)| (format!("{text:?}"), *rect)).collect();
+    for (control, rect) in &panel.scene.hits {
+        let own: Vec<&str> = texts.iter().filter(|(_, text)| inside(text, rect)).map(|(text, _)| *text).collect();
+        let name = own.iter().fold(format!("{control:?}"), |name, text| format!("{name} {text:?}"));
+        if own.len() > 1 && !covered {
+            faults.push(format!("{name} holds more than one text"));
+        }
+        things.push((name, *rect));
+    }
+    for (name, rect) in &things {
+        if rect.x < PAD - SLACK || rect.right() > WIDTH - PAD + SLACK || rect.y < 0.0 || rect.bottom() > height {
+            faults.push(format!("{name} leaves the panel: it spans {:.1} to {:.1}, and the margins are at {PAD} and {}", rect.x, rect.right(), WIDTH - PAD));
+        }
+    }
+    if covered {
+        return faults;
+    }
+
+    for (index, (name, rect)) in things.iter().enumerate() {
+        for (other, there) in &things[index + 1..] {
+            let level = rect.y < there.bottom() && there.y < rect.bottom();
+            let between = (there.x - rect.right()).max(rect.x - there.right());
+            if level && between < 0.0 {
+                faults.push(format!("{name} runs into {other} by {:.1} units", -between));
+            } else if level && between < APART - SLACK {
+                faults.push(format!("{name} stands only {between:.1} units from {other}"));
+            }
+        }
+    }
+    // Between the two lines across the panel the settings are split over two
+    // sides. A row may reach into the space between them, but not as far as
+    // to be taken for one of the other side.
+    let lines: Vec<f32> = panel.scene.items.iter().filter_map(|item| if let Item::Pill { rect, .. } = item { (rect.w == WIDTH - 2.0 * PAD).then_some(rect.y) } else { None }).collect();
+    let [top, bottom] = lines[..] else { panic!("the lines across the panel are not two: {lines:?}") };
+    for (name, rect) in things.iter().filter(|(_, rect)| !panel.more && rect.y > top && rect.bottom() < bottom) {
+        if rect.x < WIDTH / 2.0 && rect.right() > WIDTH / 2.0 {
+            faults.push(format!("{name} crosses the middle between the two sides, which is at {}: it spans {:.1} to {:.1}", WIDTH / 2.0, rect.x, rect.right()));
+        }
+    }
+    faults
+}
+
+/// Holds the panel to the room that the English one takes in the same state.
+/// With `names_are_long`, a name that the daemon gives may be cut.
+pub(super) fn fits_like_english(name: &str, panel: &Panel, english: &Panel, names_are_long: bool) {
+    let faults = misfits(panel, english, names_are_long);
+    assert!(faults.is_empty(), "{}", faults.iter().map(|fault| format!("\n{name}: {fault}")).collect::<String>());
+}
+
+/// What does not fit in the words of `texts`, in every walk and every state
+/// beside them. A fault that shows in many of them is one line.
+fn misfits_everywhere(texts: &'static Texts, config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) -> Vec<String> {
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    let mut look = |name: &str, panel: &Panel, english: &Panel| {
+        for fault in misfits(panel, english, false) {
+            match found.iter_mut().find(|(other, _)| *other == fault) {
+                Some((_, names)) => names.push(name.to_string()),
+                None => found.push((fault, vec![name.to_string()])),
+            }
+        }
+    };
+    for ((name, panel), (_, english)) in walks(texts, config, quiet).iter().zip(&walks(Texts::of(Lang::En), config, quiet)) {
+        look(name, panel, english);
+    }
+    beside_walks(panel_in, quiet, &mut |name, made, _| look(name, &made(texts), &made(Texts::of(Lang::En))));
+    let others = |names: &[String]| if names.len() > 1 { format!(" and {} more", names.len() - 1) } else { String::new() };
+    found.iter().map(|(fault, names)| format!("{} {}{}: {fault}", texts.lang().code(), names[0], others(names))).collect()
+}
+
+/// Holds every language to the room of the English panel, and says of all of
+/// them at once what does not fit.
+pub(super) fn check_every_language_fits(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let found: Vec<String> = std::thread::scope(|scope| {
+        let looks: Vec<_> = Lang::ALL.iter().map(|lang| scope.spawn(|| misfits_everywhere(Texts::of(*lang), config, panel_in, quiet))).collect();
+        looks.into_iter().flat_map(|look| look.join().unwrap()).collect()
+    });
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
+}
+
+/// The texts of a made-up file: `top` stands above the entries, each of `entries`
+/// is a line, and the rest is English.
+fn made_up(top: &str, entries: &[&str]) -> &'static Texts {
+    Texts::made_up(Lang::De, &format!("decimal = \",\"\n{top}\n[text]\n{}\n", entries.join("\n")))
+}
+
+/// The panel in one of the walks.
+fn walk(wanted: &str, texts: &'static Texts, quiet: fn(bool) -> Daemon) -> Panel {
+    walks(texts, &quiet_config(), quiet).into_iter().find(|(name, _)| *name == wanted).unwrap().1
+}
+
+/// What `fits_like_english` says about a walk with the words of `texts`, or
+/// nothing when it fits.
+fn complaint(wanted: &str, texts: &'static Texts, quiet: fn(bool) -> Daemon) -> String {
+    let (panel, english) = (walk(wanted, texts, quiet), walk(wanted, Texts::of(Lang::En), quiet));
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fits_like_english(&format!("made up {wanted}"), &panel, &english, false)));
+    held.err().map_or(String::new(), |why| *why.downcast::<String>().unwrap())
+}
+
+pub(super) fn check_the_label_column_follows_the_language(quiet: fn(bool) -> Daemon) {
+    let narrow = made_up("labels = 120", &[]);
+    // The first control of each row, on both pages and both sides, and a line
+    // below one.
+    let rows = |panel: &Panel| -> Vec<(Stop, f32)> {
+        let own = [Stop::Length, Stop::Language, Stop::More, Stop::Report, Stop::Close, Stop::Save, Stop::Film];
+        panel.scene.stops.iter().filter(|(stop, rect)| !own.contains(stop) && !matches!(stop, Stop::Key(_)) && [PAD, RIGHT_SIDE].iter().any(|side| (rect.x - side - panel.texts.labels()).abs() < 5.0)).map(|(stop, rect)| (*stop, rect.x)).collect()
+    };
+    for name in ["recording", "more", "phrase", "compress", "displays"] {
+        let (panel, english) = (walk(name, narrow, quiet), walk(name, Texts::of(Lang::En), quiet));
+        let (moved, before) = (rows(&panel), rows(&english));
+        assert!(before.len() >= 4, "{name}: {before:?}");
+        assert_eq!(moved, before.iter().map(|(stop, x)| (*stop, x - 28.0)).collect::<Vec<_>>(), "{name}");
+        for stop in [Stop::Close, Stop::Save] {
+            assert_eq!(panel.scene.stop(stop), english.scene.stop(stop), "{name}");
+        }
+    }
+    let note = |panel: &Panel| placed_texts(panel).iter().find(|(text, _)| text.starts_with("The next clip starts")).unwrap().1.x;
+    assert_eq!(note(&walk("recording", narrow, quiet)), RIGHT_SIDE + 120.0);
+}
+
+pub(super) fn check_a_long_word_widens_the_close_button(quiet: fn(bool) -> Daemon) {
+    let long = made_up("", &["close = \"Fenster schließen\""]);
+    for name in ["recording", "more"] {
+        let (panel, english) = (walk(name, long, quiet), walk(name, Texts::of(Lang::En), quiet));
+        let [close, before] = [&panel, &english].map(|panel| panel.scene.stop(Stop::Close).unwrap());
+        assert_eq!((before.right(), before.w), (WIDTH - PAD, 72.0));
+        assert_eq!(close.right(), before.right());
+        assert!((close.w - panel.fonts.width(Face::SemiBold, 14.0, "Fenster schließen") - 28.0).abs() < SLACK && close.w > 100.0, "{close:?}");
+        // What is left of it moves along.
+        for stop in [Stop::Report, Stop::More, Stop::Language] {
+            let [now, before] = [&panel, &english].map(|panel| panel.scene.stop(stop).unwrap());
+            assert!((before.x - now.x - (close.w - 72.0)).abs() < SLACK && now.w == before.w, "{stop:?}: {now:?}");
+        }
+        assert_eq!(complaint(name, long, quiet), "");
+    }
+    // A short word leaves it as wide as it is.
+    assert_eq!(walk("recording", made_up("", &["close = \"Zu\""]), quiet).scene.stop(Stop::Close).unwrap().w, 72.0);
+}
+
+pub(super) fn check_a_long_word_widens_the_save_button(quiet: fn(bool) -> Daemon) {
+    let long = made_up("", &["save_clip = \"Clip jetzt speichern\""]);
+    let save = |texts: &'static Texts| walk("recording", texts, quiet).scene.stop(Stop::Save).unwrap();
+    let panel = walk("recording", long, quiet);
+    let wide = panel.scene.stop(Stop::Save).unwrap();
+    assert_eq!(wide, Rect::new(PAD, wide.y, panel.fonts.width(Face::SemiBold, 15.0, "Clip jetzt speichern") + 58.0, 44.0));
+    assert!(wide.w > 150.0);
+    assert_eq!((save(Texts::of(Lang::En)).w, save(made_up("", &["save_clip = \"Los\""])).w), (128.0, 128.0));
+    assert_eq!(complaint("recording", long, quiet), "");
+}
+
+pub(super) fn check_a_key_gives_way_to_its_label(quiet: fn(bool) -> Daemon) {
+    let long = made_up("", &["save_clip_key = \"Clip-Taste hier\"", "press_keys = \"Tasten drücken\""]);
+    let panel = walk("key waits", long, quiet);
+    let [key, other] = [Action::Save, Action::Overlay].map(|action| panel.scene.stop(Stop::Key(action)).unwrap());
+    let label = panel.fonts.width(Face::SemiBold, 15.0, "Clip-Taste hier");
+    assert_eq!((other.w, other.right()), (122.0, PAD + 224.0));
+    assert!(key.right() == other.right() && key.w < 122.0 && key.w > 92.0, "{key:?}");
+    assert!((key.x - PAD - label - 8.0).abs() < SLACK, "{key:?}");
+    // What the key says is written smaller then, and not left out.
+    assert!(texts(&panel).contains(&"Tasten drücken".to_string()), "{:?}", texts(&panel));
+    assert_eq!(complaint("key waits", long, quiet), "");
+
+    // It is never narrower than a key needs, so a label can be too long.
+    let longer = made_up("", &["save_clip_key = \"Taste zum Speichern\"", "press_keys = \"Jetzt die neuen Tasten drücken\""]);
+    assert_eq!(walk("key waits", longer, quiet).scene.stop(Stop::Key(Action::Save)).unwrap().w, 92.0);
+    let said = complaint("key waits", longer, quiet);
+    assert!(said.contains("\"Taste zum Speichern\" runs into Key(Save)"), "{said}");
+    assert!(said.contains("…\" is cut"), "{said}");
+}
+
+pub(super) fn check_a_label_that_is_too_long_is_found(quiet: fn(bool) -> Daemon) {
+    let label = "frame_rate = \"Bilder in der Sekunde\"";
+    let said = complaint("recording", made_up("", &[label]), quiet);
+    assert!(said.starts_with("\nmade up recording: ") && said.contains("\"Bilder in der Sekunde\"") && said.contains("Fps(30) \"30\""), "{said}");
+    assert_eq!(said.lines().count(), 2, "and nothing else: {said}");
+    assert_eq!(complaint("recording", made_up("labels = 160", &[label]), quiet), "");
+    // One that only comes close is too long as well.
+    let said = complaint("recording", made_up("labels = 152", &[label]), quiet);
+    assert!(said.contains("\"Bilder in der Sekunde\" stands only "), "{said}");
+}
+
+pub(super) fn check_a_text_that_is_cut_is_found(quiet: fn(bool) -> Daemon) {
+    let long = "Sag deinen Satz und Renver speichert einen Clip davon. ".repeat(6);
+    let said = complaint("more", made_up("", &[&format!("say_your_phrase = \"{}\"", long.trim())]), quiet);
+    assert!(said.contains("\nmade up more: \"") && said.contains("…\" is cut"), "{said}");
+    // A text that is written with dots is not cut, on one line or on two.
+    let dots = ["cancel = \"Abbrechen…\"", "say_your_phrase = \"Sag deinen Satz, und Renver speichert einen Clip. Dafür hört Renver auf das Mikrofon, solange die Aufnahme läuft…\""];
+    let texts = made_up("", &dots);
+    assert!(placed_texts(&walk("phrase", texts, quiet)).iter().any(|(text, _)| text.ends_with('…') && !dots[1].contains(&format!("\"{text}"))));
+    assert_eq!(complaint("phrase", texts, quiet), "");
+}
+
+pub(super) fn check_a_button_that_meets_another_is_found(quiet: fn(bool) -> Daemon) {
+    // Both choices of the row grow to the right, up to the other side.
+    let said = complaint("recording", made_up("", &["during_games = \"Nur solange eines deiner vielen Spiele im Vordergrund läuft\""]), quiet);
+    assert!(said.contains("made up recording: ") && said.contains("Record(0) \"Nur solange") && said.contains("\"Short / medium\"") && said.contains(" runs into "), "{said}");
+    // One that stops short of it still stands between the two sides.
+    let said = complaint("recording", made_up("", &["during_games = \"Solange ein Spiel läuft, sonst nicht\""]), quiet);
+    assert!(said.contains("Record(1) \"All the time\" crosses the middle between the two sides") && !said.contains("runs into"), "{said}");
+    // The top row grows to the left, up to the name of the program.
+    let said = complaint("recording", made_up("", &[&format!("report_a_bug = \"{}\"", "Fehler melden ".repeat(6).trim())]), quiet);
+    assert!(said.contains("\"Renver\" runs into Languages"), "{said}");
+    // And past it, up to the margin.
+    let said = complaint("recording", made_up("", &[&format!("report_a_bug = \"{}\"", "Fehler melden ".repeat(14).trim())]), quiet);
+    assert!(said.contains("Languages leaves the panel"), "{said}");
+}
+
+pub(super) fn check_a_taller_panel_is_found(quiet: fn(bool) -> Daemon) {
+    // The warning takes a line more than in English. Which of the two it is
+    // depends on whether the daemon says how much is in the buffer.
+    let long = ["warn_restarts", "warn_restarts_length"].map(|name| format!("{name} = \"{}\"", "Damit beginnt die Aufnahme von vorn. ".repeat(6).trim()));
+    let said = complaint("staged", made_up("", &[&long[0], &long[1]]), quiet);
+    assert!(said.contains("made up staged: the panel is ") && said.contains(" units tall, and the English one "), "{said}");
+}
+
+pub(super) fn check_only_a_name_may_be_cut(quiet: fn(bool) -> Daemon) {
+    let name = "A game with a name that is a lot longer than any row of the panel is wide, and then some more of it. ".repeat(3);
+    let shown = |texts: &'static Texts| {
+        let mut panel = walk("copies", texts, quiet);
+        let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { game: name.clone(), window: Some((7, name.clone())), ..info }));
+        panel
+    };
+    let english = shown(Texts::of(Lang::En));
+    fits_like_english("long names", &english, &english, true);
+    let faults = misfits(&english, &english, false);
+    assert!(faults.len() == 2 && faults.iter().all(|fault| fault.starts_with("\"A game") && fault.ends_with("…\" is cut")), "{faults:?}");
+    // The panel's own words are not a name.
+    let cut = shown(made_up("", &[&format!("next_clip_starts_after_this = \"{}\"", "Der nächste Clip beginnt dort. ".repeat(12).trim())]));
+    let faults = misfits(&cut, &english, true);
+    assert!(faults.len() == 1 && faults.iter().all(|fault| fault.contains("Clip beginnt dort") && fault.ends_with("…\" is cut")), "{faults:?}");
+}
+
+/// What only some states show is looked at in every language too.
+pub(super) fn check_a_state_beside_the_walks_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let entries = ["screen_as_unsupported = \"Ganzer Bildschirm, weil dieser Desktop kein einzelnes Fenster aufnehmen kann\"", "frame_rate = \"Bilder in der Sekunde\""];
+    let found = misfits_everywhere(made_up("", &entries), config, panel_in, quiet);
+    assert!(found.iter().any(|line| line.starts_with("de unsupported and 1 more: \"Ganzer Bildschirm")), "{found:?}");
+    assert_eq!(found.iter().filter(|line| line.contains("\"Bilder in der Sekunde\"")).count(), 1, "one line for all of them: {found:?}");
+    assert!(found.iter().any(|line| line.starts_with("de recording and ") && line.contains("\"Bilder in der Sekunde\"")), "{found:?}");
 }
 
 /// Writes every walk as a PNG picture into the folder named by

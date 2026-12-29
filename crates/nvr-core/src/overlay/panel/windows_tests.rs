@@ -270,6 +270,61 @@ fn only_one_list_is_open_at_a_time() {
     check_only_one_list_is_open(running(true));
 }
 
+#[test]
+fn every_language_fits() {
+    check_every_language_fits(&Config::default(), panel_in, quiet);
+}
+
+#[test]
+fn the_label_column_follows_the_language() {
+    check_the_label_column_follows_the_language(quiet);
+}
+
+#[test]
+fn a_long_word_widens_the_close_button_to_the_left() {
+    check_a_long_word_widens_the_close_button(quiet);
+}
+
+#[test]
+fn a_long_word_widens_the_save_button() {
+    check_a_long_word_widens_the_save_button(quiet);
+}
+
+#[test]
+fn the_button_of_a_key_gives_way_to_a_longer_label() {
+    check_a_key_gives_way_to_its_label(quiet);
+}
+
+#[test]
+fn a_label_too_long_for_its_column_is_found_and_fits_a_wider_one() {
+    check_a_label_that_is_too_long_is_found(quiet);
+}
+
+#[test]
+fn a_text_that_is_cut_is_found() {
+    check_a_text_that_is_cut_is_found(quiet);
+}
+
+#[test]
+fn a_button_that_runs_into_its_neighbour_is_found() {
+    check_a_button_that_meets_another_is_found(quiet);
+}
+
+#[test]
+fn a_panel_that_grows_taller_is_found() {
+    check_a_taller_panel_is_found(quiet);
+}
+
+#[test]
+fn only_the_names_of_the_daemon_may_be_cut() {
+    check_only_a_name_may_be_cut(quiet);
+}
+
+#[test]
+fn what_only_some_states_show_is_judged_too() {
+    check_a_state_beside_the_walks_is_judged(&Config::default(), panel_in, quiet);
+}
+
 /// Writes the pictures of the walks, to look at them.
 #[test]
 #[ignore = "writes pictures"]

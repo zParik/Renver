@@ -27,10 +27,6 @@ const SIDE: f32 = 468.0;
 const GUTTER: f32 = 52.0;
 /// Left edge of the right side.
 const RIGHT_SIDE: f32 = PAD + SIDE + GUTTER;
-/// Width of the labels to the left of the controls.
-const LABELS: f32 = 148.0;
-/// Left edge of the controls on the left side.
-const COLUMN: f32 = PAD + LABELS;
 /// Height of a control.
 const CONTROL: f32 = 32.0;
 /// What the button of a list is wider than its text: the edges and the arrow.
@@ -298,7 +294,11 @@ const KEYS: [[(Action, Text); 2]; 3] = [
 ];
 /// Width of a key with its label, two of which stand in a row.
 const KEY_HALF: f32 = 224.0;
+/// Width of the button of a key, the least it gives way to a longer label, and
+/// the space between the two.
 const KEY_BUTTON: f32 = 122.0;
+const LEAST_KEY_BUTTON: f32 = 92.0;
+const KEY_GAP: f32 = 8.0;
 
 /// A phrase shorter than this many seconds is told to be short.
 const SHORT_PHRASE: f32 = 0.6;
@@ -690,6 +690,12 @@ impl Sketch<'_> {
         self.text(face, size, rect.x + (rect.w - width) / 2.0, rect.middle(), color, text);
     }
 
+    /// Left edge of the controls on the side that is laid out. The labels
+    /// before them are as wide as the language needs them.
+    fn column(&self) -> f32 {
+        self.side + self.texts.labels()
+    }
+
     fn label(&mut self, y: f32, text: &str) {
         self.text(Face::SemiBold, 15.0, self.side, y + CONTROL / 2.0, WHITE, text);
     }
@@ -706,7 +712,7 @@ impl Sketch<'_> {
     /// pill, the others are bare text. While the taken one is staged it is a
     /// pink outline, and the one that still runs keeps a deep pink fill.
     fn choices(&mut self, y: f32, stop: Stop, choices: Vec<(Control, String, Mark)>) {
-        let column = self.side + LABELS;
+        let column = self.column();
         let mut x = column;
         for (control, text, mark) in choices {
             let rect = Rect::new(x, y, self.fonts.width(Face::SemiBold, 14.0, &text) + 28.0, CONTROL);
@@ -1470,8 +1476,12 @@ impl Panel {
         let horse = Rect::new(PAD, y + 18.0 - HORSE / 2.0, HORSE * Stencil::horse().aspect(), HORSE);
         sketch.scene.items.push(Item::Horse { rect: horse });
         sketch.text(Face::Wordmark, 34.0, horse.right() + 14.0, y + 18.0, WHITE, "Renver");
-        let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
-        sketch.button(Stop::Close, Control::Close, close, texts.get(Text::Close));
+        // The buttons end at the margin, and a longer word moves what is left
+        // of it.
+        let label = texts.get(Text::Close);
+        let width = (fonts.width(Face::SemiBold, 14.0, label) + 28.0).max(72.0);
+        let close = Rect::new(right - width, y + 2.0, width, CONTROL);
+        sketch.button(Stop::Close, Control::Close, close, label);
         let label = texts.get(Text::ReportABug);
         let report = fonts.width(Face::SemiBold, 14.0, label) + 28.0;
         sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), label);
@@ -1507,7 +1517,7 @@ impl Panel {
             end += sketch.text(Face::Regular, 15.0, after, y + 10.0, PALE_PINK, game);
         }
         if copies > 0 {
-            let cancel = Rect::new((end + 20.0).max(COLUMN), y - 4.0, button, 28.0);
+            let cancel = Rect::new((end + 20.0).max(sketch.column()), y - 4.0, button, 28.0);
             sketch.button(Stop::Cancel, Control::Cancel, cancel, cancel_text);
             sketch.text(Face::Regular, 13.0, cancel.right() + 12.0, y + 10.0, GREY, &left);
         }
@@ -1553,14 +1563,15 @@ impl Panel {
             y += apply.h + 22.0;
         }
 
-        let save = Rect::new(PAD, y, 128.0, 44.0);
+        let label = texts.get(Text::SaveClip);
+        let save = Rect::new(PAD, y, (fonts.width(Face::SemiBold, 15.0, label) + 58.0).max(128.0), 44.0);
         let (fill, ink) = match (self.recording(), sketch.hovers(Control::Save)) {
             (false, _) => (LINE, GREY),
             (true, true) => (PALE_PINK, BLACK),
             (true, false) => (PINK, BLACK),
         };
         sketch.pill(save, fill);
-        sketch.centered(Face::SemiBold, 15.0, save, ink, texts.get(Text::SaveClip));
+        sketch.centered(Face::SemiBold, 15.0, save, ink, label);
         sketch.control(Control::Save, save);
         sketch.scene.stops.push((Stop::Save, save));
         let mut buttons = save.right();
@@ -1614,7 +1625,7 @@ impl Panel {
         let Some(below) = sketch.scene.stop(Stop::Display) else { return };
         let displays = self.displays();
         let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, &self.applied));
-        let labels: Vec<String> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - LABELS - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
+        let labels: Vec<String> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - sketch.texts.labels() - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
         let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(below.w, f32::max);
         let list = Rect::new(below.x, below.bottom() + 6.0, width, labels.len() as f32 * CONTROL + 12.0);
         let rows = labels.iter().enumerate().map(|(index, label)| (Control::Display(index), label.as_str(), Mark::of(chosen == Some(index), runs == Some(index))));
@@ -1646,14 +1657,14 @@ impl Panel {
         let (fonts, texts) = (&self.fonts, sketch.texts);
         // The left side.
         let mut y = top;
-        let right = PAD + SIDE;
+        let (column, right) = (sketch.column(), PAD + SIDE);
         let running = &self.applied;
         {
             sketch.label(y, texts.get(Text::Record));
             match self.lock() {
                 // Nothing to press: what runs, when that is known, and why.
                 Some((always, why)) => {
-                    let mut x = COLUMN;
+                    let mut x = column;
                     if always {
                         let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label(texts, "always")) + 28.0, CONTROL);
                         sketch.pill(rect, PINK);
@@ -1671,7 +1682,7 @@ impl Panel {
             // The line is kept free while nothing records, so the controls below
             // do not move when a recording starts.
             if let Some((note, problem)) = self.source_note() {
-                sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
+                sketch.text(Face::Regular, 13.0, column, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
             }
             y += 18.0 + 16.0;
         }
@@ -1681,8 +1692,8 @@ impl Panel {
             sketch.label(y, texts.get(Text::Display));
             let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, running));
             let text = chosen.map_or(texts.get(Text::ChooseADisplay), |index| displays[index].label.as_str());
-            let text = fonts.wrap(Face::SemiBold, 14.0, text, SIDE - LABELS - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
-            let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
+            let text = fonts.wrap(Face::SemiBold, 14.0, text, SIDE - texts.labels() - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
+            let rect = Rect::new(column, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
             let mark = Mark::of(true, chosen == runs);
             match mark {
                 Mark::Staged => sketch.ring(rect, 2.0, PINK),
@@ -1699,11 +1710,11 @@ impl Panel {
         if let Some(offer) = offer {
             // The two buttons fill the row, so the name goes below the label.
             sketch.label(y - 9.0, texts.get(Text::ThisWindow));
-            if let Some(name) = fonts.wrap(Face::Regular, 13.0, text, COLUMN - PAD - 12.0, 1).first() {
+            if let Some(name) = fonts.wrap(Face::Regular, 13.0, text, texts.labels() - 12.0, 1).first() {
                 sketch.text(Face::Regular, 13.0, PAD, y + CONTROL / 2.0 + 10.0, GREY, name);
             }
             let label = texts.get(if offer == Effect::Release { Text::StopCapturing } else { Text::CaptureUntilItCloses });
-            let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
+            let rect = Rect::new(column, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
             sketch.button(Stop::Capture, Control::Capture, rect, label);
             if let Some(next) = self.next_offer() {
                 let label = texts.get(if matches!(next, Effect::Forget(_)) { Text::StopDetecting } else { Text::DetectNextTime });
@@ -1711,7 +1722,7 @@ impl Panel {
             }
         } else {
             sketch.label(y, texts.get(Text::ThisWindow));
-            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, text);
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, text);
         }
         y += ROW;
 
@@ -1743,7 +1754,7 @@ impl Panel {
         y += ROW;
 
         sketch.label(y, texts.get(Text::BitrateLabel));
-        let steps = Rect::new(COLUMN, y, 104.0 + 2.0 * CONTROL, CONTROL);
+        let steps = Rect::new(column, y, 104.0 + 2.0 * CONTROL, CONTROL);
         let bitrate = self.config.bitrate_mbps;
         let staged = bitrate != running.bitrate_mbps;
         Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &texts.fill(Text::Bitrate, &[("n", &bitrate.to_string())]), if staged { PALE_PINK } else { WHITE });
@@ -1760,7 +1771,7 @@ impl Panel {
         // Each track is on or off by itself, so each keeps its outline. The
         // four of them end at the right margin.
         sketch.label(y, texts.get(Text::AudioTracks));
-        let mut x = COLUMN;
+        let mut x = column;
         for track in Track::ALL.into_iter().filter(|track| self.offers(*track)) {
             let (control, text) = (Control::Track(track), track_label(texts, track));
             let mark = Mark::of(self.config.audio_tracks.contains(&track), running.audio_tracks.contains(&track));
@@ -1778,7 +1789,7 @@ impl Panel {
         }
         y += CONTROL + 6.0;
         if self.lacks_discord() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, GREY, texts.get(Text::RestartDaemonForDiscord));
+            sketch.text(Face::Regular, 13.0, column, y + 9.0, GREY, texts.get(Text::RestartDaemonForDiscord));
             y += 18.0;
         }
         y += ROW - CONTROL - 6.0;
@@ -1804,7 +1815,7 @@ impl Panel {
         // The right side.
         y = top;
         sketch.side = RIGHT_SIDE;
-        let (column, right) = (RIGHT_SIDE + LABELS, RIGHT_SIDE + SIDE);
+        let (column, right) = (sketch.column(), RIGHT_SIDE + SIDE);
         if self.knows_clips() {
             y = self.compose_clips(sketch, y);
         }
@@ -1881,15 +1892,18 @@ impl Panel {
     /// The key of `action` in the half of a row that starts at `x`.
     fn compose_key(&self, sketch: &mut Sketch, action: Action, label: &str, x: f32, y: f32) {
         let (control, waiting) = (Control::Key(action), self.capture == Some(action));
-        let rect = Rect::new(x + KEY_HALF - KEY_BUTTON, y, KEY_BUTTON, CONTROL);
-        sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
+        let taken = sketch.text(Face::SemiBold, 15.0, x, y + CONTROL / 2.0, WHITE, label) + KEY_GAP;
+        let width = (KEY_HALF - taken).clamp(LEAST_KEY_BUTTON, KEY_BUTTON);
+        let rect = Rect::new(x + KEY_HALF - width, y, width, CONTROL);
+        let word = |text: Text| sketch.texts.get(text).to_string();
         let (text, short, ink) = match self.config.key(action) {
-            _ if waiting => (sketch.texts.get(Text::PressKeys).to_string(), String::new(), PALE_PINK),
+            _ if waiting => (word(Text::PressKeys), word(Text::PressKeys), PALE_PINK),
             Some(combo) => (combo.spaced(), combo.to_string(), WHITE),
-            None => (sketch.texts.get(Text::NoKey).to_string(), String::new(), GREY),
+            None => (word(Text::NoKey), word(Text::NoKey), GREY),
         };
-        // Long combinations are written closer together, and cut at last.
-        let room = KEY_BUTTON - 16.0;
+        // Long combinations are written closer together, long words smaller,
+        // and both are cut at last.
+        let room = width - 16.0;
         let (size, text) = match self.fonts.width(Face::SemiBold, 14.0, &text) <= room {
             true => (14.0, text),
             false => (12.0, self.fonts.wrap(Face::SemiBold, 12.0, &short, room, 1).into_iter().next().unwrap_or_default()),
@@ -1924,7 +1938,7 @@ impl Panel {
     /// below `top`. Returns where they end.
     fn compose_clips(&self, sketch: &mut Sketch, top: f32) -> f32 {
         let texts = sketch.texts;
-        let (mut y, mut x) = (top, sketch.side + LABELS);
+        let (mut y, mut x) = (top, sketch.column());
         sketch.label(y, texts.get(Text::ShortAndMedium));
         let controls: [(Clip, fn(i32) -> Control); 2] = [(Clip::Short, |by| Control::ClipLength(Clip::Short, by)), (Clip::Medium, |by| Control::ClipLength(Clip::Medium, by))];
         for (clip, control) in controls {
@@ -1937,7 +1951,7 @@ impl Panel {
         sketch.label(y, texts.get(Text::AfterAClip));
         sketch.plain_choices(y, Stop::Fresh, Control::Fresh, self.config.clip_clears_buffer, [(true, texts.get(Text::StartFresh)), (false, texts.get(Text::KeepBuffer))]);
         let note = texts.get(if self.config.clip_clears_buffer { Text::NextClipStartsAfterThis } else { Text::ClipsCanOverlap });
-        sketch.note(sketch.side + LABELS, y + CONTROL + 6.0, SIDE - LABELS, GREY, note) + ROW - CONTROL - 6.0
+        sketch.note(sketch.column(), y + CONTROL + 6.0, SIDE - texts.labels(), GREY, note) + ROW - CONTROL - 6.0
     }
 
     /// The page with more options below `top`: the colours of the input
@@ -1950,7 +1964,7 @@ impl Panel {
             sketch.label(y, texts.get(Text::Notifications));
             let on = self.config.notifications_in_clips;
             sketch.plain_choices(y, Stop::Notifications, Control::Notifications, on, [(false, texts.get(Text::KeepOut)), (true, texts.get(Text::LetIn))]);
-            let x = sketch.scene.stop(Stop::Notifications).map_or(COLUMN, |rect| rect.right() + 16.0);
+            let x = sketch.scene.stop(Stop::Notifications).map_or(sketch.column(), |rect| rect.right() + 16.0);
             sketch.beside(x, y, &[(texts.get(if on { Text::NotificationsLetIn } else { Text::NotificationsKeptOut }), GREY)]);
             y += ROW;
         }
@@ -1960,14 +1974,14 @@ impl Panel {
     /// The phrase that saves a clip, below `top`. Returns where it ends.
     fn compose_voice(&self, sketch: &mut Sketch, top: f32) -> f32 {
         let texts = sketch.texts;
-        let mut y = top;
+        let (mut y, column) = (top, sketch.column());
         sketch.label(y, texts.get(Text::ClipByVoice));
         if let Some(why) = self.voice_hint() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             return y + ROW;
         }
         // Where the text beside a control starts.
-        let after = |sketch: &Sketch, stop: Stop| sketch.scene.stop(stop).map_or(COLUMN, |rect| rect.right() + 16.0);
+        let after = |sketch: &Sketch, stop: Stop| sketch.scene.stop(stop).map_or(column, |rect| rect.right() + 16.0);
         sketch.plain_choices(y, Stop::Voice, Control::Voice, self.config.voice_clip, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
         // Why the daemon does not listen. The row of the phrase says it
         // already when the panel found the same.
@@ -1990,7 +2004,7 @@ impl Panel {
 
         sketch.label(y, texts.get(Text::Phrase));
         let (label, lines) = self.phrase_texts();
-        let button = Rect::new(COLUMN, y, self.fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
+        let button = Rect::new(column, y, self.fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
         sketch.button(Stop::Phrase, Control::Phrase, button, label);
         let mut x = button.right() + 16.0;
         // Lit while the phrase is to be said, like the light of a recording.
@@ -2024,10 +2038,10 @@ impl Panel {
     /// The colours of the input overlay below `top`. Returns where they end.
     fn compose_colors(&self, sketch: &mut Sketch, top: f32) -> f32 {
         let texts = sketch.texts;
-        let mut y = top;
+        let (mut y, column) = (top, sketch.column());
         sketch.label(y, texts.get(Text::InputOverlay));
         if let Some(why) = self.colors_hint() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             return y + ROW;
         }
         sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
@@ -2043,7 +2057,7 @@ impl Panel {
         for shade in Shade::ALL {
             sketch.label(y, shade.label(texts));
             let current = shade.of(&self.config);
-            let mut x = COLUMN;
+            let mut x = column;
             for color in Self::offered(current) {
                 let rect = Rect::new(x, y + (CONTROL - SWATCH) / 2.0, SWATCH, SWATCH);
                 sketch.pill(rect, color);
@@ -2057,12 +2071,12 @@ impl Panel {
                 sketch.control(control, rect);
                 x = rect.right() + 12.0;
             }
-            sketch.scene.stops.push((Stop::Color(shade), Rect::new(COLUMN - 4.0, y, x - 4.0 - COLUMN, CONTROL)));
+            sketch.scene.stops.push((Stop::Color(shade), Rect::new(column - 4.0, y, x - 4.0 - column, CONTROL)));
             sketch.text(Face::Regular, 13.0, x + 6.0, y + CONTROL / 2.0, GREY, &current.to_string());
             y += ROW;
         }
         self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0);
-        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, texts.get(Text::ColorTurnsOnCustom)) + 8.0 + ROW - CONTROL
+        sketch.note(column, y, WIDTH - PAD - column, GREY, texts.get(Text::ColorTurnsOnCustom)) + 8.0 + ROW - CONTROL
     }
 
     /// Two keys and a mouse button in the colours of the overlay.
@@ -3178,7 +3192,7 @@ mod tests {
         click(&mut panel, Control::Displays);
         for index in 0..4 {
             let rect = panel.scene.hit_of(Control::Display(index)).unwrap();
-            assert!(rect.x >= COLUMN && rect.right() <= PAD + SIDE && rect.bottom() < panel.scene.height, "{index}: {rect:?}");
+            assert!(rect.x >= PAD + panel.texts.labels() && rect.right() <= PAD + SIDE && rect.bottom() < panel.scene.height, "{index}: {rect:?}");
             assert_eq!(panel.scene.hit(rect.x + 1.0, rect.middle()), Some(Control::Display(index)), "above what it covers");
         }
     }
@@ -3290,7 +3304,7 @@ mod tests {
         for (stop, rect) in &panel.scene.stops {
             match stop {
                 Stop::Save | Stop::Film | Stop::Language | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
-                stop if right.contains(stop) => assert!(rect.x >= RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
+                stop if right.contains(stop) => assert!(rect.x >= RIGHT_SIDE + panel.texts.labels() && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
         }
@@ -3739,7 +3753,7 @@ mod tests {
             panel.set_daemon(recording_from(source));
             assert_eq!(panel.source_note(), Some((line, problem)));
             assert!(texts(&panel).contains(&line.to_string()));
-            assert!(panel.fonts.width(Face::Regular, 13.0, line) <= WIDTH - PAD - COLUMN, "{line} fits on one line");
+            assert!(panel.fonts.width(Face::Regular, 13.0, line) <= WIDTH - 2.0 * PAD - panel.texts.labels(), "{line} fits on one line");
             assert_eq!(middle(&panel, Control::Fps(60)), below, "the controls below stay where they are");
             shot(&format!("source-{source}"), &mut panel, 1.0);
         }
@@ -3844,6 +3858,61 @@ mod tests {
     #[test]
     fn nothing_that_the_panel_shows_at_times_is_written_in_code() {
         check_words_beside_walks(panel_in, quiet);
+    }
+
+    #[test]
+    fn every_language_fits() {
+        check_every_language_fits(&held_config(), panel_in, quiet);
+    }
+
+    #[test]
+    fn the_label_column_follows_the_language() {
+        check_the_label_column_follows_the_language(quiet);
+    }
+
+    #[test]
+    fn a_long_word_widens_the_close_button_to_the_left() {
+        check_a_long_word_widens_the_close_button(quiet);
+    }
+
+    #[test]
+    fn a_long_word_widens_the_save_button() {
+        check_a_long_word_widens_the_save_button(quiet);
+    }
+
+    #[test]
+    fn the_button_of_a_key_gives_way_to_a_longer_label() {
+        check_a_key_gives_way_to_its_label(quiet);
+    }
+
+    #[test]
+    fn a_label_too_long_for_its_column_is_found_and_fits_a_wider_one() {
+        check_a_label_that_is_too_long_is_found(quiet);
+    }
+
+    #[test]
+    fn a_text_that_is_cut_is_found() {
+        check_a_text_that_is_cut_is_found(quiet);
+    }
+
+    #[test]
+    fn a_button_that_runs_into_its_neighbour_is_found() {
+        check_a_button_that_meets_another_is_found(quiet);
+    }
+
+    #[test]
+    fn a_panel_that_grows_taller_is_found() {
+        check_a_taller_panel_is_found(quiet);
+    }
+
+    #[test]
+    fn only_the_names_of_the_daemon_may_be_cut() {
+        check_only_a_name_may_be_cut(quiet);
+    }
+
+    #[test]
+    fn what_only_some_states_show_is_judged_too() {
+        check_a_state_beside_the_walks_is_judged(&held_config(), panel_in, quiet);
     }
 
     /// Writes the pictures of the walks, to look at them.
@@ -4124,7 +4193,7 @@ mod tests {
         panel.config.audio_tracks = Track::ALL.to_vec();
         panel.set_daemon(Daemon::Running(info));
         let chips = Track::ALL.map(|track| panel.scene.hit_of(Control::Track(track)).unwrap());
-        assert!(chips[0].x == COLUMN && chips[3].right() <= WIDTH - PAD, "{chips:?}");
+        assert!(chips[0].x == PAD + panel.texts.labels() && chips[3].right() <= WIDTH - PAD, "{chips:?}");
         for pair in chips.windows(2) {
             assert!(pair[0].y == pair[1].y && pair[0].right() + 8.0 <= pair[1].x + 0.01, "{pair:?}");
         }
@@ -4151,7 +4220,7 @@ mod tests {
         let shown = texts(&panel);
         assert!(shown.iter().any(|text| text == DISCORD_HINT) && !shown.iter().any(|text| text == "Discord"), "{shown:?}");
         assert!(panel.scene.stop(Stop::Track(Track::Discord)).is_none() && panel.scene.hit_of(Control::Track(Track::Discord)).is_none());
-        assert!(COLUMN + panel.fonts.width(Face::Regular, 13.0, DISCORD_HINT) <= WIDTH - PAD);
+        assert!(PAD + panel.texts.labels() + panel.fonts.width(Face::Regular, 13.0, DISCORD_HINT) <= WIDTH - PAD);
         // The other tracks are still the panel's to change, and applying
         // them takes the track out of the file.
         assert!(panel.staged && panel.scene.height > height);
