@@ -11,6 +11,7 @@ use crate::hotkeys::{Action, Clip};
 use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
+use crate::lang::{Lang, Text, Texts};
 use crate::voice::{Phrase, Step, TAKES};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
@@ -276,34 +277,23 @@ const STOPS: [Stop; 46] = [
     Stop::Close,
 ];
 
-const THEMES: [(Theme, &str); 2] = [(Theme::Standard, "Standard"), (Theme::Custom, "Custom")];
+const THEMES: [(Theme, Text); 2] = [(Theme::Standard, Text::ThemeStandard), (Theme::Custom, Text::ThemeCustom)];
 /// Width of a colour to choose.
 const SWATCH: f32 = 22.0;
 
 /// The tracks of a daemon that does not list the ones it knows.
 const OLD_TRACKS: [Track; 3] = [Track::Game, Track::Background, Track::Mic];
-/// Shown in place of the Discord chip while the daemon does not know the track.
-const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
 
 /// The keys as they stand in pairs next to each other.
-const KEYS: [[(Action, &str); 2]; 3] = [
-    [(Action::Save, "Save clip key"), (Action::SaveShort, "Short clip")],
-    [(Action::Overlay, "Panel key"), (Action::SaveMedium, "Medium clip")],
-    [(Action::Record, "Record key"), (Action::Screenshot, "Screenshot")],
+const KEYS: [[(Action, Text); 2]; 3] = [
+    [(Action::Save, Text::SaveClipKey), (Action::SaveShort, Text::ShortClip)],
+    [(Action::Overlay, Text::PanelKey), (Action::SaveMedium, Text::MediumClip)],
+    [(Action::Record, Text::RecordKey), (Action::Screenshot, Text::Screenshot)],
 ];
 /// Width of a key with its label, two of which stand in a row.
 const KEY_HALF: f32 = 224.0;
 const KEY_BUTTON: f32 = 122.0;
 
-/// The button that opens the page for bug reports.
-const REPORT: &str = "Report a bug";
-/// The button that opens the page with more options, and the one back.
-const MORE: &str = "More options";
-const BACK: &str = "Back";
-/// The button that drops every small copy.
-const CANCEL: &str = "Cancel compressing";
-/// Shown in place of a switch that the daemon does not know.
-const DAEMON_OLD: &str = "Restart the daemon to use this";
 /// Says beside the switch of the phrase that it is a trial.
 /// About notifications over a fullscreen game, off and on.
 const NOTIFICATIONS: [&str; 2] = ["Kept out of a fullscreen game. The video stands still for a moment.", "Those over a fullscreen game stay in the video, and it runs on."];
@@ -317,22 +307,18 @@ const SHORT_PHRASE: f32 = 0.6;
 /// The line the settings panel shows under its Record row for the `source`
 /// value of an `info` reply, and whether that source is a fallback. Each fits
 /// on one line of the panel.
-pub fn hint(key: &str) -> Option<(&'static str, bool)> {
-    match key {
-        "window" => Some(("Records the game's window only", false)),
-        "waiting" => Some(("Records black until the game opens a window", false)),
-        "screen" => Some(("Records the whole screen", false)),
-        "no_window" => Some(("Whole screen: the game has shown no window", true)),
-        "unsupported" => Some(("Whole screen: this desktop cannot record one window", true)),
-        _ => None,
-    }
+pub fn hint(texts: &'static Texts, key: &str) -> Option<(&'static str, bool)> {
+    let (text, fallback) = match key {
+        "window" => (Text::RecordsWindow, false),
+        "waiting" => (Text::RecordsBlackUntilWindow, false),
+        "screen" => (Text::RecordsScreen, false),
+        "no_window" => (Text::ScreenAsNoWindow, true),
+        "unsupported" => (Text::ScreenAsUnsupported, true),
+        _ => return None,
+    };
+    Some((texts.get(text), fallback))
 }
 
-/// Shown in place of the switch for small copies while they cannot be made.
-#[cfg(windows)]
-const COMPRESS_MISSING: &str = "ffmpeg.exe or ffprobe.exe is missing";
-/// Shown in place of the input overlay's switch while its helper is missing.
-const INPUTS_MISSING: &str = "The key reader is not installed";
 /// The small screen fits into this many units.
 const SCREEN: (f32, f32) = (160.0, 90.0);
 
@@ -545,18 +531,21 @@ fn capitalized(text: &str) -> String {
 }
 
 /// `150` as `2 min 30 s`.
-pub fn length_text(secs: u32) -> String {
+pub fn length_text(texts: &Texts, secs: u32) -> String {
     match (secs / 60, secs % 60) {
-        (0, secs) => format!("{secs} s"),
-        (minutes, 0) => format!("{minutes} min"),
-        (minutes, secs) => format!("{minutes} min {secs} s"),
+        (0, secs) => texts.fill(Text::LengthSecs, &[("secs", &secs.to_string())]),
+        (minutes, 0) => texts.fill(Text::LengthMinutes, &[("minutes", &minutes.to_string())]),
+        (minutes, secs) => texts.fill(Text::LengthMinutesSecs, &[("minutes", &minutes.to_string()), ("secs", &secs.to_string())]),
     }
 }
 
 /// Memory that a full buffer takes: bitrate times length.
-fn memory_text(config: &Config) -> String {
+fn memory_text(texts: &Texts, config: &Config) -> String {
     let megabytes = (config.bitrate_mbps * config.duration_secs).div_ceil(8);
-    if megabytes < 1000 { format!("{megabytes} MB") } else { format!("{:.1} GB", megabytes as f32 / 1000.0) }
+    match megabytes {
+        0..1000 => texts.fill(Text::MemoryMb, &[("n", &megabytes.to_string())]),
+        _ => texts.fill(Text::MemoryGb, &[("n", &texts.number(megabytes as f32 / 1000.0, 1))]),
+    }
 }
 
 fn fps_choices(current: u32) -> Vec<u32> {
@@ -569,11 +558,11 @@ fn fps_choices(current: u32) -> Vec<u32> {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-fn mode_label(mode: &str) -> &'static str {
-    match mode {
-        "always" => "All the time",
-        _ => "During games",
-    }
+fn mode_label(texts: &Texts, mode: &str) -> &'static str {
+    texts.get(match mode {
+        "always" => Text::AllTheTime,
+        _ => Text::DuringGames,
+    })
 }
 
 fn codec_label(codec: &str) -> &'static str {
@@ -584,11 +573,11 @@ fn codec_label(codec: &str) -> &'static str {
     }
 }
 
-fn track_label(track: Track) -> &'static str {
+fn track_label(texts: &Texts, track: Track) -> &'static str {
     match track {
-        Track::Game => "Game",
-        Track::Background => "Background",
-        Track::Mic => "Mic",
+        Track::Game => texts.get(Text::TrackGame),
+        Track::Background => texts.get(Text::TrackBackground),
+        Track::Mic => texts.get(Text::TrackMic),
         Track::Discord => "Discord",
     }
 }
@@ -664,6 +653,7 @@ impl Scene {
 /// Collects a scene while it is laid out.
 struct Sketch<'a> {
     fonts: &'a Fonts,
+    texts: &'static Texts,
     scene: Scene,
     hover: Option<Control>,
     /// Left edge of the side that is laid out.
@@ -840,6 +830,8 @@ pub struct Panel {
     /// The settings as the panel shows them. Staged ones are in here and
     /// nowhere else until the user applies them.
     pub config: Config,
+    /// The words that the panel shows.
+    texts: &'static Texts,
     /// The keys of the input overlay, for its size and colors.
     layout: Layout,
     /// The settings that restart recording, and when to record, as they are
@@ -882,6 +874,7 @@ impl Panel {
             applied: config.clone(),
             staged: false,
             config,
+            texts: Texts::of(Lang::En),
             fonts: Fonts::new(),
             scene: Scene::default(),
             surface: (0.0, 0.0),
@@ -992,10 +985,10 @@ impl Panel {
     /// whether the daemon is known to record all the time.
     fn lock(&self) -> Option<(bool, &'static str)> {
         match &self.daemon {
-            Daemon::Running(info) if info.always => Some((true, "Set by --always")),
+            Daemon::Running(info) if info.always => Some((true, self.texts.get(Text::SetByAlways))),
             // A daemon from before this setting does not read a config file
             // that names it.
-            Daemon::Running(info) if info.record.is_none() => Some((false, "Restart the daemon to change this")),
+            Daemon::Running(info) if info.record.is_none() => Some((false, self.texts.get(Text::RestartDaemonToChange))),
             _ => None,
         }
     }
@@ -1023,7 +1016,7 @@ impl Panel {
     /// A daemon from before them does not read a config file that names them.
     fn colors_hint(&self) -> Option<&'static str> {
         match &self.daemon {
-            Daemon::Running(info) if !info.colors => Some(DAEMON_OLD),
+            Daemon::Running(info) if !info.colors => Some(self.texts.get(Text::RestartDaemonToUse)),
             _ => self.inputs_hint(),
         }
     }
@@ -1033,9 +1026,9 @@ impl Panel {
     fn inputs_hint(&self) -> Option<&'static str> {
         match &self.daemon {
             Daemon::Running(info) => match info.inputs {
-                None => Some(DAEMON_OLD),
+                None => Some(self.texts.get(Text::RestartDaemonToUse)),
                 // It can still be turned off.
-                Some(false) if !self.config.input_overlay => Some(INPUTS_MISSING),
+                Some(false) if !self.config.input_overlay => Some(self.texts.get(Text::KeyReaderMissing)),
                 Some(_) => None,
             },
             Daemon::Unknown => Some(""),
@@ -1053,9 +1046,9 @@ impl Panel {
     fn compress_hint(&self) -> Option<&'static str> {
         match &self.daemon {
             #[cfg(not(windows))]
-            Daemon::Running(info) => (!info.compress).then_some(DAEMON_OLD),
+            Daemon::Running(info) => (!info.compress).then_some(self.texts.get(Text::RestartDaemonToUse)),
             #[cfg(windows)]
-            Daemon::Running(info) => (!info.compress).then_some(COMPRESS_MISSING),
+            Daemon::Running(info) => (!info.compress).then_some(self.texts.get(Text::FfmpegMissing)),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
@@ -1065,7 +1058,7 @@ impl Panel {
     /// daemon from before it does not read a config file that names it.
     fn voice_hint(&self) -> Option<&'static str> {
         match &self.daemon {
-            Daemon::Running(info) => (!info.voice).then_some(DAEMON_OLD),
+            Daemon::Running(info) => (!info.voice).then_some(self.texts.get(Text::RestartDaemonToUse)),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
@@ -1102,13 +1095,13 @@ impl Panel {
     fn capture_offer(&self) -> (Option<Effect>, &str) {
         match &self.daemon {
             Daemon::Unknown => (None, ""),
-            Daemon::NotRunning => (None, "Start the daemon to use this"),
+            Daemon::NotRunning => (None, self.texts.get(Text::StartDaemonToUse)),
             Daemon::Running(info) => match (info.capture, &info.picked, &info.window) {
-                (None, ..) => (None, DAEMON_OLD),
+                (None, ..) => (None, self.texts.get(Text::RestartDaemonToUse)),
                 (_, Some(name), _) => (Some(Effect::Release), name),
-                (Some(false), ..) => (None, "Works on Hyprland only"),
+                (Some(false), ..) => (None, self.texts.get(Text::HyprlandOnly)),
                 (_, _, Some((id, name))) => (Some(Effect::Capture(*id)), name),
-                _ => (None, "No other window to capture"),
+                _ => (None, self.texts.get(Text::NoWindowToCapture)),
             },
         }
     }
@@ -1275,19 +1268,25 @@ impl Panel {
 
     /// What applying the staged settings costs, in words.
     fn warning(&self) -> String {
-        let buffer = match &self.daemon {
-            Daemon::Running(Info { recording: true, buffered: Some(secs), .. }) => format!("the {} in the buffer", length_text(*secs)),
-            _ => "the buffer".to_string(),
+        let texts = self.texts;
+        let length = match &self.daemon {
+            Daemon::Running(Info { recording: true, buffered: Some(secs), .. }) => Some(length_text(texts, *secs)),
+            _ => None,
+        };
+        // The length of the buffer is named when it is known.
+        let clears = |with_length: Text, without: Text| match &length {
+            Some(length) => texts.fill(with_length, &[("length", length)]),
+            None => texts.get(without).to_string(),
         };
         if self.ends() {
-            format!("Applying stops recording until a game starts and clears {buffer}. Save a clip first to keep it.")
+            clears(Text::WarnStopsLength, Text::WarnStops)
         } else if self.restarts() {
-            format!("Applying restarts recording and clears {buffer}. Save a clip first to keep it.")
+            clears(Text::WarnRestartsLength, Text::WarnRestarts)
         } else if self.guards() {
             // Only a mode waits, and taking it stops nothing.
-            "This change is not applied yet. Applying it does not clear the buffer.".to_string()
+            texts.get(Text::WarnModeWaits).to_string()
         } else {
-            "These settings are not applied yet. Nothing is recording, so no buffer is lost.".to_string()
+            texts.get(Text::WarnIdle).to_string()
         }
     }
 
@@ -1338,12 +1337,13 @@ impl Panel {
 
     /// The headline, the game, and the detail below them.
     fn status(&self) -> (&'static str, String, String) {
+        let texts = self.texts;
         match &self.daemon {
-            Daemon::Unknown => ("Idle", String::new(), String::new()),
-            Daemon::NotRunning => ("Daemon not running", String::new(), "Start it with: nvr daemon. Settings are saved now and apply when it starts.".to_string()),
+            Daemon::Unknown => (texts.get(Text::Idle), String::new(), String::new()),
+            Daemon::NotRunning => (texts.get(Text::DaemonNotRunning), String::new(), texts.get(Text::HowToStartDaemon).to_string()),
             Daemon::Running(info) => {
                 let detail = capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status));
-                (if info.recording { "Recording" } else { "Idle" }, info.game.clone(), detail)
+                (texts.get(if info.recording { Text::Recording } else { Text::Idle }), info.game.clone(), detail)
             }
         }
     }
@@ -1370,15 +1370,15 @@ impl Panel {
         let Daemon::Running(info) = &self.daemon else { return None };
         let source = info.source.as_deref().filter(|_| info.recording)?;
         match (&info.picked, source) {
-            (Some(_), "window") => Some(("Records only the window you picked", false)),
-            (Some(_), "waiting") => Some(("Records black until the window shows a picture", false)),
-            _ => hint(source),
+            (Some(_), "window") => Some((self.texts.get(Text::RecordsPickedWindow), false)),
+            (Some(_), "waiting") => Some((self.texts.get(Text::RecordsBlackUntilPicture), false)),
+            _ => hint(self.texts, source),
         }
     }
 
     fn compose(&self) -> Scene {
-        let fonts = &self.fonts;
-        let mut sketch = Sketch { fonts, scene: Scene::default(), hover: self.hover, side: PAD };
+        let (fonts, texts) = (&self.fonts, self.texts);
+        let mut sketch = Sketch { fonts, texts, scene: Scene::default(), hover: self.hover, side: PAD };
         let right = WIDTH - PAD;
         let wide = WIDTH - 2.0 * PAD;
         let mut y = 30.0;
@@ -1387,10 +1387,11 @@ impl Panel {
         sketch.scene.items.push(Item::Horse { rect: horse });
         sketch.text(Face::Wordmark, 34.0, horse.right() + 14.0, y + 18.0, WHITE, "Renver");
         let close = Rect::new(right - 72.0, y + 2.0, 72.0, CONTROL);
-        sketch.button(Stop::Close, Control::Close, close, "Close");
-        let report = fonts.width(Face::SemiBold, 14.0, REPORT) + 28.0;
-        sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), REPORT);
-        let more = if self.more { BACK } else { MORE };
+        sketch.button(Stop::Close, Control::Close, close, texts.get(Text::Close));
+        let label = texts.get(Text::ReportABug);
+        let report = fonts.width(Face::SemiBold, 14.0, label) + 28.0;
+        sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), label);
+        let more = texts.get(if self.more { Text::Back } else { Text::MoreOptions });
         let width = fonts.width(Face::SemiBold, 14.0, more) + 28.0;
         sketch.button(Stop::More, Control::More, Rect::new(close.x - 20.0 - report - width, close.y, width, CONTROL), more);
         y += 36.0 + 18.0;
@@ -1406,13 +1407,9 @@ impl Panel {
         // The button that cancels the small copies lines up with the controls
         // below, or follows the name of the game.
         let copies = self.copies();
-        let clips = if copies == 1 { "1 clip".to_string() } else { format!("{copies} clips") };
-        let left = match (game.is_empty(), copies) {
-            (true, _) => format!("{clips} left"),
-            (false, 1) => format!("{clips} waits until the game is closed"),
-            (false, _) => format!("{clips} wait until the game is closed"),
-        };
-        let button = fonts.width(Face::SemiBold, 14.0, CANCEL) + 28.0;
+        let left = texts.count(if game.is_empty() { Text::CopiesLeft } else { Text::CopiesWait }, copies as u64, &[]);
+        let cancel_text = texts.get(Text::CancelCompressing);
+        let button = fonts.width(Face::SemiBold, 14.0, cancel_text) + 28.0;
         let taken = if copies > 0 { 20.0 + button + 12.0 + fonts.width(Face::Regular, 13.0, &left) } else { 0.0 };
         let mut end = after;
         if let Some(game) = fonts.wrap(Face::Regular, 15.0, &game, right - after - taken, 1).first() {
@@ -1420,7 +1417,7 @@ impl Panel {
         }
         if copies > 0 {
             let cancel = Rect::new((end + 20.0).max(COLUMN), y - 4.0, button, 28.0);
-            sketch.button(Stop::Cancel, Control::Cancel, cancel, CANCEL);
+            sketch.button(Stop::Cancel, Control::Cancel, cancel, cancel_text);
             sketch.text(Face::Regular, 13.0, cancel.right() + 12.0, y + 10.0, GREY, &left);
         }
         y += 20.0 + 8.0;
@@ -1435,7 +1432,7 @@ impl Panel {
 
         // Both pages are as tall as the taller of them, so that the button
         // which changes the page stays below the pointer.
-        let mut unseen = Sketch { fonts, scene: Scene::default(), hover: None, side: PAD };
+        let mut unseen = Sketch { fonts, texts, scene: Scene::default(), hover: None, side: PAD };
         y = if self.more { self.compose_more(&mut sketch, y).max(self.compose_settings(&mut unseen, y)) } else { self.compose_settings(&mut sketch, y).max(self.compose_more(&mut unseen, y)) };
 
         y += 4.0;
@@ -1450,7 +1447,7 @@ impl Panel {
                 y += 20.0;
             }
             y += 10.0;
-            let label = if clears { "Apply and clear buffer" } else { "Apply" };
+            let label = texts.get(if clears { Text::ApplyAndClearBuffer } else { Text::Apply });
             let apply = Rect::new(PAD, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
             sketch.pill(apply, DEEP_PINK);
             if sketch.hovers(Control::Apply) {
@@ -1459,8 +1456,9 @@ impl Panel {
             sketch.centered(Face::SemiBold, 14.0, apply, WHITE, label);
             sketch.control(Control::Apply, apply);
             sketch.scene.stops.push((Stop::Apply, apply));
-            let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, "Discard changes") + 36.0, CONTROL + 4.0);
-            sketch.button(Stop::Discard, Control::Discard, discard, "Discard changes");
+            let label = texts.get(Text::DiscardChanges);
+            let discard = Rect::new(apply.right() + 10.0, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
+            sketch.button(Stop::Discard, Control::Discard, discard, label);
             y += apply.h + 22.0;
         }
 
@@ -1471,15 +1469,18 @@ impl Panel {
             (true, false) => (PINK, BLACK),
         };
         sketch.pill(save, fill);
-        sketch.centered(Face::SemiBold, 15.0, save, ink, "Save clip");
+        sketch.centered(Face::SemiBold, 15.0, save, ink, texts.get(Text::SaveClip));
         sketch.control(Control::Save, save);
         sketch.scene.stops.push((Stop::Save, save));
         let mut buttons = save.right();
         if self.films() {
             let filmed = self.filmed();
-            let label = filmed.map_or("Record".to_string(), |secs| format!("Stop recording  {}", clock(secs)));
+            let stop = |time: &str| texts.fill(Text::StopRecording, &[("time", time)]);
+            let start = || texts.get(Text::StartRecording).to_string();
+            let label = filmed.map_or_else(start, |secs| stop(&clock(secs)));
             // Wide enough for the time, so that it does not grow with each second.
-            let width = fonts.width(Face::SemiBold, 15.0, if filmed.is_some() { "Stop recording  0:00:00" } else { &label }) + 44.0;
+            let widest = filmed.map_or_else(start, |_| stop("0:00:00"));
+            let width = fonts.width(Face::SemiBold, 15.0, &widest) + 44.0;
             let film = Rect::new(buttons + 10.0, y, width, 44.0);
             match filmed {
                 Some(_) => sketch.ring(film, 2.0, if sketch.hovers(Control::Film) { WHITE } else { PINK }),
@@ -1493,9 +1494,9 @@ impl Panel {
         let (note, ink) = match &self.note {
             Some((note, true)) => (note.as_str(), PALE_PINK),
             Some((note, false)) => (note.as_str(), WHITE),
-            None if self.capture.is_some() => ("Esc cancels. Backspace removes the key.", GREY),
-            None if self.staged => ("Esc closes this panel and drops the changes.", GREY),
-            None => ("Esc closes this panel.", GREY),
+            None if self.capture.is_some() => (texts.get(Text::EscCancelsKey), GREY),
+            None if self.staged => (texts.get(Text::EscDropsChanges), GREY),
+            None => (texts.get(Text::EscCloses), GREY),
         };
         let lines = fonts.wrap(Face::Regular, 13.0, note, right - buttons - 18.0, 2);
         for (line, text) in lines.iter().enumerate() {
@@ -1546,27 +1547,27 @@ impl Panel {
 
     /// The settings in two columns below `top`. Returns where they end.
     fn compose_settings(&self, sketch: &mut Sketch, top: f32) -> f32 {
-        let fonts = &self.fonts;
+        let (fonts, texts) = (&self.fonts, sketch.texts);
         // The left side.
         let mut y = top;
         let right = PAD + SIDE;
         let running = &self.applied;
         {
-            sketch.label(y, "Record");
+            sketch.label(y, texts.get(Text::Record));
             match self.lock() {
                 // Nothing to press: what runs, when that is known, and why.
                 Some((always, why)) => {
                     let mut x = COLUMN;
                     if always {
-                        let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label("always")) + 28.0, CONTROL);
+                        let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label(texts, "always")) + 28.0, CONTROL);
                         sketch.pill(rect, PINK);
-                        sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label("always"));
+                        sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label(texts, "always"));
                         x = rect.right() + 12.0;
                     }
                     sketch.text(Face::Regular, 13.0, x, y + CONTROL / 2.0, GREY, why);
                 }
                 None => {
-                    let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
+                    let modes = RECORD_MODES.iter().enumerate().map(|(index, mode)| (Control::Record(index), mode_label(texts, mode).to_string(), Mark::of(*mode == self.config.record, *mode == running.record)));
                     sketch.choices(y, Stop::Record, modes.collect());
                 }
             }
@@ -1581,9 +1582,9 @@ impl Panel {
 
         let displays = self.displays();
         if !displays.is_empty() {
-            sketch.label(y, "Display");
+            sketch.label(y, texts.get(Text::Display));
             let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, running));
-            let text = chosen.map_or("Choose a display", |index| displays[index].label.as_str());
+            let text = chosen.map_or(texts.get(Text::ChooseADisplay), |index| displays[index].label.as_str());
             let text = fonts.wrap(Face::SemiBold, 14.0, text, SIDE - LABELS - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
             let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
             let mark = Mark::of(true, chosen == runs);
@@ -1601,26 +1602,26 @@ impl Panel {
         let (offer, text) = self.capture_offer();
         if let Some(offer) = offer {
             // The two buttons fill the row, so the name goes below the label.
-            sketch.label(y - 9.0, "This window");
+            sketch.label(y - 9.0, texts.get(Text::ThisWindow));
             if let Some(name) = fonts.wrap(Face::Regular, 13.0, text, COLUMN - PAD - 12.0, 1).first() {
                 sketch.text(Face::Regular, 13.0, PAD, y + CONTROL / 2.0 + 10.0, GREY, name);
             }
-            let label = if offer == Effect::Release { "Stop capturing" } else { "Capture until it closes" };
+            let label = texts.get(if offer == Effect::Release { Text::StopCapturing } else { Text::CaptureUntilItCloses });
             let rect = Rect::new(COLUMN, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
             sketch.button(Stop::Capture, Control::Capture, rect, label);
             if let Some(next) = self.next_offer() {
-                let label = if matches!(next, Effect::Forget(_)) { "Stop detecting" } else { "Detect next time" };
+                let label = texts.get(if matches!(next, Effect::Forget(_)) { Text::StopDetecting } else { Text::DetectNextTime });
                 sketch.button(Stop::Next, Control::Next, Rect::new(rect.right() + 8.0, y, fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL), label);
             }
         } else {
-            sketch.label(y, "This window");
+            sketch.label(y, texts.get(Text::ThisWindow));
             sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, text);
         }
         y += ROW;
 
-        sketch.text(Face::SemiBold, 15.0, PAD, y + 11.0, WHITE, "Buffer length");
-        let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(self.config.duration_secs));
-        sketch.text_ending(Face::Regular, 13.0, right - length - 12.0, y + 11.0, GREY, &format!("about {} of memory", memory_text(&self.config)));
+        sketch.text(Face::SemiBold, 15.0, PAD, y + 11.0, WHITE, texts.get(Text::BufferLength));
+        let length = sketch.text_ending(Face::SemiBold, 15.0, right, y + 11.0, WHITE, &length_text(texts, self.config.duration_secs));
+        sketch.text_ending(Face::Regular, 13.0, right - length - 12.0, y + 11.0, GREY, &memory_text(texts, &self.config));
         y += 22.0 + 10.0;
         let slider = Rect::new(PAD, y, SIDE, 28.0);
         let track = Rect::new(PAD, y + 11.0, SIDE, 6.0);
@@ -1636,36 +1637,36 @@ impl Panel {
         sketch.control(Control::Length, slider);
         sketch.scene.stops.push((Stop::Length, slider));
         y += 28.0 + 4.0;
-        sketch.text(Face::Regular, 13.0, PAD, y + 8.0, GREY, &length_text(MIN_SECS));
-        sketch.text_ending(Face::Regular, 13.0, right, y + 8.0, GREY, &length_text(MAX_SECS));
+        sketch.text(Face::Regular, 13.0, PAD, y + 8.0, GREY, &length_text(texts, MIN_SECS));
+        sketch.text_ending(Face::Regular, 13.0, right, y + 8.0, GREY, &length_text(texts, MAX_SECS));
         y += 16.0 + 22.0;
 
-        sketch.label(y, "Frame rate");
+        sketch.label(y, texts.get(Text::FrameRate));
         let fps = fps_choices(self.config.fps).into_iter().map(|fps| (Control::Fps(fps), fps.to_string(), Mark::of(fps == self.config.fps, fps == running.fps)));
         sketch.choices(y, Stop::Fps, fps.collect());
         y += ROW;
 
-        sketch.label(y, "Bitrate");
+        sketch.label(y, texts.get(Text::BitrateLabel));
         let steps = Rect::new(COLUMN, y, 104.0 + 2.0 * CONTROL, CONTROL);
         let bitrate = self.config.bitrate_mbps;
         let staged = bitrate != running.bitrate_mbps;
-        Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &format!("{bitrate} Mbit/s"), if staged { PALE_PINK } else { WHITE });
+        Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &texts.fill(Text::Bitrate, &[("n", &bitrate.to_string())]), if staged { PALE_PINK } else { WHITE });
         if staged {
-            sketch.text(Face::Regular, 13.0, steps.right() + 12.0, steps.middle(), GREY, &format!("now {}", running.bitrate_mbps));
+            sketch.text(Face::Regular, 13.0, steps.right() + 12.0, steps.middle(), GREY, &texts.fill(Text::BitrateNow, &[("n", &running.bitrate_mbps.to_string())]));
         }
         y += ROW;
 
-        sketch.label(y, "Codec");
+        sketch.label(y, texts.get(Text::Codec));
         let codecs = CODECS.iter().enumerate().map(|(index, codec)| (Control::Codec(index), codec_label(codec).to_string(), Mark::of(*codec == self.config.codec, *codec == running.codec)));
         sketch.choices(y, Stop::Codec, codecs.collect());
         y += ROW;
 
         // Each track is on or off by itself, so each keeps its outline. The
         // four of them end at the right margin.
-        sketch.label(y, "Audio tracks");
+        sketch.label(y, texts.get(Text::AudioTracks));
         let mut x = COLUMN;
         for track in Track::ALL.into_iter().filter(|track| self.offers(*track)) {
-            let (control, text) = (Control::Track(track), track_label(track));
+            let (control, text) = (Control::Track(track), track_label(texts, track));
             let mark = Mark::of(self.config.audio_tracks.contains(&track), running.audio_tracks.contains(&track));
             let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, text) + 26.0, CONTROL);
             match (mark, sketch.hovers(control)) {
@@ -1681,7 +1682,7 @@ impl Panel {
         }
         y += CONTROL + 6.0;
         if self.lacks_discord() {
-            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, GREY, DISCORD_HINT);
+            sketch.text(Face::Regular, 13.0, COLUMN, y + 9.0, GREY, texts.get(Text::RestartDaemonForDiscord));
             y += 18.0;
         }
         y += ROW - CONTROL - 6.0;
@@ -1690,7 +1691,7 @@ impl Panel {
         // panel taller.
         for pair in KEYS {
             for ((action, label), x) in pair.into_iter().zip([PAD, PAD + SIDE - KEY_HALF]).filter(|((action, _), _)| self.shown_key(*action)) {
-                self.compose_key(sketch, action, label, x, y);
+                self.compose_key(sketch, action, texts.get(label), x, y);
             }
             // What is wrong with them has the whole width. That a key works
             // needs no words.
@@ -1711,13 +1712,13 @@ impl Panel {
         if self.knows_clips() {
             y = self.compose_clips(sketch, y);
         }
-        sketch.label(y, "Input overlay");
+        sketch.label(y, texts.get(Text::InputOverlay));
         match self.inputs_hint() {
             Some(why) => {
                 sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             }
             None => {
-                sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+                sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
             }
         }
         if self.places_inputs() {
@@ -1738,43 +1739,43 @@ impl Panel {
             let beside = screen.right() + 14.0;
             let (about, color) = match problem {
                 Some(problem) => (capitalized(problem), PALE_PINK),
-                None => ("Drag to move it. Only your clips show it, not your screen.".to_string(), GREY),
+                None => (texts.get(Text::DragToMove).to_string(), GREY),
             };
             let end = sketch.lines(beside, y, right - beside, color, &about, 5);
             y = end.max(y + height) + ROW - CONTROL;
-            sketch.label(y, "Overlay theme");
-            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
+            sketch.label(y, texts.get(Text::OverlayTheme));
+            sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES.map(|(theme, text)| (theme, texts.get(text))));
         }
         y += ROW;
 
-        sketch.label(y, "Auto-compress");
+        sketch.label(y, texts.get(Text::AutoCompress));
         match self.compress_hint() {
             Some(why) => {
                 sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, why);
             }
             None => {
-                sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, "Off"), (true, "On")]);
+                sketch.plain_choices(y, Stop::Compress, Control::Compress, self.config.compress, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
             }
         }
         if self.compresses() {
             let size = self.config.compress_size_mb;
             if let Some(secs) = good_secs(size) {
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &format!("Clips over {secs} s may look trash at {size} MB."));
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &texts.fill(Text::SizeWarning, &[("secs", &secs.to_string()), ("size", &size.to_string())]));
                 y += 18.0;
             }
-            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "Copies are made after you close the game.");
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, texts.get(Text::CopiesAfterGame));
             y += 18.0;
             y += ROW;
-            sketch.label(y, "Fit into");
-            sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, format!("{size} MB"))));
+            sketch.label(y, texts.get(Text::FitInto));
+            sketch.plain_choices(y, Stop::Size, Control::Size, size, COMPRESS_SIZES.map(|size| (size, texts.fill(Text::Megabytes, &[("n", &size.to_string())]))));
             y += ROW;
-            sketch.label(y, "Encode on");
+            sketch.label(y, texts.get(Text::EncodeOn));
             let encoders = Encoder::ALL.map(|encoder| (encoder, if encoder == Encoder::Cpu { "CPU" } else { "GPU" }));
             sketch.plain_choices(y, Stop::Encoder, Control::Encoder, self.config.compress_encoder, encoders);
-            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, "GPU is faster and spares the CPU, but looks worse.");
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, texts.get(Text::GpuOrCpu));
             y += ROW + 18.0;
-            sketch.label(y, "Original");
-            sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, "Keep"), (false, "Discard")]);
+            sketch.label(y, texts.get(Text::Original));
+            sketch.plain_choices(y, Stop::Original, Control::Original, self.config.keep_original, [(true, texts.get(Text::Keep)), (false, texts.get(Text::Discard))]);
         }
         y += ROW;
 
@@ -1787,9 +1788,9 @@ impl Panel {
         let rect = Rect::new(x + KEY_HALF - KEY_BUTTON, y, KEY_BUTTON, CONTROL);
         sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
         let (text, short, ink) = match self.config.key(action) {
-            _ if waiting => ("Press keys".to_string(), String::new(), PALE_PINK),
+            _ if waiting => (sketch.texts.get(Text::PressKeys).to_string(), String::new(), PALE_PINK),
             Some(combo) => (combo.spaced(), combo.to_string(), WHITE),
-            None => ("None".to_string(), String::new(), GREY),
+            None => (sketch.texts.get(Text::NoKey).to_string(), String::new(), GREY),
         };
         // Long combinations are written closer together, and cut at last.
         let room = KEY_BUTTON - 16.0;
@@ -1826,19 +1827,20 @@ impl Panel {
     /// The lengths of the shorter clips and what a clip leaves in the buffer,
     /// below `top`. Returns where they end.
     fn compose_clips(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let texts = sketch.texts;
         let (mut y, mut x) = (top, sketch.side + LABELS);
-        sketch.label(y, "Short / medium");
+        sketch.label(y, texts.get(Text::ShortAndMedium));
         let controls: [(Clip, fn(i32) -> Control); 2] = [(Clip::Short, |by| Control::ClipLength(Clip::Short, by)), (Clip::Medium, |by| Control::ClipLength(Clip::Medium, by))];
         for (clip, control) in controls {
             let secs = self.config.clip_secs(clip).unwrap_or_default();
             let steps = Rect::new(x, y, 140.0, CONTROL);
-            Self::compose_steps(sketch, Stop::ClipLength(clip), control, steps, [secs == MIN_SECS, secs == MAX_SECS], &length_text(secs), WHITE);
+            Self::compose_steps(sketch, Stop::ClipLength(clip), control, steps, [secs == MIN_SECS, secs == MAX_SECS], &length_text(texts, secs), WHITE);
             x = sketch.side + SIDE - steps.w;
         }
         y += ROW;
-        sketch.label(y, "After a clip");
-        sketch.plain_choices(y, Stop::Fresh, Control::Fresh, self.config.clip_clears_buffer, [(true, "Start fresh"), (false, "Keep buffer")]);
-        let note = if self.config.clip_clears_buffer { "The next clip starts where this one ended." } else { "Clips can hold some of the same video." };
+        sketch.label(y, texts.get(Text::AfterAClip));
+        sketch.plain_choices(y, Stop::Fresh, Control::Fresh, self.config.clip_clears_buffer, [(true, texts.get(Text::StartFresh)), (false, texts.get(Text::KeepBuffer))]);
+        let note = texts.get(if self.config.clip_clears_buffer { Text::NextClipStartsAfterThis } else { Text::ClipsCanOverlap });
         sketch.note(sketch.side + LABELS, y + CONTROL + 6.0, SIDE - LABELS, GREY, note) + ROW - CONTROL - 6.0
     }
 
@@ -1928,7 +1930,7 @@ impl Panel {
         sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, "The picture"), (true, "A file of its own")]);
         y += ROW;
         sketch.label(y, "Overlay theme");
-        sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES);
+        sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES.map(|(theme, text)| (theme, sketch.texts.get(text))));
         y += ROW;
 
         let first = y;
@@ -2467,6 +2469,10 @@ mod tests {
     use super::test_support::*;
     use crate::config::Colors;
 
+    const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
+    const DAEMON_OLD: &str = "Restart the daemon to use this";
+    const INPUTS_MISSING: &str = "The key reader is not installed";
+
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
             "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\nclips=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
@@ -2474,11 +2480,22 @@ mod tests {
         )))
     }
 
+    /// As `running`, with no word that the panel does not say itself.
+    fn quiet(recording: bool) -> Daemon {
+        let Daemon::Running(info) = running(recording) else { unreachable!() };
+        without_words(info)
+    }
+
     fn panel() -> Panel {
         let mut panel = Panel::new(Config::default());
         panel.resize(1920.0, 1080.0);
         panel.set_daemon(running(true));
         panel
+    }
+
+    /// The same with its words from `texts`.
+    fn panel_in(texts: &'static Texts) -> Panel {
+        speaking(panel(), texts)
     }
 
     fn key(key: Key) -> Input {
@@ -3443,11 +3460,12 @@ mod tests {
 
     #[test]
     fn lengths_and_memory_read_as_a_person_would_say_them() {
-        assert_eq!(length_text(5), "5 s");
-        assert_eq!(length_text(60), "1 min");
-        assert_eq!(length_text(150), "2 min 30 s");
-        assert_eq!(memory_text(&Config::default()), "750 MB");
-        assert_eq!(memory_text(&Config { bitrate_mbps: 50, ..Config::default() }), "1.9 GB");
+        let english = Texts::of(Lang::En);
+        assert_eq!(length_text(english, 5), "5 s");
+        assert_eq!(length_text(english, 60), "1 min");
+        assert_eq!(length_text(english, 150), "2 min 30 s");
+        assert_eq!(memory_text(english, &Config::default()), "about 750 MB of memory");
+        assert_eq!(memory_text(english, &Config { bitrate_mbps: 50, ..Config::default() }), "about 1.9 GB of memory");
     }
 
     /// A daemon that records and names what the recording holds.
@@ -3534,10 +3552,6 @@ mod tests {
         Daemon::Running(info)
     }
 
-    fn texts(panel: &Panel) -> Vec<String> {
-        panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
-    }
-
     /// The keys that the prints were taken with. The default ones follow the
     /// desktop that runs the tests.
     fn held_config() -> Config {
@@ -3563,14 +3577,24 @@ mod tests {
 
     #[test]
     fn the_english_panel_is_painted_as_before() {
-        check_prints(walks(&held_config(), running), &PRINTS);
+        check_prints(walks(Texts::of(Lang::En), &held_config(), running), &PRINTS);
+    }
+
+    #[test]
+    fn nothing_on_the_main_page_is_written_in_code() {
+        check_words_of_walks(quiet);
+    }
+
+    #[test]
+    fn nothing_that_the_main_page_shows_at_times_is_written_in_code() {
+        check_words_beside_walks(|| panel_in(Texts::pseudo()), quiet);
     }
 
     /// Writes the pictures of the walks, to look at them.
     #[test]
     #[ignore = "writes pictures"]
     fn pictures() {
-        write_pictures(walks(&held_config(), running));
+        write_pictures(walks(Texts::of(Lang::En), &held_config(), running));
     }
 
     /// The pills and rings drawn right on a control.

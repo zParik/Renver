@@ -3,6 +3,8 @@
 use super::test_support::*;
 use super::*;
 
+const COMPRESS_MISSING: &str = "ffmpeg.exe or ffprobe.exe is missing";
+
 /// As the overlay describes a session that records, or does not.
 fn info(recording: bool) -> Info {
     Info {
@@ -29,6 +31,11 @@ fn panel(info: Info) -> Panel {
     panel
 }
 
+/// A panel whose words come from `texts`.
+fn panel_in(texts: &'static Texts) -> Panel {
+    speaking(panel(info(true)), texts)
+}
+
 /// Every state that a player can bring the panel into.
 fn panels() -> Vec<Panel> {
     let below = |recording| Info { window: Some((7, "Paint".to_string())), remembered: Some(false), ..info(recording) };
@@ -47,10 +54,6 @@ fn panels() -> Vec<Panel> {
     vec![panel(info(false)), panel(info(true)), panel(below(false)), panel(below(true)), panel(picked), always, staged, waiting]
 }
 
-fn texts(panel: &Panel) -> Vec<String> {
-    panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
-}
-
 #[test]
 fn every_row_is_there() {
     for panel in panels() {
@@ -58,7 +61,7 @@ fn every_row_is_there() {
         for row in ["Record", "Buffer length", "Frame rate", "Bitrate", "Codec", "Audio tracks", "Save clip key", "Panel key", "This window", "Auto-compress", "Save clip", "Input overlay", "Short clip", "Medium clip", "Screenshot", "Short / medium", "After a clip"] {
             assert!(texts.iter().any(|text| text == row), "{row}: {texts:?}");
         }
-        assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(*track))), "{texts:?}");
+        assert!(Track::ALL.iter().all(|track| texts.iter().any(|text| text == track_label(Texts::of(Lang::En), *track))), "{texts:?}");
     }
 }
 
@@ -155,6 +158,12 @@ fn running(recording: bool) -> Daemon {
     Daemon::Running(Info { film: Some(None), voice: true, window: Some((7, "Paint".to_string())), remembered: Some(false), ..info(recording) })
 }
 
+/// As `running`, with no word that the panel does not say itself.
+fn quiet(recording: bool) -> Daemon {
+    let Daemon::Running(info) = running(recording) else { unreachable!() };
+    without_words(info)
+}
+
 /// The print of each walk at a scale of 1.0 and of 1.5.
 const PRINTS: [(&str, u64, u64); 13] = [
     ("recording", 0xd941_7be7_9bad_deb6, 0xeae9_5122_b71f_ebb9),
@@ -174,12 +183,22 @@ const PRINTS: [(&str, u64, u64); 13] = [
 
 #[test]
 fn the_english_panel_is_painted_as_before() {
-    check_prints(walks(&Config::default(), running), &PRINTS);
+    check_prints(walks(Texts::of(Lang::En), &Config::default(), running), &PRINTS);
+}
+
+#[test]
+fn nothing_on_the_main_page_is_written_in_code() {
+    check_words_of_walks(quiet);
+}
+
+#[test]
+fn nothing_that_the_main_page_shows_at_times_is_written_in_code() {
+    check_words_beside_walks(|| panel_in(Texts::pseudo()), quiet);
 }
 
 /// Writes the pictures of the walks, to look at them.
 #[test]
 #[ignore = "writes pictures"]
 fn pictures() {
-    write_pictures(walks(&Config::default(), running));
+    write_pictures(walks(Texts::of(Lang::En), &Config::default(), running));
 }

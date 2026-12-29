@@ -434,14 +434,16 @@ mod tests {
 
     #[test]
     fn the_panel_has_a_line_for_every_source() {
+        use nvr_core::lang::{Lang, Texts};
         use nvr_core::overlay::panel::hint;
+        let english = Texts::of(Lang::En);
         let sources = [Source::Window, Source::Waiting, Source::Screen, Source::NoWindow, Source::Unsupported(Arc::from("x"))];
         for source in &sources {
-            assert_eq!(hint(source.key()).map(|(_, fallback)| fallback), Some(source.is_fallback()), "{source:?}");
+            assert_eq!(hint(english, source.key()).map(|(_, fallback)| fallback), Some(source.is_fallback()), "{source:?}");
         }
-        assert_eq!(hint(Source::Window.key()), Some(("Records the game's window only", false)));
-        assert_eq!(hint(Source::Screen.key()), Some(("Records the whole screen", false)));
-        assert_eq!(hint("unsupported"), Some(("Whole screen: this desktop cannot record one window", true)));
-        assert_eq!(hint(""), None);
+        assert_eq!(hint(english, Source::Window.key()), Some(("Records the game's window only", false)));
+        assert_eq!(hint(english, Source::Screen.key()), Some(("Records the whole screen", false)));
+        assert_eq!(hint(english, "unsupported"), Some(("Whole screen: this desktop cannot record one window", true)));
+        assert_eq!(hint(english, ""), None);
     }
 }

@@ -16,6 +16,17 @@ pub(super) fn click(panel: &mut Panel, control: Control) -> Vec<Effect> {
     effects
 }
 
+pub(super) fn texts(panel: &Panel) -> Vec<String> {
+    panel.scene.items.iter().filter_map(|item| if let Item::Text { text, .. } = item { Some(text.clone()) } else { None }).collect()
+}
+
+/// `panel`, with its words taken from `texts`.
+pub(super) fn speaking(mut panel: Panel, texts: &'static Texts) -> Panel {
+    panel.texts = texts;
+    panel.rebuild();
+    panel
+}
+
 /// Paints the panel at `scale` over a stand-in for a game.
 pub(super) fn painted(panel: &mut Panel, scale: f32) -> (usize, usize, Vec<u32>, Option<Damage>) {
     let (width, height) = ((panel.surface.0 * scale) as usize, (panel.surface.1 * scale) as usize);
@@ -59,11 +70,11 @@ pub(super) fn black_out_icon(panel: &Panel, scale: f32, width: usize, pixels: &m
     covered
 }
 
-/// Panels in the states whose pictures are held, with `config`, over `daemon`,
-/// which says whether it records.
-pub(super) fn walks(config: &Config, daemon: fn(bool) -> Daemon) -> Vec<(&'static str, Panel)> {
+/// Panels in the states whose pictures are held, with the words of `texts` and
+/// with `config`, over `daemon`, which says whether it records.
+pub(super) fn walks(texts: &'static Texts, config: &Config, daemon: fn(bool) -> Daemon) -> Vec<(&'static str, Panel)> {
     let over = |daemon: Daemon| {
-        let mut panel = Panel::new(config.clone());
+        let mut panel = speaking(Panel::new(config.clone()), texts);
         panel.resize(1920.0, 1080.0);
         panel.set_daemon(daemon);
         panel
@@ -84,7 +95,9 @@ pub(super) fn walks(config: &Config, daemon: fn(bool) -> Daemon) -> Vec<(&'stati
     phrase.set_phrase(Spoken::Recording(Step::Speak { take: 1 }));
     let displays = says(&|info| {
         info.record = Some("always".to_string());
-        info.displays = [("HDMI-A-3", "LC27G5xT"), ("eDP-1", "Built-in screen")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() }).to_vec();
+        if info.displays.is_empty() {
+            info.displays = [("HDMI-A-3", "LC27G5xT"), ("eDP-1", "Built-in screen")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() }).to_vec();
+        }
     });
     vec![
         ("recording", over(daemon(true))),
@@ -113,6 +126,80 @@ pub(super) fn check_prints(walks: Vec<(&'static str, Panel)>, prints: &[(&str, u
     };
     let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(name, &mut panel, 1.0), print(name, &mut panel, 1.5))).collect();
     assert_eq!(found, prints, "{found:#x?}");
+}
+
+/// True when `text` holds a letter that no entry of the pseudo language can have put there.
+fn written_in_code(text: &str) -> bool {
+    let rest = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"].iter().fold(text.to_string(), |rest, same| rest.replace(same, ""));
+    rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
+}
+
+/// Settings with keys that are named without a letter, but for the names that
+/// stay the same in every language.
+fn quiet_config() -> Config {
+    Config { save_key: "ALT+1".to_string(), overlay_key: "ALT+2".to_string(), record_key: "ALT+3".to_string(), screenshot_key: "ALT+4".to_string(), ..Config::default() }
+}
+
+/// `info` as a daemon says it that adds no word of its own: no status, no key
+/// that is set, and digits for every name.
+pub(super) fn without_words(info: Info) -> Daemon {
+    let name = || "1234".to_string();
+    let displays = ["1234", "5678"].map(|name| Display { name: name.to_string(), label: name.to_string() });
+    Daemon::Running(Info { game: name(), status: String::new(), keys: std::array::from_fn(|_| "1234: not set".to_string()), window: Some((7, name())), displays: displays.to_vec(), ..info })
+}
+
+/// Holds the main page in every walk to words that come from the file. `quiet`
+/// is a daemon that adds none of its own.
+pub(super) fn check_words_of_walks(quiet: fn(bool) -> Daemon) {
+    for (name, panel) in walks(Texts::pseudo(), &quiet_config(), quiet).into_iter().filter(|(name, _)| !name.starts_with("more") && *name != "phrase") {
+        for text in texts(&panel) {
+            assert!(!written_in_code(&text), "{name}: {text:?}");
+        }
+    }
+}
+
+/// The same for the states of the main page that no walk shows. `panel` speaks
+/// the pseudo language.
+pub(super) fn check_words_beside_walks(panel: fn() -> Panel, quiet: fn(bool) -> Daemon) {
+    let check = |name: &str, recording: bool, info: &dyn Fn(&mut Info), change: &dyn Fn(&mut Panel)| {
+        let mut panel = panel();
+        (panel.config, panel.applied) = (quiet_config(), quiet_config());
+        let Daemon::Running(mut said) = quiet(recording) else { unreachable!() };
+        info(&mut said);
+        panel.set_daemon(Daemon::Running(said));
+        change(&mut panel);
+        panel.rebuild();
+        for text in texts(&panel) {
+            assert!(!written_in_code(&text), "{name}: {text:?}");
+        }
+    };
+    let same = |_: &mut Panel| {};
+    // What is recorded, and the window that can be picked.
+    for source in ["window", "waiting", "screen", "no_window", "unsupported"] {
+        check(source, true, &|info| info.source = Some(source.to_string()), &same);
+        check(source, true, &|info| (info.source, info.picked, info.remembered) = (Some(source.to_string()), Some("1234".to_string()), Some(true)), &same);
+    }
+    check("nothing to pick", true, &|info| info.window = None, &same);
+    check("no picking here", true, &|info| info.capture = Some(false), &same);
+    check("a mode that is set", true, &|info| info.always = true, &same);
+    check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()));
+    // Each of the warnings, with and without the length of the buffer.
+    let always = Some("always".to_string());
+    for buffered in [None, Some(42), Some(60), Some(95)] {
+        check("the mode stops it", true, &|info| (info.record, info.game, info.buffered) = (always.clone(), String::new(), buffered), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true));
+        check("it starts over", true, &|info| info.buffered = buffered, &|panel| (panel.config.fps, panel.staged) = (30, true));
+    }
+    check("the mode waits", true, &|info| info.record = always.clone(), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true));
+    check("nothing is lost", false, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true));
+    // The settings that open more of them, or say something else.
+    check("the overlay", true, &|_| {}, &|panel| panel.config.input_overlay = true);
+    check("no key reader", true, &|info| info.inputs = Some(false), &same);
+    check("a buffer that stays", true, &|_| {}, &|panel| panel.config.clip_clears_buffer = false);
+    check("much memory", true, &|_| {}, &|panel| panel.config.bitrate_mbps = MAX_BITRATE);
+    for copies in [1, 2] {
+        check("copies while nothing runs", false, &|info| (info.copies, info.game) = (copies, String::new()), &same);
+        check("copies that wait", true, &|info| info.copies = copies, &same);
+    }
 }
 
 /// Writes every walk as a PNG picture into the folder named by
