@@ -172,6 +172,21 @@ fn holds_words(character: char) -> bool {
     matches!(character, '\u{a0}' | '\u{202f}' | '\u{2007}')
 }
 
+/// Whether `character` is of Chinese or Japanese, which put no spaces between
+/// their words. The signs and the wide letters that go with them are too, but
+/// Hangul is not: Korean has spaces.
+fn is_wide(character: char) -> bool {
+    matches!(character, '\u{3000}'..='\u{303f}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
+}
+
+/// Whether a line may end between `before` and `after`, which have no space
+/// between them. It may beside a wide character, but a sign that closes
+/// something never starts a line, and one that opens something never ends one.
+fn may_part(before: char, after: char) -> bool {
+    let held = holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after);
+    (is_wide(before) || is_wide(after)) && !held
+}
+
 /// Which font a glyph is from: Archivo for `None`.
 pub type Source = (Option<Family>, Face);
 
@@ -410,11 +425,28 @@ impl Fonts {
         text.chars().map(drawn).collect()
     }
 
-    /// Breaks `text` at spaces into at most `lines` lines no wider than
-    /// `width`. A no-break space is part of the word around it. What does not
-    /// fit is cut, and the last line then ends in three dots. A no-break space
-    /// that Archivo has no sign for becomes the one it has, U+00A0, so that a
-    /// name of a window never shows a box for it.
+    /// `word` in the parts that a line may end between. Archivo alone has no
+    /// wide characters, and leaves every word whole.
+    fn parts<'a>(&self, word: &'a str) -> Vec<&'a str> {
+        let (mut parts, mut start) = (Vec::new(), 0);
+        if !self.others.is_empty() {
+            for ((_, before), (at, after)) in word.char_indices().zip(word.char_indices().skip(1)) {
+                if may_part(before, after) {
+                    parts.push(&word[start..at]);
+                    start = at;
+                }
+            }
+        }
+        parts.push(&word[start..]);
+        parts
+    }
+
+    /// Breaks `text` into at most `lines` lines no wider than `width`: at
+    /// spaces, and between the characters of Chinese and Japanese. A no-break
+    /// space is part of the word around it. What does not fit is cut, and the
+    /// last line then ends in three dots. A no-break space that Archivo has no
+    /// sign for becomes the one it has, U+00A0, so that a name of a window
+    /// never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
         let text = self.with_held_spaces(face, text);
         let advance = |character: char| self.set(face, size, character).2;
@@ -422,31 +454,35 @@ impl Fonts {
         let mut out: Vec<String> = Vec::new();
         // Width of the last line, added to as the line grows.
         let mut last = 0.0;
-        let mut words = text.split(may_end_a_line).filter(|word| !word.is_empty());
-        while let Some(word) = words.next() {
-            let longer = add(last + advance(' '), word);
+        let words = text.split(may_end_a_line).filter(|word| !word.is_empty());
+        // Each part with what is before it on the same line: a space, if it
+        // begins a word.
+        let mut parts = words.flat_map(|word| self.parts(word).into_iter().enumerate().map(|(index, part)| (if index == 0 { " " } else { "" }, part)));
+        while let Some((space, part)) = parts.next() {
+            let longer = add(add(last, space), part);
             let fits = !out.is_empty() && longer <= width;
             let full = out.len() >= lines;
             match out.last_mut() {
                 Some(line) if fits => {
-                    line.push(' ');
-                    line.push_str(word);
+                    line.push_str(space);
+                    line.push_str(part);
                     last = longer;
                 }
                 Some(line) if full => {
-                    // Out of lines: `word` and the rest are dropped.
-                    line.push_str(" …");
-                    words.by_ref().for_each(drop);
+                    // Out of lines: `part` and the rest are dropped.
+                    line.push_str(space);
+                    line.push('…');
+                    parts.by_ref().for_each(drop);
                 }
                 _ => {
-                    out.push(word.to_string());
-                    last = add(0.0, word);
+                    out.push(part.to_string());
+                    last = add(0.0, part);
                 }
             }
         }
         let dots = advance('…');
         for line in &mut out {
-            // A single word longer than the line, or a line the dots pushed over.
+            // A single part longer than the line, or a line the dots pushed over.
             if self.width(face, size, line) > width {
                 let kept = line.trim_end_matches('…').trim_end();
                 // The longest beginning that fits with the dots after it.
@@ -1103,6 +1139,96 @@ mod tests {
         assert_eq!(wrap("Drag to move it. Only your clips show it, not your screen.", 146.0), ["Drag to move it. Only", "your clips show it, not", "your screen."]);
         assert_eq!(wrap("Say your phrase to save a clip. Renver uses the microphone for it while it records.", 320.0), ["Say your phrase to save a clip. Renver uses the", "microphone for it while it records."]);
         assert_eq!(wrap("Picking a color turns on the custom theme. The config file takes any other color too.", 468.0), ["Picking a color turns on the custom theme. The config file takes any other color", "too."]);
+    }
+
+    #[test]
+    fn chinese_breaks_between_characters_but_not_before_a_full_stop() {
+        let fonts = Fonts::for_lang(Lang::ZhHans);
+        let width = fonts.width(Face::Regular, 13.0, "下一个剪辑从") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "下一个剪辑从这里开始。", width, 3), ["下一个剪辑从", "这里开始。"]);
+        // Ten characters fit, but the full stop may not start a line, so the tenth goes down with it.
+        let width = fonts.width(Face::Regular, 13.0, "下一个剪辑从这里开始") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "下一个剪辑从这里开始。好", width, 3), ["下一个剪辑从这里开", "始。好"]);
+    }
+
+    #[test]
+    fn a_latin_word_inside_chinese_stays_whole() {
+        let fonts = Fonts::for_lang(Lang::ZhHans);
+        // One character short of the key name: it goes to a line of its own, whole.
+        let width = fonts.width(Face::Regular, 13.0, "按 CTRL+F1") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "按 CTRL+F10 保存", width, 3), ["按", "CTRL+F10", "保存"]);
+        // The same without spaces around it.
+        let width = fonts.width(Face::Regular, 13.0, "按CTRL+F1") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "按CTRL+F10保存", width, 3), ["按", "CTRL+F10", "保存"]);
+    }
+
+    /// The lines of `text` in the fonts of `lang`, as wide as `held` is.
+    fn wrapped(lang: Lang, text: &str, held: &str, lines: usize) -> Vec<String> {
+        let fonts = Fonts::for_lang(lang);
+        fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.5, lines)
+    }
+
+    #[test]
+    fn no_line_ends_with_an_opening_bracket() {
+        for open in "（「『【〈《“‘".chars() {
+            let lines = wrapped(Lang::ZhHans, &format!("保存到{open}录像"), &format!("保存到{open}"), 3);
+            assert_eq!(lines, ["保存到".to_string(), format!("{open}录像")]);
+        }
+        assert_eq!(wrapped(Lang::ZhHans, "保存「『录像", "保存「『", 3), ["保存", "「『录像"], "two of them");
+    }
+
+    #[test]
+    fn no_line_of_chinese_starts_with_a_closing_sign() {
+        for close in "。，、．！？：；）」』】〉》”’…ー".chars() {
+            let lines = wrapped(Lang::ZhHans, &format!("保存录像{close}好"), "保存录像", 3);
+            assert_eq!(lines, ["保存录".to_string(), format!("像{close}好")]);
+        }
+        assert_eq!(wrapped(Lang::ZhHans, "保存录像。」好", "保存录像。", 3), ["保存录", "像。」好"], "two of them");
+    }
+
+    #[test]
+    fn japanese_breaks_between_characters_but_not_before_a_long_vowel() {
+        assert_eq!(wrapped(Lang::Ja, "クリップを保存しました。", "クリップを保", 3), ["クリップを保", "存しました。"]);
+        assert_eq!(wrapped(Lang::Ja, "ゲームのデータ", "ゲームのデ", 3), ["ゲームの", "データ"]);
+    }
+
+    #[test]
+    fn a_no_break_space_holds_wide_characters_too() {
+        for space in ['\u{a0}', '\u{202f}', '\u{2007}'] {
+            assert_eq!(wrapped(Lang::ZhHans, &format!("剪辑最后30{space}秒"), "剪辑最后30\u{a0}", 3), ["剪辑最后", "30\u{a0}秒"], "{space:?}");
+            assert_eq!(wrapped(Lang::ZhHans, &format!("剪辑保{space}存"), "剪辑保\u{a0}", 3), ["剪辑", "保\u{a0}存"], "{space:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_space_between_wide_characters_ends_a_line_and_is_dropped() {
+        assert_eq!(wrapped(Lang::ZhHans, "保存剪 辑好", "保存剪", 3), ["保存剪", "辑好"]);
+        assert_eq!(wrapped(Lang::ZhHans, "保存剪 辑好", "保存剪 辑", 3), ["保存剪 辑", "好"], "and stays inside one");
+    }
+
+    #[test]
+    fn korean_breaks_at_spaces_only() {
+        assert_eq!(wrapped(Lang::Ko, "클립을 저장합니다", "클립을 저장", 3), ["클립을", "저장합니다"]);
+    }
+
+    #[test]
+    fn chinese_that_is_too_long_is_cut_with_dots_after_its_last_character() {
+        assert_eq!(wrapped(Lang::ZhHans, "下一个剪辑从这里开始。", "下一个剪辑", 2), ["下一个剪辑", "从这里开…"]);
+        // The dots have room after a full line of characters.
+        assert_eq!(wrapped(Lang::ZhHans, "下一个剪辑从这里开始。", "下一个剪辑…", 1), ["下一个剪辑…"]);
+        // What is left out comes after a space, so the dots do as well.
+        assert_eq!(wrapped(Lang::ZhHans, "保存 CTRL+F10", "保存 …", 1), ["保存 …"]);
+        // A name in the English panel.
+        assert_eq!(wrapped(Lang::En, "Playing 下一个剪辑", "Playing 下一…", 1), ["Playing 下一…"]);
+    }
+
+    #[test]
+    fn archivo_alone_breaks_at_spaces_only() {
+        let fonts = Fonts::new();
+        let width = fonts.width(Face::Regular, 13.0, "按CTRL+F10") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "保存 按CTRL+F10", width, 3), ["保存", "按CTRL+F10"]);
+        let width = fonts.width(Face::Regular, 13.0, "下一个剪辑…") + 0.5;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "下一个剪辑从这里开始。", width, 3), ["下一个剪辑…"]);
     }
 
     /// Says how long the panel waits for the fonts of its language, with
