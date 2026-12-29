@@ -350,9 +350,27 @@ fn what_only_some_states_show_is_judged_too() {
     check_a_state_beside_the_walks_is_judged(&Config::default(), panel_in, quiet);
 }
 
-/// Writes the pictures of the walks, to look at them.
+#[test]
+fn a_character_without_a_glyph_is_named() {
+    check_a_character_without_a_glyph_is_named();
+}
+
+#[test]
+fn every_character_of_every_language_has_a_glyph() {
+    check_every_character_has_a_glyph();
+}
+
+#[test]
+fn the_pictures_are_named_by_language_and_walk() {
+    check_the_pictures_are_named(|texts| walks(texts, &Config::default(), running));
+}
+
+/// Writes the pictures of the walks in every language, to look at them.
+/// `RENVER_PICTURES_OF` with the code of a language writes that one only.
 #[test]
 #[ignore = "writes pictures"]
 fn pictures() {
-    write_pictures(walks(Texts::of(Lang::En), &Config::default(), running));
+    let Some(folder) = std::env::var_os("RENVER_PICTURES") else { return };
+    let only = std::env::var_os("RENVER_PICTURES_OF").map(|code| code.to_string_lossy().into_owned());
+    write_pictures(std::path::Path::new(&folder), only.as_deref(), |texts| walks(texts, &Config::default(), running)).unwrap_or_else(|why| panic!("{why}"));
 }

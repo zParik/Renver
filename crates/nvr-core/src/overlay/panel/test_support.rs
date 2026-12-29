@@ -1004,15 +1004,89 @@ pub(super) fn check_a_state_beside_the_walks_is_judged(config: &Config, panel_in
     assert!(found.iter().any(|line| line.starts_with("de recording and ") && line.contains("\"Bilder in der Sekunde\"")), "{found:?}");
 }
 
-/// Writes every walk as a PNG picture into the folder named by
-/// `RENVER_PICTURES`, if it is set.
-pub(super) fn write_pictures(walks: Vec<(&'static str, Panel)>) {
-    let Some(folder) = std::env::var_os("RENVER_PICTURES") else { return };
-    std::fs::create_dir_all(&folder).unwrap();
-    for (name, mut panel) in walks {
-        let (width, height, pixels, _) = painted(&mut panel, 1.0);
-        let pixels = over_game(width, height, &pixels).flat_map(|[red, green, blue]| [red, green, blue, 255]).collect();
-        let picture = crate::png::Picture { width, height, stride: width * 4, order: crate::png::Order::Rgba, pixels };
-        crate::png::write(&picture, &std::path::Path::new(&folder).join(format!("en-{name}.png"))).unwrap();
+/// The characters of `text` that the panel cannot draw, each of them once.
+fn undrawable(fonts: &Fonts, text: &str) -> Vec<char> {
+    let mut missing = Vec::new();
+    for character in text.chars() {
+        let drawn = [Face::Regular, Face::SemiBold].into_iter().all(|face| fonts.has(face, character.encode_utf8(&mut [0; 4])));
+        if !drawn && !missing.contains(&character) {
+            missing.push(character);
+        }
     }
+    missing
+}
+
+/// What is said of a character of an entry that cannot be drawn.
+fn missing_line(code: &str, entry: &str, character: char) -> String {
+    format!("{code} {entry}: '{character}' U+{:04X}", u32::from(character))
+}
+
+pub(super) fn check_a_character_without_a_glyph_is_named() {
+    let fonts = Fonts::new();
+    assert_eq!(undrawable(&fonts, "Clip 文"), ['文']);
+    assert_eq!(undrawable(&fonts, "Guardar clip ¿ñ?"), []);
+    assert_eq!(missing_line("pl", "save_clip", 'ł'), "pl save_clip: 'ł' U+0142");
+}
+
+/// Holds every language to the fonts of the panel, and says of all of them at
+/// once what cannot be drawn.
+pub(super) fn check_every_character_has_a_glyph() {
+    let fonts = Fonts::new();
+    let mut lines: Vec<String> = Vec::new();
+    for lang in Lang::ALL {
+        let texts = Texts::of(*lang);
+        let entries = Text::ALL.iter().flat_map(|text| texts.forms(*text).into_iter().map(|form| (text.name(), form)));
+        // The list of languages shows each name, whatever the panel speaks.
+        for (entry, shown) in entries.chain([("own_name", lang.own_name())]) {
+            for character in undrawable(&fonts, shown) {
+                let line = missing_line(lang.code(), entry, character);
+                // Two forms of an entry can lack the same one.
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    assert!(lines.is_empty(), "\n{}", lines.join("\n"));
+}
+
+/// `made` gives the walks in the words of the texts that it is given.
+pub(super) fn check_the_pictures_are_named(made: impl Fn(&'static Texts) -> Vec<(&'static str, Panel)>) {
+    // Where `TMPDIR` says, on Linux.
+    let folder = std::env::temp_dir().join(format!("renver-pictures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+
+    let why = write_pictures(&folder, Some("xx"), &made).unwrap_err();
+    let codes: Vec<&str> = Lang::ALL.iter().map(|lang| lang.code()).collect();
+    assert!(why.contains("\"xx\"") && why.ends_with(&codes.join(", ")), "{why}");
+    assert!(!folder.exists(), "nothing is written");
+
+    write_pictures(&folder, Some("en"), &made).unwrap();
+    let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    written.sort();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut expected = ["recording", "idle", "no daemon", "old daemon", "more", "more old daemon", "staged", "copies", "key waits", "phrase", "compress", "film", "displays", "languages"].map(|walk| format!("en-{walk}.png"));
+    expected.sort();
+    assert_eq!(written, expected);
+}
+
+/// Writes every walk of every language as a PNG picture into `folder`, or those
+/// of the language with the code `only`. `made` gives the walks in the words of
+/// the texts that it is given.
+pub(super) fn write_pictures(folder: &std::path::Path, only: Option<&str>, made: impl Fn(&'static Texts) -> Vec<(&'static str, Panel)>) -> Result<(), String> {
+    let languages: Vec<Lang> = Lang::ALL.iter().copied().filter(|lang| only.is_none_or(|code| lang.code() == code)).collect();
+    if languages.is_empty() {
+        let codes: Vec<&str> = Lang::ALL.iter().map(|lang| lang.code()).collect();
+        return Err(format!("\"{}\" is no language; there are: {}", only.unwrap_or_default(), codes.join(", ")));
+    }
+    std::fs::create_dir_all(folder).unwrap();
+    for lang in languages {
+        for (name, mut panel) in made(Texts::of(lang)) {
+            let (width, height, pixels, _) = painted(&mut panel, 1.0);
+            let pixels = over_game(width, height, &pixels).flat_map(|[red, green, blue]| [red, green, blue, 255]).collect();
+            let picture = crate::png::Picture { width, height, stride: width * 4, order: crate::png::Order::Rgba, pixels };
+            crate::png::write(&picture, &folder.join(format!("{}-{name}.png", lang.code()))).unwrap();
+        }
+    }
+    Ok(())
 }
