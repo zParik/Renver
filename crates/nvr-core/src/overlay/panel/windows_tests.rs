@@ -187,13 +187,13 @@ fn the_english_panel_is_painted_as_before() {
 }
 
 #[test]
-fn nothing_on_the_main_page_is_written_in_code() {
+fn nothing_in_the_panel_is_written_in_code() {
     check_words_of_walks(quiet);
 }
 
 #[test]
-fn nothing_that_the_main_page_shows_at_times_is_written_in_code() {
-    check_words_beside_walks(|| panel_in(Texts::pseudo()), quiet);
+fn nothing_that_the_panel_shows_at_times_is_written_in_code() {
+    check_words_beside_walks(panel_in, quiet);
 }
 
 /// Writes the pictures of the walks, to look at them.

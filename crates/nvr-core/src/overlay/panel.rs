@@ -141,14 +141,14 @@ pub enum Shade {
 impl Shade {
     pub const ALL: [Self; 5] = [Self::Held, Self::HeldLetter, Self::Idle, Self::Letter, Self::Mouse];
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Held => "Held key",
-            Self::HeldLetter => "Its letter",
-            Self::Idle => "Other keys",
-            Self::Letter => "Their letters",
-            Self::Mouse => "Mouse",
-        }
+    fn label(self, texts: &Texts) -> &'static str {
+        texts.get(match self {
+            Self::Held => Text::HeldKey,
+            Self::HeldLetter => Text::ItsLetter,
+            Self::Idle => Text::OtherKeys,
+            Self::Letter => Text::TheirLetters,
+            Self::Mouse => Text::Mouse,
+        })
     }
 
     fn of(self, config: &Config) -> Color {
@@ -294,14 +294,6 @@ const KEYS: [[(Action, Text); 2]; 3] = [
 const KEY_HALF: f32 = 224.0;
 const KEY_BUTTON: f32 = 122.0;
 
-/// Says beside the switch of the phrase that it is a trial.
-/// About notifications over a fullscreen game, off and on.
-const NOTIFICATIONS: [&str; 2] = ["Kept out of a fullscreen game. The video stands still for a moment.", "Those over a fullscreen game stay in the video, and it runs on."];
-const EXPERIMENTAL: &str = "Experimental";
-/// What the phrase that saves a clip is for, beside its switch.
-const VOICE: &str = "Say your phrase to save a clip. Renver uses the microphone for it while it records.";
-/// What the strictness changes, beside its choices.
-const STRICTNESS: &str = "Strict saves fewer clips by mistake. Loose misses the phrase less often.";
 /// A phrase shorter than this many seconds is told to be short.
 const SHORT_PHRASE: f32 = 0.6;
 /// The line the settings panel shows under its Record row for the `source`
@@ -1077,17 +1069,21 @@ impl Panel {
 
     /// The button that records the phrase, and the lines beside it.
     fn phrase_texts(&self) -> (&'static str, Vec<(String, Color)>) {
-        let take = |take: &usize, ask: &str| format!("Take {take} of {TAKES}. {ask}");
-        match &self.phrase {
-            Spoken::Missing => ("Record phrase", vec![("Record a phrase to use this.".to_string(), PALE_PINK)]),
-            Spoken::Kept(secs) if *secs < SHORT_PHRASE => ("Record again", vec![(format!("Recorded, {secs:.1} s long. A longer phrase saves fewer clips by mistake."), GREY)]),
-            Spoken::Kept(secs) => ("Record again", vec![(format!("Recorded, {secs:.1} s long."), GREY)]),
-            Spoken::Recording(Step::Ready { take: number, refused: None }) => ("Cancel", vec![(take(number, "Get ready."), WHITE)]),
-            Spoken::Recording(Step::Ready { take: number, refused: Some(why) }) => ("Cancel", vec![(take(number, "Get ready."), WHITE), (format!("The last take did not count: {why}."), PALE_PINK)]),
-            Spoken::Recording(Step::Speak { take: number }) => ("Cancel", vec![(take(number, "Say the phrase now."), WHITE)]),
-            Spoken::Recording(Step::Done) => ("Cancel", vec![("Recorded.".to_string(), WHITE)]),
-            Spoken::Failed(why) => ("Record phrase", vec![(format!("{}.", capitalized(why)), PALE_PINK)]),
-        }
+        let texts = self.texts;
+        let plain = |text: Text| texts.get(text).to_string();
+        let kept = |text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
+        let take = |text: Text, take: usize| texts.fill(text, &[("take", &take.to_string()), ("takes", &TAKES.to_string())]);
+        let (button, lines) = match &self.phrase {
+            Spoken::Missing => (Text::RecordPhrase, vec![(plain(Text::RecordAPhraseToUse), PALE_PINK)]),
+            Spoken::Kept(secs) if *secs < SHORT_PHRASE => (Text::RecordAgain, vec![(kept(Text::PhraseKeptShort, *secs), GREY)]),
+            Spoken::Kept(secs) => (Text::RecordAgain, vec![(kept(Text::PhraseKept, *secs), GREY)]),
+            Spoken::Recording(Step::Ready { take: number, refused: None }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE)]),
+            Spoken::Recording(Step::Ready { take: number, refused: Some(why) }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE), (texts.fill(Text::TakeRefused, &[("why", why)]), PALE_PINK)]),
+            Spoken::Recording(Step::Speak { take: number }) => (Text::Cancel, vec![(take(Text::TakeSpeak, *number), WHITE)]),
+            Spoken::Recording(Step::Done) => (Text::Cancel, vec![(plain(Text::PhraseRecorded), WHITE)]),
+            Spoken::Failed(why) => (Text::RecordPhrase, vec![(format!("{}.", capitalized(why)), PALE_PINK)]),
+        };
+        (texts.get(button), lines)
     }
 
     /// What pressing the capture button does and the text beside it, or only
@@ -1848,13 +1844,14 @@ impl Panel {
     /// overlay, notifications, and the phrase that saves a clip. Returns where
     /// it ends.
     fn compose_more(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let texts = sketch.texts;
         let mut y = self.compose_colors(sketch, top);
         if self.lets_notifications() {
-            sketch.label(y, "Notifications");
+            sketch.label(y, texts.get(Text::Notifications));
             let on = self.config.notifications_in_clips;
-            sketch.plain_choices(y, Stop::Notifications, Control::Notifications, on, [(false, "Keep out"), (true, "Let in")]);
+            sketch.plain_choices(y, Stop::Notifications, Control::Notifications, on, [(false, texts.get(Text::KeepOut)), (true, texts.get(Text::LetIn))]);
             let x = sketch.scene.stop(Stop::Notifications).map_or(COLUMN, |rect| rect.right() + 16.0);
-            sketch.beside(x, y, &[(NOTIFICATIONS[usize::from(on)], GREY)]);
+            sketch.beside(x, y, &[(texts.get(if on { Text::NotificationsLetIn } else { Text::NotificationsKeptOut }), GREY)]);
             y += ROW;
         }
         self.compose_voice(sketch, y)
@@ -1862,15 +1859,16 @@ impl Panel {
 
     /// The phrase that saves a clip, below `top`. Returns where it ends.
     fn compose_voice(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let texts = sketch.texts;
         let mut y = top;
-        sketch.label(y, "Clip by voice");
+        sketch.label(y, texts.get(Text::ClipByVoice));
         if let Some(why) = self.voice_hint() {
             sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
             return y + ROW;
         }
         // Where the text beside a control starts.
         let after = |sketch: &Sketch, stop: Stop| sketch.scene.stop(stop).map_or(COLUMN, |rect| rect.right() + 16.0);
-        sketch.plain_choices(y, Stop::Voice, Control::Voice, self.config.voice_clip, [(false, "Off"), (true, "On")]);
+        sketch.plain_choices(y, Stop::Voice, Control::Voice, self.config.voice_clip, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
         // Why the daemon does not listen. The row of the phrase says it
         // already when the panel found the same.
         let problem = match &self.daemon {
@@ -1882,16 +1880,16 @@ impl Panel {
         let x = after(sketch, Stop::Voice);
         let about = match &problem {
             Some(problem) => (problem.as_str(), PALE_PINK),
-            None => (VOICE, GREY),
+            None => (texts.get(Text::SayYourPhrase), GREY),
         };
-        sketch.beside(x, y, &[(EXPERIMENTAL, WHITE), about]);
+        sketch.beside(x, y, &[(texts.get(Text::Experimental), WHITE), about]);
         y += ROW;
         if !self.voices() {
             return y;
         }
 
-        sketch.label(y, "Phrase");
-        let (label, texts) = self.phrase_texts();
+        sketch.label(y, texts.get(Text::Phrase));
+        let (label, lines) = self.phrase_texts();
         let button = Rect::new(COLUMN, y, self.fonts.width(Face::SemiBold, 14.0, label) + 28.0, CONTROL);
         sketch.button(Stop::Phrase, Control::Phrase, button, label);
         let mut x = button.right() + 16.0;
@@ -1904,38 +1902,46 @@ impl Panel {
             }
             x += 20.0;
         }
-        let texts: Vec<(&str, Color)> = texts.iter().map(|(text, color)| (text.as_str(), *color)).collect();
-        sketch.beside(x, y, &texts);
+        let lines: Vec<(&str, Color)> = lines.iter().map(|(text, color)| (text.as_str(), *color)).collect();
+        sketch.beside(x, y, &lines);
         y += ROW;
 
-        sketch.label(y, "Strictness");
-        let label = |strictness: Strictness| (strictness, capitalized(strictness.key()));
+        sketch.label(y, texts.get(Text::Strictness));
+        let label = |strictness: Strictness| {
+            let text = match strictness {
+                Strictness::Strict => Text::Strict,
+                Strictness::Normal => Text::Normal,
+                Strictness::Loose => Text::Loose,
+            };
+            (strictness, texts.get(text))
+        };
         sketch.plain_choices(y, Stop::Strictness, Control::Strictness, self.config.voice_clip_strictness, Strictness::ALL.map(label));
         let x = after(sketch, Stop::Strictness);
-        sketch.beside(x, y, &[(STRICTNESS, GREY)]);
+        sketch.beside(x, y, &[(texts.get(Text::StrictOrLoose), GREY)]);
         y + ROW
     }
 
     /// The colours of the input overlay below `top`. Returns where they end.
     fn compose_colors(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        let texts = sketch.texts;
         let mut y = top;
-        sketch.label(y, "Input overlay");
+        sketch.label(y, texts.get(Text::InputOverlay));
         if let Some(why) = self.colors_hint() {
             sketch.text(Face::Regular, 13.0, COLUMN, y + CONTROL / 2.0, GREY, why);
             return y + ROW;
         }
-        sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, "Off"), (true, "On")]);
+        sketch.plain_choices(y, Stop::Inputs, Control::Inputs, self.config.input_overlay, [(false, texts.get(Text::Off)), (true, texts.get(Text::On))]);
         y += ROW;
-        sketch.label(y, "Goes into");
-        sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, "The picture"), (true, "A file of its own")]);
+        sketch.label(y, texts.get(Text::GoesInto));
+        sketch.plain_choices(y, Stop::OwnTrack, Control::OwnTrack, self.config.input_overlay_own_track, [(false, texts.get(Text::ThePicture)), (true, texts.get(Text::AFileOfItsOwn))]);
         y += ROW;
-        sketch.label(y, "Overlay theme");
-        sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES.map(|(theme, text)| (theme, sketch.texts.get(text))));
+        sketch.label(y, texts.get(Text::OverlayTheme));
+        sketch.plain_choices(y, Stop::Theme, Control::Theme, self.config.input_overlay_theme, THEMES.map(|(theme, text)| (theme, texts.get(text))));
         y += ROW;
 
         let first = y;
         for shade in Shade::ALL {
-            sketch.label(y, shade.label());
+            sketch.label(y, shade.label(texts));
             let current = shade.of(&self.config);
             let mut x = COLUMN;
             for color in Self::offered(current) {
@@ -1956,8 +1962,7 @@ impl Panel {
             y += ROW;
         }
         self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0);
-        let note = "Picking a color turns on the custom theme. The config file takes any other color too.";
-        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, note) + 8.0 + ROW - CONTROL
+        sketch.note(COLUMN, y, WIDTH - PAD - COLUMN, GREY, texts.get(Text::ColorTurnsOnCustom)) + 8.0 + ROW - CONTROL
     }
 
     /// Two keys and a mouse button in the colours of the overlay.
@@ -1973,7 +1978,7 @@ impl Panel {
         }
         let mouse = key(0.0, 1.0, 3.0);
         sketch.pill(mouse, colors.mouse);
-        sketch.centered(Face::SemiBold, 14.0, mouse, colors.held_letter, "Mouse");
+        sketch.centered(Face::SemiBold, 14.0, mouse, colors.held_letter, sketch.texts.get(Text::Mouse));
     }
 
     /// The colours to choose from: the palette, and one of the config file
@@ -2308,6 +2313,7 @@ impl Panel {
 
     /// A key press while a hotkey waits for its new keys.
     fn capture_key(&mut self, action: Action, press: KeyPress, effects: &mut Vec<Effect>) {
+        let texts = self.texts;
         let bare = press.mods == Mods::default();
         let combo = match press.key {
             Key::Escape if bare => {
@@ -2316,10 +2322,20 @@ impl Panel {
             }
             Key::Backspace | Key::Delete if bare => None,
             _ => match Combo::new(press.mods, &press.name) {
-                Err(_) => return self.note = Some(("That key cannot be a hotkey.".to_string(), true)),
-                Ok(combo) if combo.blocks_typing() => return self.note = Some(("Add CTRL, ALT or SUPER, or use a function key.".to_string(), true)),
+                Err(_) => return self.note = Some((texts.get(Text::KeyCannotBeUsed).to_string(), true)),
+                Ok(combo) if combo.blocks_typing() => return self.note = Some((texts.get(Text::KeyNeedsAModifier).to_string(), true)),
                 Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.shown_key(*other) && self.config.key(*other).as_ref() == Some(&combo)) {
-                    Some(other) => return self.note = Some((format!("{combo} is already the {}.", other.label()), true)),
+                    Some(other) => {
+                        let taken = match other {
+                            Action::Save => Text::KeyIsSave,
+                            Action::Overlay => Text::KeyIsOverlay,
+                            Action::Record => Text::KeyIsRecord,
+                            Action::SaveShort => Text::KeyIsShort,
+                            Action::SaveMedium => Text::KeyIsMedium,
+                            Action::Screenshot => Text::KeyIsScreenshot,
+                        };
+                        return self.note = Some((texts.fill(taken, &[("combo", &combo.to_string())]), true));
+                    }
                     None => Some(combo),
                 },
             },
@@ -2472,6 +2488,9 @@ mod tests {
     const DISCORD_HINT: &str = "Restart the daemon to record Discord on its own track";
     const DAEMON_OLD: &str = "Restart the daemon to use this";
     const INPUTS_MISSING: &str = "The key reader is not installed";
+    const NOTIFICATIONS: [&str; 2] = ["Kept out of a fullscreen game. The video stands still for a moment.", "Those over a fullscreen game stay in the video, and it runs on."];
+    const EXPERIMENTAL: &str = "Experimental";
+    const VOICE: &str = "Say your phrase to save a clip. Renver uses the microphone for it while it records.";
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
@@ -3581,13 +3600,13 @@ mod tests {
     }
 
     #[test]
-    fn nothing_on_the_main_page_is_written_in_code() {
+    fn nothing_in_the_panel_is_written_in_code() {
         check_words_of_walks(quiet);
     }
 
     #[test]
-    fn nothing_that_the_main_page_shows_at_times_is_written_in_code() {
-        check_words_beside_walks(|| panel_in(Texts::pseudo()), quiet);
+    fn nothing_that_the_panel_shows_at_times_is_written_in_code() {
+        check_words_beside_walks(panel_in, quiet);
     }
 
     /// Writes the pictures of the walks, to look at them.

@@ -130,14 +130,29 @@ pub(super) fn check_prints(walks: Vec<(&'static str, Panel)>, prints: &[(&str, u
 
 /// True when `text` holds a letter that no entry of the pseudo language can have put there.
 fn written_in_code(text: &str) -> bool {
+    // The keys of the sample carry their letters in every language.
+    if ["Q", "W", "E"].contains(&text) {
+        return false;
+    }
     let rest = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"].iter().fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
 }
 
-/// Settings with keys that are named without a letter, but for the names that
-/// stay the same in every language.
+/// Settings with keys and colours that are named without a letter, but for the
+/// names that stay the same in every language.
 fn quiet_config() -> Config {
-    Config { save_key: "ALT+1".to_string(), overlay_key: "ALT+2".to_string(), record_key: "ALT+3".to_string(), screenshot_key: "ALT+4".to_string(), ..Config::default() }
+    Config {
+        save_key: "ALT+1".to_string(),
+        overlay_key: "ALT+2".to_string(),
+        record_key: "ALT+3".to_string(),
+        screenshot_key: "ALT+4".to_string(),
+        input_overlay_color_held: Color(0x111111),
+        input_overlay_color_held_letter: Color(0x222222),
+        input_overlay_color_idle: Color(0x333333),
+        input_overlay_color_letter: Color(0x444444),
+        input_overlay_color_mouse: Color(0x555555),
+        ..Config::default()
+    }
 }
 
 /// `info` as a daemon says it that adds no word of its own: no status, no key
@@ -148,57 +163,155 @@ pub(super) fn without_words(info: Info) -> Daemon {
     Daemon::Running(Info { game: name(), status: String::new(), keys: std::array::from_fn(|_| "1234: not set".to_string()), window: Some((7, name())), displays: displays.to_vec(), ..info })
 }
 
-/// Holds the main page in every walk to words that come from the file. `quiet`
-/// is a daemon that adds none of its own.
+/// Holds the panel in every walk to words that come from the file. `quiet` is a
+/// daemon that adds none of its own.
 pub(super) fn check_words_of_walks(quiet: fn(bool) -> Daemon) {
-    for (name, panel) in walks(Texts::pseudo(), &quiet_config(), quiet).into_iter().filter(|(name, _)| !name.starts_with("more") && *name != "phrase") {
+    for (name, panel) in walks(Texts::pseudo(), &quiet_config(), quiet) {
         for text in texts(&panel) {
             assert!(!written_in_code(&text), "{name}: {text:?}");
         }
     }
 }
 
-/// The same for the states of the main page that no walk shows. `panel` speaks
-/// the pseudo language.
-pub(super) fn check_words_beside_walks(panel: fn() -> Panel, quiet: fn(bool) -> Daemon) {
-    let check = |name: &str, recording: bool, info: &dyn Fn(&mut Info), change: &dyn Fn(&mut Panel)| {
-        let mut panel = panel();
-        (panel.config, panel.applied) = (quiet_config(), quiet_config());
-        let Daemon::Running(mut said) = quiet(recording) else { unreachable!() };
-        info(&mut said);
-        panel.set_daemon(Daemon::Running(said));
-        change(&mut panel);
-        panel.rebuild();
-        for text in texts(&panel) {
-            assert!(!written_in_code(&text), "{name}: {text:?}");
+/// True when `wanted` is among the texts that are `shown`, whole on one line or
+/// over several.
+fn shows(shown: &[String], wanted: &str) -> bool {
+    (0..shown.len()).any(|first| (first + 1..=shown.len()).any(|end| shown[first..end].join(" ") == wanted))
+}
+
+/// What a state has to show, in the words of the texts that it is given.
+type Shown<'a> = &'a dyn Fn(&'static Texts) -> Vec<String>;
+
+/// Holds what no walk shows to words that come from the file, too. `panel_in`
+/// makes a panel with the words of the texts that it is given.
+pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    // Each state names what it is about, in `shown`. A panel that does not show
+    // that never came into the state, and would prove nothing. The English one
+    // is asked too, because many short words are the same in x.
+    let check = |name: &str, recording: bool, info: &dyn Fn(&mut Info), change: &dyn Fn(&mut Panel), shown: Shown| {
+        for words in [Texts::of(Lang::En), Texts::pseudo()] {
+            let mut panel = panel_in(words);
+            (panel.config, panel.applied) = (quiet_config(), quiet_config());
+            let Daemon::Running(mut said) = quiet(recording) else { unreachable!() };
+            info(&mut said);
+            panel.set_daemon(Daemon::Running(said));
+            change(&mut panel);
+            panel.rebuild();
+            let texts = texts(&panel);
+            for wanted in shown(words) {
+                assert!(shows(&texts, &wanted), "{name}: {wanted:?} is not shown: {texts:?}");
+            }
+            if std::ptr::eq(words, Texts::pseudo()) {
+                for text in &texts {
+                    assert!(!written_in_code(text), "{name}: {text:?}");
+                }
+            }
         }
     };
     let same = |_: &mut Panel| {};
+    let says = |entries: &'static [Text]| move |texts: &'static Texts| entries.iter().map(|text| texts.get(*text).to_string()).collect::<Vec<_>>();
+
     // What is recorded, and the window that can be picked.
-    for source in ["window", "waiting", "screen", "no_window", "unsupported"] {
-        check(source, true, &|info| info.source = Some(source.to_string()), &same);
-        check(source, true, &|info| (info.source, info.picked, info.remembered) = (Some(source.to_string()), Some("1234".to_string()), Some(true)), &same);
+    let sources: [(&str, &[Text], &[Text]); 5] = [
+        ("window", &[Text::RecordsWindow], &[Text::RecordsPickedWindow, Text::StopCapturing, Text::StopDetecting]),
+        ("waiting", &[Text::RecordsBlackUntilWindow], &[Text::RecordsBlackUntilPicture]),
+        ("screen", &[Text::RecordsScreen], &[Text::RecordsScreen]),
+        ("no_window", &[Text::ScreenAsNoWindow], &[Text::ScreenAsNoWindow]),
+        ("unsupported", &[Text::ScreenAsUnsupported], &[Text::ScreenAsUnsupported]),
+    ];
+    for (source, alone, picked) in sources {
+        check(source, true, &|info| info.source = Some(source.to_string()), &same, &says(alone));
+        check(source, true, &|info| (info.source, info.picked, info.remembered) = (Some(source.to_string()), Some("1234".to_string()), Some(true)), &same, &says(picked));
     }
-    check("nothing to pick", true, &|info| info.window = None, &same);
-    check("no picking here", true, &|info| info.capture = Some(false), &same);
-    check("a mode that is set", true, &|info| info.always = true, &same);
-    check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()));
+    check("nothing to pick", true, &|info| info.window = None, &same, &says(&[Text::NoWindowToCapture]));
+    check("no picking here", true, &|info| info.capture = Some(false), &same, &says(&[Text::HyprlandOnly]));
+    check("a mode that is set", true, &|info| info.always = true, &same, &says(&[Text::AllTheTime, Text::SetByAlways]));
+    check("a daemon from before the mode", true, &|info| info.record = None, &same, &says(&[Text::RestartDaemonToChange]));
+    check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()), &says(&[Text::ChooseADisplay]));
+
     // Each of the warnings, with and without the length of the buffer.
     let always = Some("always".to_string());
     for buffered in [None, Some(42), Some(60), Some(95)] {
-        check("the mode stops it", true, &|info| (info.record, info.game, info.buffered) = (always.clone(), String::new(), buffered), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true));
-        check("it starts over", true, &|info| info.buffered = buffered, &|panel| (panel.config.fps, panel.staged) = (30, true));
+        let warns = |with_length: Text, without: Text| {
+            move |texts: &'static Texts| {
+                let warning = buffered.map_or(texts.get(without).to_string(), |secs| texts.fill(with_length, &[("length", &length_text(texts, secs))]));
+                vec![warning, texts.get(Text::ApplyAndClearBuffer).to_string()]
+            }
+        };
+        check("the mode stops it", true, &|info| (info.record, info.game, info.buffered) = (always.clone(), String::new(), buffered), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true), &warns(Text::WarnStopsLength, Text::WarnStops));
+        check("it starts over", true, &|info| info.buffered = buffered, &|panel| (panel.config.fps, panel.staged) = (30, true), &warns(Text::WarnRestartsLength, Text::WarnRestarts));
     }
-    check("the mode waits", true, &|info| info.record = always.clone(), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true));
-    check("nothing is lost", false, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true));
+    check("the mode waits", true, &|info| info.record = always.clone(), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true), &says(&[Text::WarnModeWaits, Text::Apply]));
+    check("nothing is lost", false, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true), &says(&[Text::WarnIdle, Text::Apply]));
+
     // The settings that open more of them, or say something else.
-    check("the overlay", true, &|_| {}, &|panel| panel.config.input_overlay = true);
-    check("no key reader", true, &|info| info.inputs = Some(false), &same);
-    check("a buffer that stays", true, &|_| {}, &|panel| panel.config.clip_clears_buffer = false);
-    check("much memory", true, &|_| {}, &|panel| panel.config.bitrate_mbps = MAX_BITRATE);
+    check("the overlay", true, &|_| {}, &|panel| panel.config.input_overlay = true, &says(&[Text::DragToMove, Text::OverlayTheme]));
+    check("a clip that empties the buffer", true, &|_| {}, &same, &says(&[Text::NextClipStartsAfterThis]));
+    check("a buffer that stays", true, &|_| {}, &|panel| panel.config.clip_clears_buffer = false, &says(&[Text::ClipsCanOverlap]));
+    check("much memory", true, &|_| {}, &|panel| (panel.config.duration_secs, panel.config.bitrate_mbps) = (60, 200), &|texts| vec![texts.fill(Text::MemoryGb, &[("n", &texts.number(1.5, 1))])]);
     for copies in [1, 2] {
-        check("copies while nothing runs", false, &|info| (info.copies, info.game) = (copies, String::new()), &same);
-        check("copies that wait", true, &|info| info.copies = copies, &same);
+        let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
+        check("copies while nothing runs", false, &|info| (info.copies, info.game) = (copies, String::new()), &same, &counts(Text::CopiesLeft));
+        check("copies that wait", true, &|info| info.copies = copies, &same, &counts(Text::CopiesWait));
+    }
+
+    // Why a setting cannot be used.
+    check("a daemon from before the overlay", true, &|info| info.inputs = None, &same, &says(&[Text::RestartDaemonToUse]));
+    check("no key reader", true, &|info| info.inputs = Some(false), &same, &says(&[Text::KeyReaderMissing]));
+    check("no small copies", true, &|info| info.compress = false, &same, &says(if cfg!(windows) { &[Text::FfmpegMissing] } else { &[Text::RestartDaemonToUse] }));
+    let more = |panel: &mut Panel| panel.more = true;
+    check("a daemon from before the colours", true, &|info| info.colors = false, &more, &says(&[Text::RestartDaemonToUse]));
+    check("no key reader for the colours", true, &|info| info.inputs = Some(false), &more, &says(&[Text::KeyReaderMissing]));
+    check("a daemon from before the phrase", true, &|info| info.voice = false, &more, &says(&[Text::RestartDaemonToUse]));
+
+    // The page with more options.
+    for (on, about) in [(false, &[Text::NotificationsKeptOut]), (true, &[Text::NotificationsLetIn])] {
+        check("notifications", true, &|info| info.notifications = true, &|panel| (panel.more, panel.config.notifications_in_clips) = (true, on), &says(about));
+    }
+    check("no phrase is listened for", true, &|info| info.voice_problem = Some("1234".to_string()), &|panel| (panel.more, panel.config.voice_clip) = (true, true), &|texts| vec![texts.get(Text::Experimental).to_string(), "1234.".to_string()]);
+    let secs = |texts: &'static Texts, text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
+    let take = |texts: &'static Texts, text: Text| texts.fill(text, &[("take", "2"), ("takes", "3")]);
+    let ready = |refused: Option<&str>| Spoken::Recording(Step::Ready { take: 2, refused: refused.map(str::to_string) });
+    let phrases: [(Spoken, Text, Shown); 8] = [
+        (Spoken::Missing, Text::RecordPhrase, &says(&[Text::RecordAPhraseToUse])),
+        (Spoken::Kept(0.4), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, 0.4)]),
+        (Spoken::Kept(1.2), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, 1.2)]),
+        (ready(None), Text::Cancel, &|texts| vec![take(texts, Text::TakeReady)]),
+        (ready(Some("1234")), Text::Cancel, &|texts| vec![take(texts, Text::TakeReady), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
+        (Spoken::Recording(Step::Speak { take: 2 }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak)]),
+        (Spoken::Recording(Step::Done), Text::Cancel, &says(&[Text::PhraseRecorded])),
+        (Spoken::Failed("1234".to_string()), Text::RecordPhrase, &|_| vec!["1234.".to_string()]),
+    ];
+    for (phrase, button, lines) in phrases {
+        let shown = |texts: &'static Texts| [vec![texts.get(button).to_string()], lines(texts)].concat();
+        check("the phrase", true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase.clone()), &shown);
+    }
+
+    // What stands beside the button that saves a clip.
+    check("nothing to say", true, &|_| {}, &same, &says(&[Text::EscCloses]));
+    check("changes to drop", true, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true), &says(&[Text::EscDropsChanges]));
+    check("a key that waits", true, &|_| {}, &|panel| panel.capture = Some(Action::Save), &says(&[Text::EscCancelsKey, Text::PressKeys]));
+    let press = |panel: &mut Panel, action: Action, mods: Mods, name: &str| {
+        panel.capture = Some(action);
+        panel.input(Input::Key(KeyPress { key: Key::Other, mods, name: name.to_string() }));
+    };
+    check("no key at all", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "?"), &says(&[Text::KeyCannotBeUsed]));
+    check("a key for typing", true, &|_| {}, &|panel| press(panel, Action::Save, Mods::default(), "7"), &says(&[Text::KeyNeedsAModifier]));
+    let taken = [
+        (Action::Save, Text::KeyIsSave),
+        (Action::Overlay, Text::KeyIsOverlay),
+        (Action::Record, Text::KeyIsRecord),
+        (Action::SaveShort, Text::KeyIsShort),
+        (Action::SaveMedium, Text::KeyIsMedium),
+        (Action::Screenshot, Text::KeyIsScreenshot),
+    ];
+    for (action, text) in taken {
+        let change = |panel: &mut Panel| {
+            let alt = Mods { alt: true, ..Mods::default() };
+            panel.config.set_key(action, Combo::new(alt, "7").ok().as_ref());
+            press(panel, if action == Action::Save { Action::Overlay } else { Action::Save }, alt, "7");
+        };
+        check("a key that is taken", true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", "ALT+7")])]);
     }
 }
 
