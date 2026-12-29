@@ -1,0 +1,179 @@
+# The words of the settings panel, in Russian. How the files work stands at the
+# top of en.toml.
+#
+# The player is addressed with "вы", written small, as in the Steam client, and
+# no text needs a form that tells whether the player is a man or a woman.
+#
+# - A clip is a "клип" and the buffer the "буфер", which is "очистить"
+#   (cleared). "Сохранить" is only used for saving, "записывать" and "запись"
+#   only for recording, also of one window. The status is "Идёт запись".
+# - A take of the voice phrase is a "дубль", as in a film studio, and never a
+#   "запись". "Попытка" would sound as if one good take were enough. The phrase
+#   is a "фраза", and Renver "распознаёт" it (recognises, not hears).
+# - The picked window is the "выбранное окно". Its button says "Не записывать
+#   окно", and the one that ends a recording "Остановить запись", so that the
+#   two cannot be mixed up. "Запомнить окно" (remember) and "Забыть окно"
+#   (forget) say whether the window is recorded by itself the next time it opens:
+#   the word for detecting is too long for the row, and hard to understand.
+# - A hotkey is a "клавиша", a display a "монитор", the overlay an "оверлей".
+#   "Демон" is the usual word on Linux. It is a thing, so it stays "демон" after
+#   "перезапустить".
+# - The labels of the keys are "Клип", "Короткий" and "Средний", since "Короткий
+#   клип" is wider than its place. The key that is waited for says "Задайте
+#   клавиши", since "Нажмите клавиши" is wider than the button.
+# - The track of all other programs is "Фон", because the row has no room for
+#   more beside "Микрофон".
+# - Strict and loose are a low and a high "чувствительность", the word that
+#   players know from microphones. On and off are "Вкл." and "Выкл.", as in Steam.
+# - Minutes are "мин" alone and "м" before seconds: "4 мин 44 с" is too wide
+#   between the two signs that change the length of a clip. Steam writes "м" as
+#   well, after hours.
+#
+# No-break spaces stand between a number and its unit, after most words of one
+# letter, which should not end a line in Russian, and where a last line would
+# hold one word. The form `other` is only for fractions, which the panel never
+# counts.
+
+decimal = ","
+
+[text]
+theme_standard = "Стандартная"
+theme_custom = "Своя"
+save_clip_key = "Клип"
+short_clip = "Короткий"
+panel_key = "Панель"
+medium_clip = "Средний"
+record_key = "Запись"
+screenshot = "Скриншот"
+records_window = "Записывается только окно игры"
+records_black_until_window = "Видео будет чёрным, пока игра не откроет окно"
+records_screen = "Записывается весь экран"
+screen_as_no_window = "Весь экран: игра не открыла окно"
+screen_as_unsupported = "Весь экран: система не даёт записать одно окно"
+length_secs = "{secs} с"
+length_minutes = "{minutes} мин"
+length_minutes_secs = "{minutes} м {secs} с"
+memory_mb = "около {n} МБ оперативной памяти"
+memory_gb = "около {n} ГБ оперативной памяти"
+all_the_time = "Всегда"
+during_games = "Во время игры"
+track_game = "Игра"
+track_background = "Фон"
+track_mic = "Микрофон"
+set_by_always = "Задано параметром --always"
+restart_daemon_to_change = "Можно изменить после перезапуска демона"
+restart_daemon_to_use = "Доступно после перезапуска демона"
+key_reader_missing = "Модуль показа клавиш не установлен"
+ffmpeg_missing = "Не найден ffmpeg.exe или ffprobe.exe"
+start_daemon_to_use = "Доступно после запуска демона"
+hyprland_only = "Работает только в Hyprland"
+no_window_to_capture = "Нет других окон для записи"
+warn_stops_length = "После применения запись остановится до следующей игры, а буфер ({length}) очистится. Чтобы ничего не потерять, сначала сохраните клип."
+warn_stops = "После применения запись остановится до следующей игры, а буфер очистится. Чтобы ничего не потерять, сначала сохраните клип."
+warn_restarts_length = "После применения запись начнётся заново, а буфер ({length}) очистится. Чтобы ничего не потерять, сначала сохраните клип."
+warn_restarts = "После применения запись начнётся заново, а буфер очистится. Чтобы ничего не потерять, сначала сохраните клип."
+warn_mode_waits = "Это изменение ещё не применено. Если его применить, буфер не очистится."
+warn_idle = "Эти настройки ещё не применены. Сейчас запись не ведётся, поэтому ничего не потеряется."
+idle = "Запись не ведётся"
+daemon_not_running = "Демон не запущен"
+how_to_start_daemon = "Запустите его командой: nvr daemon. Настройки сохраняются сразу, но применятся только после его запуска."
+recording = "Идёт запись"
+records_picked_window = "Записывается только выбранное окно"
+records_black_until_picture = "Видео будет чёрным, пока в окне нет изображения"
+close = "Закрыть"
+report_a_bug = "Сообщить об ошибке"
+back = "Назад"
+more_options = "Дополнительно"
+system_language = "Язык системы"
+copies_left = { one = "Осталось сжать {n} клип", few = "Осталось сжать {n} клипа", many = "Осталось сжать {n} клипов", other = "Осталось сжать {n} клипа" }
+copies_wait = { one = "{n} клип ждёт закрытия игры", few = "{n} клипа ждут закрытия игры", many = "{n} клипов ждут закрытия игры", other = "{n} клипа ждут закрытия игры" }
+cancel_compressing = "Отменить сжатие"
+apply_and_clear_buffer = "Применить и очистить буфер"
+apply = "Применить"
+discard_changes = "Отменить изменения"
+save_clip = "Сохранить клип"
+stop_recording = "Остановить запись  {time}"
+start_recording = "Начать запись"
+esc_cancels_key = "Esc отменяет ввод. Backspace убирает клавишу."
+esc_drops_changes = "Esc закрывает панель и отменяет изменения."
+esc_closes = "Esc закрывает панель."
+record = "Режим записи"
+display = "Монитор"
+choose_a_display = "Выберите монитор"
+this_window = "Это окно"
+stop_capturing = "Не записывать окно"
+capture_until_it_closes = "Записать до закрытия"
+stop_detecting = "Забыть окно"
+detect_next_time = "Запомнить окно"
+buffer_length = "Длительность буфера"
+frame_rate = "Частота кадров"
+bitrate_label = "Битрейт"
+bitrate = "{n} Мбит/с"
+bitrate_now = "сейчас {n}"
+codec = "Кодек"
+audio_tracks = "Аудиодорожки"
+restart_daemon_for_discord = "Для дорожки Discord перезапустите демон"
+input_overlay = "Оверлей клавиш"
+off = "Выкл."
+on = "Вкл."
+drag_to_move = "Перетащите, чтобы передвинуть. Оверлей виден только в клипах, а не на экране."
+overlay_theme = "Тема оверлея"
+auto_compress = "Автосжатие"
+size_warning = "При {size} МБ клипы от {secs} с могут выглядеть плохо."
+copies_after_game = "Сжатые копии создаются после закрытия игры."
+fit_into = "Лимит размера"
+megabytes = "{n} МБ"
+encode_on = "Кодировать на"
+gpu_or_cpu = "GPU быстрее и разгружает CPU, но качество хуже."
+original = "Оригинал"
+keep = "Оставить"
+discard = "Удалить"
+press_keys = "Задайте клавиши"
+no_key = "Нет"
+short_and_medium = "Короткий/средний"
+after_a_clip = "После сохранения"
+start_fresh = "Очистить буфер"
+keep_buffer = "Оставить буфер"
+next_clip_starts_after_this = "Новый клип начнётся сразу после предыдущего."
+clips_can_overlap = "Соседние клипы могут частично совпадать."
+held_key = "Нажатая клавиша"
+its_letter = "Её буква"
+other_keys = "Другие клавиши"
+their_letters = "Их буквы"
+mouse = "Мышь"
+record_phrase = "Записать фразу"
+record_a_phrase_to_use = "Чтобы это заработало, запишите фразу."
+record_again = "Записать заново"
+phrase_kept_short = "Фраза записана ({secs} с). Чем длиннее фраза, тем меньше клипов сохраняется по ошибке."
+phrase_kept = "Фраза записана ({secs} с)."
+cancel = "Отмена"
+take_ready = "Дубль {take} из {takes}. Приготовьтесь."
+take_refused = "Последний дубль не засчитан: {why}."
+take_speak = "Дубль {take} из {takes}. Теперь скажите фразу."
+phrase_recorded = "Фраза записана."
+notifications = "Уведомления"
+keep_out = "Не записывать"
+let_in = "Записывать"
+notifications_kept_out = "Когда уведомление появляется поверх полноэкранной игры, оно не попадает в видео, но само видео на мгновение замирает."
+notifications_let_in = "Когда уведомление появляется поверх полноэкранной игры, оно попадает в видео, и видео не замирает."
+clip_by_voice = "Клип голосом"
+say_your_phrase = "Скажите свою фразу, чтобы сохранить клип. Пока Renver ведёт запись, фраза распознаётся через микрофон."
+experimental = "Экспериментальная функция"
+phrase = "Фраза"
+strictness = "Чувствительность"
+strict = "Низкая"
+normal = "Обычная"
+loose = "Высокая"
+strict_or_loose = "Низкая: меньше клипов, сохранённых по ошибке. Высокая: фраза чаще распознаётся."
+goes_into = "Запись оверлея"
+the_picture = "В видео"
+a_file_of_its_own = "В отдельный файл"
+color_turns_on_custom = "Если выбрать цвет, включится тема «Своя». В файле конфигурации можно указать и любой другой цвет."
+key_cannot_be_used = "Эту клавишу нельзя назначить."
+key_needs_a_modifier = "Добавьте CTRL, ALT или SUPER либо выберите функциональную клавишу."
+key_is_save = "{combo} уже используется для сохранения клипа."
+key_is_overlay = "{combo} уже используется для панели."
+key_is_record = "{combo} уже используется для записи."
+key_is_short = "{combo} уже используется для короткого клипа."
+key_is_medium = "{combo} уже используется для среднего клипа."
+key_is_screenshot = "{combo} уже используется для скриншота."
