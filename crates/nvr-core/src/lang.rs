@@ -31,13 +31,14 @@ const LANGUAGES: usize = Lang::Ar as usize + 1;
 fn source(lang: Lang) -> Option<&'static str> {
     match lang {
         Lang::En => Some(include_str!("../lang/en.toml")),
+        Lang::Es => Some(include_str!("../lang/es.toml")),
         _ => None,
     }
 }
 
 impl Lang {
     /// The languages that have a file.
-    pub const ALL: &'static [Lang] = &[Lang::En];
+    pub const ALL: &'static [Lang] = &[Lang::En, Lang::Es];
 
     pub fn code(self) -> &'static str {
         match self {
