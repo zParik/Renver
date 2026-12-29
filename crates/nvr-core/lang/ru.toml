@@ -25,9 +25,9 @@
 #   means hum and noise, and a player could turn it off and lose the music.
 # - Strict and loose are a low and a high "чувствительность", the word that
 #   players know from microphones. On and off are "Вкл." and "Выкл.", as in Steam.
-# - Minutes are "мин" alone and "м" before seconds: "4 мин 44 с" is too wide
-#   between the two signs that change the length of a clip. Steam writes "м" as
-#   well, after hours.
+# - Minutes are always "мин" and seconds "с", without a full stop. The label of
+#   the buffer is "Длина", as one says of a video: "Длительность" is too wide
+#   beside the note about the memory.
 #
 # No-break spaces stand between a number and its unit, after most words of one
 # letter, which should not end a line in Russian, and where a last line would
@@ -52,7 +52,7 @@ screen_as_no_window = "Весь экран: игра не открыла окн�
 screen_as_unsupported = "Весь экран: система не даёт записать одно окно"
 length_secs = "{secs} с"
 length_minutes = "{minutes} мин"
-length_minutes_secs = "{minutes} м {secs} с"
+length_minutes_secs = "{minutes} мин {secs} с"
 memory_mb = "около {n} МБ оперативной памяти"
 memory_gb = "около {n} ГБ оперативной памяти"
 all_the_time = "Всегда"
@@ -105,7 +105,7 @@ stop_capturing = "Не записывать окно"
 capture_until_it_closes = "Записать до закрытия"
 stop_detecting = "Без автозаписи"
 detect_next_time = "Автозапись"
-buffer_length = "Длительность буфера"
+buffer_length = "Длина буфера"
 frame_rate = "Частота кадров"
 bitrate_label = "Битрейт"
 bitrate = "{n} Мбит/с"
