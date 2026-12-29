@@ -457,7 +457,10 @@ impl Texts {
             }
             let english = Texts::of(Lang::En);
             // A broken translation must not keep the panel from opening.
-            Texts::read(lang, source(lang), Some(english)).unwrap_or_else(|_| english.in_place_of(lang))
+            Texts::read(lang, source(lang), Some(english)).unwrap_or_else(|error| {
+                crate::log!("the texts for \"{}\" cannot be read, so the panel is in English: {error}", lang.code());
+                english.in_place_of(lang)
+            })
         })
     }
 
@@ -582,7 +585,7 @@ fn pseudo_of(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     /// Every language, with or without a file.
     const EVERY: [Lang; 13] = [Lang::En, Lang::Es, Lang::De, Lang::Fr, Lang::PtBr, Lang::It, Lang::Pl, Lang::Tr, Lang::Ru, Lang::ZhHans, Lang::Ja, Lang::Ko, Lang::Ar];
@@ -620,6 +623,8 @@ mod tests {
         for (lang, n, expected) in [(Lang::En, 1, One), (Lang::En, 0, Other), (Lang::Fr, 0, One), (Lang::Fr, 2, Other), (Lang::PtBr, 1, One), (Lang::ZhHans, 1, Other),
             (Lang::Ru, 1, One), (Lang::Ru, 21, One), (Lang::Ru, 11, Many), (Lang::Ru, 2, Few), (Lang::Ru, 22, Few), (Lang::Ru, 12, Many), (Lang::Ru, 5, Many), (Lang::Ru, 0, Many),
             (Lang::Pl, 1, One), (Lang::Pl, 21, Many), (Lang::Pl, 22, Few), (Lang::Pl, 12, Many),
+            (Lang::Es, 1, One), (Lang::Es, 2, Other), (Lang::De, 1, One), (Lang::De, 2, Other), (Lang::It, 1, One), (Lang::It, 2, Other), (Lang::Tr, 1, One), (Lang::Tr, 2, Other),
+            (Lang::Fr, 1, One), (Lang::PtBr, 0, One), (Lang::PtBr, 2, Other), (Lang::Ja, 1, Other), (Lang::Ko, 1, Other), (Lang::Ru, 111, Many),
             (Lang::Ar, 0, Zero), (Lang::Ar, 1, One), (Lang::Ar, 2, Two), (Lang::Ar, 3, Few), (Lang::Ar, 10, Few), (Lang::Ar, 11, Many), (Lang::Ar, 99, Many), (Lang::Ar, 100, Other), (Lang::Ar, 103, Few)] {
             assert_eq!(form(lang, n), expected, "{lang:?} {n}");
         }
@@ -643,35 +648,168 @@ mod tests {
         assert_eq!(written.iter().map(String::as_str).collect::<BTreeSet<_>>(), named);
     }
 
+    /// What is wrong with the file of a language, measured against the English
+    /// one.
+    fn faults(lang: Lang, source: &str) -> Vec<String> {
+        let mut theirs = match parse(source) {
+            Ok(file) => file,
+            Err(error) => return vec![error],
+        };
+        let mut faults = Vec::new();
+        if theirs.decimal.chars().count() != 1 {
+            faults.push(format!("decimal is not one character: `{}`", theirs.decimal));
+        }
+        for (name, english) in file(Lang::En).text {
+            match theirs.text.remove(&name) {
+                Some(entry) => faults.extend(entry_faults(lang, &english, &entry).into_iter().map(|fault| format!("{name}{fault}"))),
+                None => faults.push(format!("{name} is missing")),
+            }
+        }
+        faults.extend(theirs.text.keys().map(|name| format!("{name} is unknown")));
+        faults
+    }
+
+    /// What is wrong with one entry, each fault as it goes on after the name.
+    fn entry_faults(lang: Lang, english: &Written, theirs: &Written) -> Vec<String> {
+        let counts = matches!(english, Written::Counted(_));
+        let expected: BTreeSet<&str> = written(english).into_iter().flat_map(places).collect();
+        // The numbers that the panel may count to, by the form that each takes.
+        let numbers = |wanted: Form| (0..=200).filter(|&n| form(lang, n) == wanted).count();
+        let used: Vec<Form> = [Form::Zero, Form::One, Form::Two, Form::Few, Form::Many, Form::Other]
+            .into_iter()
+            .filter(|&wanted| wanted == Form::Other || numbers(wanted) > 0)
+            .collect();
+        let mut faults = Vec::new();
+        let forms: Vec<(Option<Form>, &str)> = match theirs {
+            Written::Plain(text) => {
+                // Only a language with one form for every number can do so.
+                if counts && used != [Form::Other] {
+                    faults.push(": one plain text for a count".to_string());
+                }
+                vec![(None, text.as_str())]
+            }
+            Written::Counted(forms) => forms.iter().map(|(name, text)| (Form::named(name), text.as_str())).collect(),
+        };
+        let named = |form: Form| format!("{form:?}").to_lowercase();
+        if counts && let Written::Counted(_) = theirs {
+            let has = |wanted| forms.iter().any(|&(form, _)| form == Some(wanted));
+            faults.extend(used.iter().filter(|&&form| !has(form)).map(|&form| format!(": no form `{}`", named(form))));
+            faults.extend(forms.iter().filter_map(|&(form, _)| form).filter(|form| !used.contains(form)).map(|form| format!(": the form `{}` is never used", named(form))));
+        }
+        for (form, text) in forms {
+            if text.trim().is_empty() {
+                faults.push(form.map_or(": empty".to_string(), |form| format!(": `{}` is empty", named(form))));
+                continue;
+            }
+            let found = places(text);
+            // "One clip" needs no digit, where the form stands for one number.
+            let may_lack_n = counts && form.is_some_and(|form| numbers(form) == 1);
+            let mut wanted = expected.clone();
+            if may_lack_n && !found.contains("n") {
+                wanted.remove("n");
+            }
+            if found != wanted {
+                let of = form.map_or("the places".to_string(), |form| format!("the places of `{}`", named(form)));
+                faults.push(format!(": {of} are not the English ones: {text}"));
+            }
+            let rest = found.iter().fold(text.to_string(), |rest, name| rest.replace(&format!("{{{name}}}"), ""));
+            if rest.contains(['{', '}']) {
+                faults.push(format!(": a brace is left over: {text}"));
+            }
+        }
+        faults
+    }
+
+    /// The faults of an entry that is written as `line`, leaving out that a
+    /// file with one line lacks all the others.
+    fn faults_of(lang: Lang, line: &str) -> Vec<String> {
+        faults(lang, &format!("decimal = \".\"\n[text]\n{line}\n")).into_iter().filter(|fault| !fault.ends_with(" is missing")).collect()
+    }
+
     #[test]
-    fn every_language_has_every_entry_with_the_same_places() {
+    fn every_language_file_is_without_fault() {
         let english = file(Lang::En).text;
         for &lang in Lang::ALL {
-            let theirs: BTreeMap<String, Written> = file(lang).text;
-            assert_eq!(theirs.keys().collect::<Vec<_>>(), english.keys().collect::<Vec<_>>(), "{lang:?}");
-            for (name, entry) in &english {
-                let expected: BTreeSet<&str> = written(entry).into_iter().flat_map(places).collect();
-                for form in written(&theirs[name]) {
-                    assert_eq!(places(form), expected, "{lang:?} {name}: {form}");
+            assert_eq!(faults(lang, source(lang).unwrap()), [""; 0], "{lang:?}");
+            // And the panel makes a whole sentence of every count.
+            let texts = Texts::of(lang);
+            for &text in Text::ALL {
+                let Written::Counted(forms) = &english[text.name()] else { continue };
+                let values: Vec<(&str, &str)> = forms.values().flat_map(|form| places(form)).map(|name| (name, "x")).collect();
+                for n in 0..=200 {
+                    let sentence = texts.count(text, n, &values);
+                    assert!(!sentence.is_empty() && !sentence.contains('{'), "{lang:?} {} {n}: {sentence}", text.name());
                 }
             }
         }
     }
 
     #[test]
-    fn every_count_has_a_whole_sentence() {
-        let english = file(Lang::En).text;
-        for &lang in Lang::ALL {
-            let texts = Texts::of(lang);
-            for &text in Text::ALL {
-                let Written::Counted(forms) = &english[text.name()] else { continue };
-                let values: Vec<(&str, &str)> = forms.values().flat_map(|form| places(form)).map(|name| (name, "x")).collect();
-                for n in 0..=120 {
-                    let sentence = texts.count(text, n, &values);
-                    assert!(!sentence.is_empty() && !sentence.contains('{'), "{lang:?} {} {n}: {sentence}", text.name());
-                }
-            }
+    fn a_count_has_the_forms_of_its_language_and_no_others() {
+        let russian = r#"copies_left = { one = "{n} a", few = "{n} b", many = "{n} c", other = "{n} d" }"#;
+        assert_eq!(faults_of(Lang::Ru, russian), [""; 0]);
+        let without_few = r#"copies_left = { one = "{n} a", many = "{n} c", other = "{n} d" }"#;
+        assert_eq!(faults_of(Lang::Ru, without_few), ["copies_left: no form `few`"]);
+        let english = r#"copies_left = { one = "{n} a", few = "{n} b", other = "{n} c" }"#;
+        assert_eq!(faults_of(Lang::En, english), ["copies_left: the form `few` is never used"]);
+        let plain = r#"copies_left = "{n} a""#;
+        assert_eq!(faults_of(Lang::De, plain), ["copies_left: one plain text for a count"]);
+        for lang in [Lang::ZhHans, Lang::Ja, Lang::Ko] {
+            assert_eq!(faults_of(lang, plain), [""; 0], "{lang:?}");
         }
+    }
+
+    #[test]
+    fn only_a_form_for_one_number_may_leave_the_number_out() {
+        // "one" and "two" stand for 1 and 2 alone, and "zero" for 0.
+        let arabic = r#"copies_left = { zero = "a", one = "b", two = "c", few = "{n} d", many = "{n} e", other = "{n} f" }"#;
+        assert_eq!(faults_of(Lang::Ar, arabic), [""; 0]);
+        // In Russian "one" stands for 21 and 31 as well.
+        let russian = r#"copies_left = { one = "a", few = "{n} b", many = "{n} c", other = "{n} d" }"#;
+        assert_eq!(faults_of(Lang::Ru, russian), ["copies_left: the places of `one` are not the English ones: a"]);
+        // "few" stands for many numbers, and "other" in Russian for none.
+        let arabic = r#"copies_left = { zero = "a", one = "b", two = "c", few = "d", many = "{n} e", other = "{n} f" }"#;
+        assert_eq!(faults_of(Lang::Ar, arabic), ["copies_left: the places of `few` are not the English ones: d"]);
+        let russian = r#"copies_left = { one = "{n} a", few = "{n} b", many = "{n} c", other = "d" }"#;
+        assert_eq!(faults_of(Lang::Ru, russian), ["copies_left: the places of `other` are not the English ones: d"]);
+    }
+
+    #[test]
+    fn a_text_has_the_places_of_english() {
+        let more = r#"copies_left = { one = "{n} a {x}", other = "{n} b" }"#;
+        assert_eq!(faults_of(Lang::De, more), ["copies_left: the places of `one` are not the English ones: {n} a {x}"]);
+        let less = r#"memory_gb = "a GB""#;
+        assert_eq!(faults_of(Lang::De, less), ["memory_gb: the places are not the English ones: a GB"]);
+        assert_eq!(faults_of(Lang::De, r#"close = "a {n}""#), ["close: the places are not the English ones: a {n}"]);
+    }
+
+    #[test]
+    fn a_text_is_not_empty_and_has_no_brace_left_over() {
+        assert_eq!(faults_of(Lang::De, r#"close = """#), ["close: empty"]);
+        assert_eq!(faults_of(Lang::De, r#"close = "  ""#), ["close: empty"]);
+        let form = r#"copies_left = { one = "", other = "{n} b" }"#;
+        assert_eq!(faults_of(Lang::De, form), ["copies_left: `one` is empty"]);
+        for text in ["a {", "a }", "a {b"] {
+            assert_eq!(faults_of(Lang::De, &format!("close = \"{text}\"")), [format!("close: a brace is left over: {text}")]);
+        }
+        assert_eq!(faults_of(Lang::De, r#"memory_gb = "{{n}} GB""#), ["memory_gb: a brace is left over: {{n}} GB"]);
+    }
+
+    #[test]
+    fn a_file_has_the_entries_of_english_and_a_decimal_sign() {
+        let english = source(Lang::En).unwrap();
+        let without = english.replace("close = \"Close\"\n", "");
+        assert_eq!(faults(Lang::En, &without), ["close is missing"]);
+        let unknown = format!("{english}clothes = \"Close\"\n");
+        assert_eq!(faults(Lang::En, &unknown), ["clothes is unknown"]);
+        for sign in ["", ".,"] {
+            let changed = english.replace("decimal = \".\"", &format!("decimal = \"{sign}\""));
+            assert_eq!(faults(Lang::En, &changed), [format!("decimal is not one character: `{sign}`")]);
+        }
+        // One character of two bytes, as Arabic writes it.
+        assert_eq!(faults(Lang::En, &english.replace("decimal = \".\"", "decimal = \"\u{66b}\"")), [""; 0]);
+        // A file that cannot be read has that one fault.
+        assert_eq!(faults(Lang::De, "[text").len(), 1);
     }
 
     #[test]
