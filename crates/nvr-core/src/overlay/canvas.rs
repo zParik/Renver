@@ -1,8 +1,9 @@
 //! Drawing for the settings panel: pills, rings, text and pictures, into a
 //! buffer of 32-bit pixels with premultiplied alpha.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, Weak};
 
 use fontdue::{Font, FontSettings, Metrics};
 
@@ -161,34 +162,54 @@ fn holds_words(character: char) -> bool {
 /// Which font a glyph is from: Archivo for `None`.
 pub type Source = (Option<Family>, Face);
 
-/// A font that ships inside the program, read.
-struct BuiltIn {
-    font: Font,
-    /// How large its glyphs are drawn, as a share of the size asked for.
-    scale: f32,
+/// One `T` for each font that ships inside the program: a row for Archivo and
+/// for each family, with a place for each face.
+type PerFont<T> = [[T; 3]; Family::ALL.len() + 1];
+
+/// The place of `source` in its `PerFont`.
+fn place<T>(all: &PerFont<T>, (family, face): Source) -> &T {
+    &all[family.map_or(0, |family| family as usize + 1)][face as usize]
 }
 
-/// The font of `source`. Reading one takes milliseconds, so each is read when
-/// it is needed first, and then stays for all `Fonts`.
-fn built_in(source: Source) -> &'static BuiltIn {
-    static READ: [[OnceLock<BuiltIn>; 3]; Family::ALL.len() + 1] = [const { [const { OnceLock::new() }; 3] }; Family::ALL.len() + 1];
-    let (family, face) = source;
-    READ[family.map_or(0, |family| family as usize + 1)][face as usize].get_or_init(|| {
-        let bytes: &[u8] = match (family, face) {
-            (Some(family), _) => family.bytes(face),
+/// The fonts that are read. Reading one takes milliseconds and up to 17
+/// megabytes, so all `Fonts` that need it at the same time share it, and it is
+/// freed with the last of them. On Windows the panel opens inside the recorder,
+/// where nothing of it may stay after it closed.
+struct Shelf(PerFont<Mutex<Weak<Font>>>);
+
+static SHELF: Shelf = Shelf::new();
+
+/// The tests make hundreds of panels, so for them the fonts on `SHELF` stay.
+/// Those on a shelf of their own are freed as they are for the user.
+#[cfg(test)]
+static KEPT: Mutex<Vec<Arc<Font>>> = Mutex::new(Vec::new());
+
+impl Shelf {
+    const fn new() -> Self {
+        Self([const { [const { Mutex::new(Weak::new()) }; 3] }; Family::ALL.len() + 1])
+    }
+
+    /// The font of `source`, read if nobody has it now. Who asks while it is
+    /// being read waits for it.
+    fn font(&self, source: Source) -> Arc<Font> {
+        let mut shared = place(&self.0, source).lock().unwrap();
+        if let Some(font) = shared.upgrade() {
+            return font;
+        }
+        let bytes: &[u8] = match source {
+            (Some(family), face) => family.bytes(face),
             (None, Face::Regular) => include_bytes!("../../assets/Archivo-Regular.ttf"),
             (None, Face::SemiBold) => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
             (None, Face::Wordmark) => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
         };
-        let font = Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid");
-        let scale = match family {
-            // Its capital letters are taller than those of Archivo, which stand
-            // beside them.
-            Some(Family::Cyrillic) => capital(&built_in((None, face)).font, 'H') / capital(&font, 'Н'),
-            _ => 1.0,
-        };
-        BuiltIn { font, scale }
-    })
+        let font = Arc::new(Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid"));
+        *shared = Arc::downgrade(&font);
+        #[cfg(test)]
+        if std::ptr::eq(self, &SHELF) {
+            KEPT.lock().unwrap().push(font.clone());
+        }
+        font
+    }
 }
 
 /// The height of a capital letter of `font` as a share of the font size.
@@ -217,55 +238,66 @@ pub struct Row {
 }
 
 pub struct Fonts {
+    shelf: &'static Shelf,
+    /// Those that these have needed so far.
+    held: PerFont<OnceCell<Arc<Font>>>,
     /// The fonts for what Archivo lacks, in the order in which they are asked.
     others: Vec<Family>,
     /// Rendered glyphs by font, number and the size asked for.
     pictures: HashMap<(Source, u16, u32), (Metrics, Vec<u8>)>,
-    /// The other fonts that these have used.
-    #[cfg(test)]
-    read: std::cell::RefCell<Vec<Family>>,
 }
 
 impl Fonts {
     /// Archivo alone. The recorder has these.
     pub fn new() -> Self {
-        Self {
-            others: Vec::new(),
-            pictures: HashMap::new(),
-            #[cfg(test)]
-            read: Default::default(),
-        }
+        Self::on(&SHELF)
     }
 
     /// Archivo, then the font that `lang` is written in, then the others: a
     /// name of a game can be in any script. The font of the language is read
     /// here, both of its weights at the same time.
     pub fn for_lang(lang: Lang) -> Self {
-        let own = Family::of(lang);
-        let others = own.into_iter().chain(Family::ALL.into_iter().filter(|family| Some(*family) != own)).collect();
-        let fonts = Self { others, ..Self::new() };
-        if own.is_some() {
-            std::thread::scope(|scope| {
-                scope.spawn(|| built_in((own, Face::SemiBold)));
-                fonts.font((own, Face::Regular));
-            });
-        }
-        fonts
+        Self::new().speaking(lang)
     }
 
-    /// The fonts beside Archivo that these have used, in the order of their
-    /// first use.
+    fn on(shelf: &'static Shelf) -> Self {
+        Self { shelf, held: Default::default(), others: Vec::new(), pictures: HashMap::new() }
+    }
+
+    fn speaking(mut self, lang: Lang) -> Self {
+        let own = Family::of(lang);
+        self.others = own.into_iter().chain(Family::ALL.into_iter().filter(|family| Some(*family) != own)).collect();
+        if own.is_some() {
+            let (shelf, bold) = (self.shelf, (own, Face::SemiBold));
+            let read = std::thread::scope(|scope| {
+                let read = scope.spawn(|| shelf.font(bold));
+                self.font((own, Face::Regular));
+                read.join().unwrap()
+            });
+            place(&self.held, bold).get_or_init(|| read);
+        }
+        self
+    }
+
+    /// The families beside Archivo that these have needed so far.
     #[cfg(test)]
     fn read(&self) -> Vec<Family> {
-        self.read.borrow().clone()
+        let held = |family: &Family| [Face::Regular, Face::SemiBold, Face::Wordmark].into_iter().any(|face| place(&self.held, (Some(*family), face)).get().is_some());
+        Family::ALL.into_iter().filter(held).collect()
     }
 
-    fn font(&self, source: Source) -> &'static BuiltIn {
-        #[cfg(test)]
-        if let Some(family) = source.0.filter(|family| !self.read.borrow().contains(family)) {
-            self.read.borrow_mut().push(family);
+    fn font(&self, source: Source) -> &Font {
+        place(&self.held, source).get_or_init(|| self.shelf.font(source))
+    }
+
+    /// How large the glyphs of `source` are drawn, as a share of the size asked
+    /// for. The capital letters of the Cyrillic font are taller than those of
+    /// Archivo, which stand beside them.
+    fn scale(&self, source: Source) -> f32 {
+        match source {
+            (Some(Family::Cyrillic), face) => capital(self.font((None, face)), 'H') / capital(self.font(source), 'Н'),
+            _ => 1.0,
         }
-        built_in(source)
     }
 
     /// The glyph for `character`: the one of Archivo, or else of the first
@@ -273,7 +305,7 @@ impl Fonts {
     fn find(&self, face: Face, character: char) -> Option<(Source, u16)> {
         let others = self.others.iter().filter(|family| face != Face::Wordmark && family.may_have(character));
         std::iter::once(None).chain(others.copied().map(Some)).find_map(|family| {
-            let index = self.font((family, face)).font.lookup_glyph_index(character);
+            let index = self.font((family, face)).lookup_glyph_index(character);
             (index != 0).then_some(((family, face), index))
         })
     }
@@ -282,9 +314,8 @@ impl Fonts {
     /// the pen. A character that no font has is Archivo's box.
     fn set(&self, face: Face, size: f32, character: char) -> (Source, u16, f32) {
         let (source, index) = self.find(face, character).unwrap_or(((None, face), 0));
-        let BuiltIn { font, scale } = self.font(source);
         let wider = if matches!(character, ' ' | '\u{a0}') { WIDER_SPACE * size } else { 0.0 };
-        (source, index, font.metrics_indexed(index, size * scale).advance_width + wider)
+        (source, index, self.font(source).metrics_indexed(index, size * self.scale(source)).advance_width + wider)
     }
 
     /// The glyphs for `text` with the first at `start`, and where they end.
@@ -319,12 +350,12 @@ impl Fonts {
 
     /// Whether `face` of Archivo has a sign for all of `text`.
     pub fn has(&self, face: Face, text: &str) -> bool {
-        text.chars().all(|character| self.font((None, face)).font.has_glyph(character))
+        text.chars().all(|character| self.font((None, face)).has_glyph(character))
     }
 
     /// Height of a capital letter at `size`.
     pub fn cap_height(&self, face: Face, size: f32) -> f32 {
-        capital(&self.font((None, face)).font, 'H') * size
+        capital(self.font((None, face)), 'H') * size
     }
 
     /// `text` with a no-break space in Archivo's sign for it, U+00A0, where
@@ -389,8 +420,12 @@ impl Fonts {
     }
 
     fn picture(&mut self, source: Source, index: u16, pixels: f32) -> &(Metrics, Vec<u8>) {
-        let BuiltIn { font, scale } = self.font(source);
-        self.pictures.entry((source, index, pixels.to_bits())).or_insert_with(|| font.rasterize_indexed(index, pixels * scale))
+        let key = (source, index, pixels.to_bits());
+        if !self.pictures.contains_key(&key) {
+            let picture = self.font(source).rasterize_indexed(index, pixels * self.scale(source));
+            self.pictures.insert(key, picture);
+        }
+        &self.pictures[&key]
     }
 }
 
@@ -804,15 +839,15 @@ mod tests {
         fonts.row(Face::Regular, 14.0, "한국어");
         assert_eq!(fonts.read(), [Family::Korean]);
         fonts.row(Face::Regular, 14.0, "Русский");
-        assert_eq!(fonts.read(), [Family::Korean, Family::Cyrillic]);
+        assert_eq!(fonts.read(), [Family::Cyrillic, Family::Korean]);
     }
 
     #[test]
     fn a_font_is_asked_for_every_character_that_it_has() {
         for family in Family::ALL {
             for face in [Face::Regular, Face::SemiBold] {
-                let archivo = &built_in((None, face)).font;
-                let passed: Vec<char> = built_in((Some(family), face)).font.chars().keys().copied().filter(|character| !archivo.has_glyph(*character) && !family.may_have(*character)).collect();
+                let archivo = SHELF.font((None, face));
+                let passed: Vec<char> = SHELF.font((Some(family), face)).chars().keys().copied().filter(|character| !archivo.has_glyph(*character) && !family.may_have(*character)).collect();
                 assert!(passed.is_empty(), "{family:?} {face:?}: {passed:?}");
             }
         }
@@ -841,17 +876,45 @@ mod tests {
 
     #[test]
     fn russian_capitals_are_as_tall_as_archivos() {
+        let fonts = Fonts::for_lang(Lang::Ru);
         for face in [Face::Regular, Face::SemiBold] {
-            let noto = built_in((Some(Family::Cyrillic), face));
-            eprintln!("{face:?}: Cyrillic is drawn at {} of the size", noto.scale);
-            assert!((0.9..1.0).contains(&noto.scale));
-            let height = |source: Source, character: char| built_in(source).font.metrics(character, 100.0 * built_in(source).scale).bounds.height;
-            let (own, other) = (height((None, face), 'H'), height((Some(Family::Cyrillic), face), 'Н'));
+            let (archivo, noto) = ((None, face), (Some(Family::Cyrillic), face));
+            assert!((0.9..1.0).contains(&fonts.scale(noto)), "{}", fonts.scale(noto));
+            let height = |source: Source, character: char| fonts.font(source).metrics(character, 100.0 * fonts.scale(source)).bounds.height;
+            let (own, other) = (height(archivo, 'H'), height(noto, 'Н'));
             assert!((own - other).abs() < 0.1, "{face:?}: {own} and {other}");
         }
         for family in [Family::Chinese, Family::Japanese, Family::Korean, Family::Arabic] {
-            assert_eq!(built_in((Some(family), Face::Regular)).scale, 1.0);
+            assert_eq!(fonts.scale((Some(family), Face::Regular)), 1.0);
         }
+    }
+
+    #[test]
+    fn a_font_is_shared_while_it_is_used_and_then_freed() {
+        // A shelf of its own: no other test has its fonts, and it keeps none.
+        static OWN: Shelf = Shelf::new();
+        let alive = || OWN.0.iter().flatten().filter(|shared| shared.lock().unwrap().strong_count() > 0).count();
+        // Letters for every font: 込 is not in the Chinese one.
+        let use_all = |fonts: &Fonts| {
+            fonts.width(Face::Wordmark, 14.0, "Renver");
+            [Face::Regular, Face::SemiBold].map(|face| fonts.width(face, 14.0, "Clip Я 录 込 한 ب"))
+        };
+        assert_eq!(alive(), 0);
+        let one = Fonts::on(&OWN).speaking(Lang::Ja);
+        assert_eq!(alive(), 2, "both weights of its own");
+        let widths = use_all(&one);
+        assert_eq!(alive(), 13, "every file");
+        let two = Fonts::on(&OWN).speaking(Lang::Ja);
+        assert_eq!(use_all(&two), widths);
+        for (one, two) in one.held.iter().flatten().zip(two.held.iter().flatten()) {
+            assert!(one.get().map(Arc::as_ptr) == two.get().map(Arc::as_ptr), "one reading for both");
+        }
+        drop(one);
+        assert_eq!(alive(), 13, "the other still has them");
+        drop(two);
+        assert_eq!(alive(), 0);
+        assert_eq!(use_all(&Fonts::on(&OWN).speaking(Lang::Ja)), widths, "read again");
+        assert_eq!(alive(), 0);
     }
 
     #[test]
@@ -987,13 +1050,14 @@ mod tests {
     #[test]
     #[ignore = "measures"]
     fn the_fonts_of_a_language_are_read_in_time() {
-        // English needs these as well.
-        for face in [Face::Regular, Face::SemiBold] {
-            built_in((None, face));
-        }
+        // Nothing stays on this shelf from one language to the next, but for
+        // Archivo, which English needs as well.
+        static OWN: Shelf = Shelf::new();
+        let _archivo = [Face::Regular, Face::SemiBold].map(|face| OWN.font((None, face)));
         for (lang, text) in [(Lang::Ru, "Сохранить"), (Lang::ZhHans, "保存剪辑"), (Lang::Ja, "クリップを保存"), (Lang::Ko, "클립 저장"), (Lang::Ar, "حفظ")] {
             let start = std::time::Instant::now();
-            Fonts::for_lang(lang).row(Face::Regular, 14.0, text);
+            let fonts = Fonts::on(&OWN).speaking(lang);
+            fonts.row(Face::Regular, 14.0, text);
             eprintln!("{:?}: {:.1} ms", Family::of(lang).unwrap(), start.elapsed().as_secs_f32() * 1000.0);
         }
     }
@@ -1003,8 +1067,9 @@ mod tests {
     #[ignore = "measures"]
     fn reading_a_font_is_measured() {
         for face in [Face::Regular, Face::SemiBold, Face::Wordmark] {
+            static OWN: Shelf = Shelf::new();
             let start = std::time::Instant::now();
-            built_in((None, face));
+            OWN.font((None, face));
             eprintln!("{face:?}: {:?}", start.elapsed());
         }
     }
