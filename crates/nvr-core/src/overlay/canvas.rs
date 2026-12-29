@@ -86,6 +86,13 @@ pub enum Face {
 /// words run together.
 const WIDER_SPACE: f32 = 0.08;
 
+/// Whether a line may end at `character`. It may at white space, but not at the
+/// spaces that are there to keep their two sides together, such as the one
+/// that French sets before a question mark.
+fn may_end_a_line(character: char) -> bool {
+    character.is_whitespace() && !matches!(character, '\u{a0}' | '\u{202f}' | '\u{2007}')
+}
+
 pub struct Fonts {
     /// The fonts, and the height of their capital letters as a share of the
     /// font size. Read when needed first, as that takes milliseconds.
@@ -138,15 +145,15 @@ impl Fonts {
     }
 
     /// Breaks `text` at spaces into at most `lines` lines no wider than
-    /// `width`. What does not fit is cut, and the last line then ends in
-    /// three dots.
+    /// `width`. A no-break space is part of the word around it. What does not
+    /// fit is cut, and the last line then ends in three dots.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
         let advance = |character: char| self.advance(face, size, character);
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
         // Width of the last line, added to as the line grows.
         let mut last = 0.0;
-        let mut words = text.split_whitespace();
+        let mut words = text.split(may_end_a_line).filter(|word| !word.is_empty());
         while let Some(word) = words.next() {
             let longer = add(last + advance(' '), word);
             let fits = !out.is_empty() && longer <= width;
@@ -541,6 +548,52 @@ mod tests {
         assert!(cut[0].ends_with('…') && fonts.width(Face::Regular, 13.0, &cut[0]) <= 300.0, "{cut:?}");
         assert_eq!(fonts.wrap(Face::Regular, 13.0, "short", 300.0, 2), ["short"]);
         assert!(fonts.wrap(Face::Regular, 13.0, "", 300.0, 2).is_empty());
+    }
+
+    #[test]
+    fn a_no_break_space_holds_its_words_together() {
+        let fonts = Fonts::new();
+        let wrap = |text: &str, held: &str| fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 1.0, 3);
+        for space in ['\u{a0}', '\u{202f}', '\u{2007}'] {
+            let lines = wrap(&format!("Démarrez-le avec{space}: nvr daemon"), "Démarrez-le avec");
+            assert_eq!(lines[0], "Démarrez-le");
+            assert!(lines[1].starts_with(&format!("avec{space}:")), "{lines:?}");
+        }
+        let question = "Une mise à jour est prête. Continuer\u{a0}?";
+        assert_eq!(wrap(question, "Une mise à jour est prête. Continuer"), ["Une mise à jour est prête.", "Continuer\u{a0}?"]);
+    }
+
+    #[test]
+    fn a_plain_space_still_ends_a_line() {
+        let fonts = Fonts::new();
+        let wrap = |text: &str, held: &str| fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 1.0, 3);
+        assert_eq!(wrap("Démarrez-le avec : nvr daemon", "Démarrez-le avec"), ["Démarrez-le avec", ": nvr daemon"]);
+        assert_eq!(wrap("Une mise à jour est prête. Continuer ?", "Une mise à jour est prête. Continuer"), ["Une mise à jour est prête. Continuer", "?"]);
+    }
+
+    #[test]
+    fn words_held_together_are_cut_like_one_word() {
+        let fonts = Fonts::new();
+        let width = |text: &str| fonts.width(Face::Regular, 13.0, text);
+        // One word too long for its line.
+        let held = "Clip\u{a0}de\u{a0}30\u{a0}s\u{a0}enregistré";
+        let cut = fonts.wrap(Face::Regular, 13.0, held, width("Clip\u{a0}de\u{a0}30") + 1.0, 2);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert!(cut[0].ends_with('…') && held.starts_with(cut[0].trim_end_matches('…')), "{cut:?}");
+        assert!(width(&cut[0]) <= width("Clip\u{a0}de\u{a0}30") + 1.0, "{cut:?}");
+        // Out of lines: the held words are dropped together.
+        let room = width("Durée de 30 …") + 1.0;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "Durée de 30\u{a0}secondes", room, 1), ["Durée de …"]);
+    }
+
+    #[test]
+    fn a_text_without_such_spaces_wraps_as_before() {
+        let fonts = Fonts::new();
+        let wrap = |text: &str, width: f32| fonts.wrap(Face::Regular, 13.0, text, width, 3);
+        // Notes of the panel in English, at widths that it has.
+        assert_eq!(wrap("Drag to move it. Only your clips show it, not your screen.", 146.0), ["Drag to move it. Only", "your clips show it, not", "your screen."]);
+        assert_eq!(wrap("Say your phrase to save a clip. Renver uses the microphone for it while it records.", 320.0), ["Say your phrase to save a clip. Renver uses the", "microphone for it while it records."]);
+        assert_eq!(wrap("Picking a color turns on the custom theme. The config file takes any other color too.", 468.0), ["Picking a color turns on the custom theme. The config file takes any other color", "too."]);
     }
 
     /// Says how long a font takes, with `cargo test -- --ignored`.

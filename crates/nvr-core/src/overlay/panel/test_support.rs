@@ -918,6 +918,9 @@ pub(super) fn check_a_text_that_is_cut_is_found(quiet: fn(bool) -> Daemon) {
     let texts = made_up("", &dots);
     assert!(placed_texts(&walk("phrase", texts, quiet)).iter().any(|(text, _)| text.ends_with('…') && !dots[1].contains(&format!("\"{text}"))));
     assert_eq!(complaint("phrase", texts, quiet), "");
+    // A no-break space in it changes nothing about that.
+    let held = dots[1].replace("einen Clip", "einen\u{a0}Clip");
+    assert_eq!(complaint("phrase", made_up("", &[dots[0], &held]), quiet), "");
     // Nor is one whose places are filled in, but it can be cut all the same.
     let sentence = "Sag deinen Satz jetzt bitte laut und deutlich in das Mikrofon, damit Renver ihn sich merken kann und später";
     for (speak, cut) in [("Runde {take} von {takes}…".to_string(), false), (format!("{sentence} erkennt, Runde {{take}} von {{takes}}…"), false), (format!("{sentence} {sentence} {sentence} {{take}} von {{takes}}…"), true)] {

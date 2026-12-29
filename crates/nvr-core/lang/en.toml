@@ -9,6 +9,9 @@
 #   are shorter than the English ones. Leave the line out if your names fit the
 #   usual 148.
 # - Each line under [text] is `name = "text"`. Keep the name, translate the text.
+# - A no-break space (U+00A0) keeps two words on one line. Use it where your
+#   language sets one, as French does before : ; ! and ?. It may also stand
+#   between a number and its unit. The narrow one (U+202F) cannot be drawn.
 # - A word in braces, like {n}, is filled in by Renver. Keep it as it is, braces
 #   and all, and put it where your sentence needs it.
 # - A text that counts has one whole sentence for each plural form of the
