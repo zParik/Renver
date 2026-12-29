@@ -34,13 +34,14 @@ fn source(lang: Lang) -> Option<&'static str> {
         Lang::Es => Some(include_str!("../lang/es.toml")),
         Lang::De => Some(include_str!("../lang/de.toml")),
         Lang::Fr => Some(include_str!("../lang/fr.toml")),
+        Lang::PtBr => Some(include_str!("../lang/pt-BR.toml")),
         _ => None,
     }
 }
 
 impl Lang {
     /// The languages that have a file.
-    pub const ALL: &'static [Lang] = &[Lang::En, Lang::Es, Lang::De, Lang::Fr];
+    pub const ALL: &'static [Lang] = &[Lang::En, Lang::Es, Lang::De, Lang::Fr, Lang::PtBr];
 
     pub fn code(self) -> &'static str {
         match self {
