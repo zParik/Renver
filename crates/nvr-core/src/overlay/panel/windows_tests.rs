@@ -341,6 +341,16 @@ fn a_text_that_is_cut_is_found() {
 }
 
 #[test]
+fn a_text_is_found_over_its_lines() {
+    check_a_text_is_found_over_its_lines();
+}
+
+#[test]
+fn dots_after_wide_lines_are_judged() {
+    check_dots_after_wide_lines_are_judged();
+}
+
+#[test]
 fn a_button_that_runs_into_its_neighbour_is_found() {
     check_a_button_that_meets_another_is_found(quiet);
 }

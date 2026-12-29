@@ -182,7 +182,7 @@ fn is_wide(character: char) -> bool {
 /// Whether a line may end between `before` and `after`, which have no space
 /// between them. It may beside a wide character, but a sign that closes
 /// something never starts a line, and one that opens something never ends one.
-fn may_part(before: char, after: char) -> bool {
+pub(super) fn may_part(before: char, after: char) -> bool {
     let held = holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after);
     (is_wide(before) || is_wide(after)) && !held
 }

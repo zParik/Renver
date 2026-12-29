@@ -1,6 +1,6 @@
 //! What the tests of both versions need to hold the panel to how it is painted.
 
-use super::super::canvas::{Family, may_end_a_line};
+use super::super::canvas::{Family, may_end_a_line, may_part};
 use super::*;
 use std::collections::HashSet;
 
@@ -186,10 +186,28 @@ pub(super) fn check_words_of_walks(quiet: fn(bool) -> Daemon) {
     }
 }
 
+/// No text of the panel has more lines than this.
+const MOST_LINES: usize = 5;
+
+/// Every text that `wrap` can have made `lines` of. The space that a line ended
+/// at is gone. Chinese and Japanese also part between characters, where there
+/// was none. The lines do not say which of the two it was, so where it can be
+/// either, both texts are given. Everywhere else there was a space.
+fn put_together(lines: &[impl AsRef<str>]) -> Vec<String> {
+    let mut whole: Vec<String> = lines.iter().take(1).map(|line| line.as_ref().to_string()).collect();
+    for pair in lines.windows(2) {
+        let (before, after) = (pair[0].as_ref(), pair[1].as_ref());
+        let parted = before.chars().last().zip(after.chars().next()).is_some_and(|(before, after)| may_part(before, after));
+        let gaps: &[&str] = if parted { &[" ", ""] } else { &[" "] };
+        whole = whole.iter().flat_map(|start| gaps.iter().map(move |gap| format!("{start}{gap}{after}"))).collect();
+    }
+    whole
+}
+
 /// True when `wanted` is among the texts that are `shown`, whole on one line or
 /// over several.
-fn shows(shown: &[String], wanted: &str) -> bool {
-    (0..shown.len()).any(|first| (first + 1..=shown.len()).any(|end| shown[first..end].join(" ") == wanted))
+fn shows(shown: &[impl AsRef<str>], wanted: &str) -> bool {
+    (0..shown.len()).any(|first| (first + 1..=shown.len().min(first + MOST_LINES)).any(|end| put_together(&shown[first..end]).iter().any(|text| text == wanted)))
 }
 
 /// What a state has to show, in the words of the texts that it is given.
@@ -765,11 +783,10 @@ fn fills(entry: &str, text: &str) -> bool {
 /// that is written with dots, by itself or with some of the lines before it.
 fn is_cut(texts: &Texts, lines: &[&str]) -> bool {
     let whole = |first: usize| {
-        let shown = lines[first..].join(" ");
-        Text::ALL.iter().flat_map(|entry| texts.forms(*entry)).any(|entry| entry.ends_with('…') && fills(entry, &shown))
+        let shown = put_together(&lines[first..]);
+        Text::ALL.iter().flat_map(|entry| texts.forms(*entry)).any(|entry| entry.ends_with('…') && shown.iter().any(|text| fills(entry, text)))
     };
-    // No text of the panel has more than five lines.
-    lines.last().is_some_and(|text| text.ends_with('…')) && !(lines.len().saturating_sub(5)..lines.len()).any(whole)
+    lines.last().is_some_and(|text| text.ends_with('…')) && !(lines.len().saturating_sub(MOST_LINES)..lines.len()).any(whole)
 }
 
 /// Whether `text` is the beginning of a name that the daemon gives.
@@ -1064,6 +1081,40 @@ pub(super) fn check_a_text_that_is_cut_is_found(quiet: fn(bool) -> Daemon) {
         let shown = walk("phrase", texts, quiet);
         assert!(placed_texts(&shown).iter().any(|(text, _)| text.ends_with('…')), "{speak}");
         assert_eq!(complaint("phrase", texts, quiet).contains("…\" is cut"), cut, "{speak}");
+    }
+}
+
+/// The lines of a text are found as that text, and as no other.
+pub(super) fn check_a_text_is_found_over_its_lines() {
+    // Parted between characters, at a space, and both in one text.
+    assert!(shows(&["下一个剪辑从", "这里开始。"], "下一个剪辑从这里开始。"));
+    assert!(shows(&["Next clip starts", "here."], "Next clip starts here."));
+    assert!(shows(&["保", "存", "好"], "保存 好"));
+    // As `wrap` gives them.
+    let fonts = Fonts::for_lang(Lang::ZhHans);
+    let wrapped = |text: &str, held: &str| fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.5, MOST_LINES);
+    for (text, held, lines) in [("按 CTRL+F10 保存", "按 CTRL+F1", vec!["按", "CTRL+F10", "保存"]), ("按CTRL+F10 保存好", "CTRL+F10", vec!["按", "CTRL+F10", "保存好"])] {
+        assert_eq!(wrapped(text, held), lines);
+        assert!(shows(&lines, text), "{text}");
+    }
+    // Words that a space was between are not one word, and a space that is
+    // inside a line counts.
+    for (lines, other) in [(["ab", "c"], "a bc"), (["ab", "c"], "abc"), (["保存 好", "的"], "保存好的"), (["保存好", "的"], "保存 好的")] {
+        assert!(!shows(&lines, other), "{lines:?}: {other}");
+    }
+    // No line starts with a full stop, unless a space was before it.
+    assert_eq!(put_together(&["保存", "。"]), ["保存 。"]);
+}
+
+/// A text that is written with dots is not cut when it parts between
+/// characters, and one that lost its end still is.
+pub(super) fn check_dots_after_wide_lines_are_judged() {
+    let texts = made_up("", &["cancel = \"下一个剪辑从 CTRL+F10 这里开始…\"", "say_your_phrase = \"第{take}次保存这个剪辑…\"", "apply = \"下一个剪辑从这里\""]);
+    for whole in [vec!["下一个剪辑从 CTRL+F10 这里开始…"], vec!["下一个剪", "辑从", "CTRL+F10 这里", "开始…"], vec!["Save clip", "第12次保存", "这个剪辑…"]] {
+        assert!(!is_cut(texts, &whole), "{whole:?}");
+    }
+    for cut in [vec!["下一个剪", "辑从", "CTRL+F10 这里", "开…"], vec!["下一个剪辑从", "这里…"], vec!["下一个剪辑从", "这里开始…"], vec!["第12次保存", "这个剪…"]] {
+        assert!(is_cut(texts, &cut), "{cut:?}");
     }
 }
 
