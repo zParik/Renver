@@ -12,17 +12,17 @@
 #   is a "фраза", and Renver "распознаёт" it (recognises, not hears).
 # - The picked window is the "выбранное окно". Its button says "Не записывать
 #   окно", and the one that ends a recording "Остановить запись", so that the
-#   two cannot be mixed up. "Запомнить окно" (remember) and "Забыть окно"
-#   (forget) say whether the window is recorded by itself the next time it opens:
-#   the word for detecting is too long for the row, and hard to understand.
+#   two cannot be mixed up. "Автозапись" and "Без автозаписи" say whether the
+#   window is recorded by itself, from the next time it opens. The row has no
+#   room to say when, and the word for detecting would not say what follows.
 # - A hotkey is a "клавиша", a display a "монитор", the overlay an "оверлей".
 #   "Демон" is the usual word on Linux. It is a thing, so it stays "демон" after
 #   "перезапустить".
 # - The labels of the keys are "Клип", "Короткий" and "Средний", since "Короткий
 #   клип" is wider than its place. The key that is waited for says "Задайте
 #   клавиши", since "Нажмите клавиши" is wider than the button.
-# - The track of all other programs is "Фон", because the row has no room for
-#   more beside "Микрофон".
+# - The track of all other programs is "Прочее". "Фон" is shorter, but it also
+#   means hum and noise, and a player could turn it off and lose the music.
 # - Strict and loose are a low and a high "чувствительность", the word that
 #   players know from microphones. On and off are "Вкл." and "Выкл.", as in Steam.
 # - Minutes are "мин" alone and "м" before seconds: "4 мин 44 с" is too wide
@@ -58,7 +58,7 @@ memory_gb = "около {n} ГБ оперативной памяти"
 all_the_time = "Всегда"
 during_games = "Во время игры"
 track_game = "Игра"
-track_background = "Фон"
+track_background = "Прочее"
 track_mic = "Микрофон"
 set_by_always = "Задано параметром --always"
 restart_daemon_to_change = "Можно изменить после перезапуска демона"
@@ -76,7 +76,7 @@ warn_mode_waits = "Это изменение ещё не применено. Е�
 warn_idle = "Эти настройки ещё не применены. Сейчас запись не ведётся, поэтому ничего не потеряется."
 idle = "Запись не ведётся"
 daemon_not_running = "Демон не запущен"
-how_to_start_daemon = "Запустите его командой: nvr daemon. Настройки сохраняются сразу, но применятся только после его запуска."
+how_to_start_daemon = "Запустите его командой nvr daemon. Настройки сохраняются сразу, но применятся только после его запуска."
 recording = "Идёт запись"
 records_picked_window = "Записывается только выбранное окно"
 records_black_until_picture = "Видео будет чёрным, пока в окне нет изображения"
@@ -103,8 +103,8 @@ choose_a_display = "Выберите монитор"
 this_window = "Это окно"
 stop_capturing = "Не записывать окно"
 capture_until_it_closes = "Записать до закрытия"
-stop_detecting = "Забыть окно"
-detect_next_time = "Запомнить окно"
+stop_detecting = "Без автозаписи"
+detect_next_time = "Автозапись"
 buffer_length = "Длительность буфера"
 frame_rate = "Частота кадров"
 bitrate_label = "Битрейт"
@@ -119,7 +119,7 @@ on = "Вкл."
 drag_to_move = "Перетащите, чтобы передвинуть. Оверлей виден только в клипах, а не на экране."
 overlay_theme = "Тема оверлея"
 auto_compress = "Автосжатие"
-size_warning = "При {size} МБ клипы от {secs} с могут выглядеть плохо."
+size_warning = "При {size} МБ клип дольше {secs} с может быть мутным."
 copies_after_game = "Сжатые копии создаются после закрытия игры."
 fit_into = "Лимит размера"
 megabytes = "{n} МБ"
@@ -134,7 +134,7 @@ short_and_medium = "Короткий/средний"
 after_a_clip = "После сохранения"
 start_fresh = "Очистить буфер"
 keep_buffer = "Оставить буфер"
-next_clip_starts_after_this = "Новый клип начнётся сразу после предыдущего."
+next_clip_starts_after_this = "Новый клип начнётся с конца предыдущего."
 clips_can_overlap = "Соседние клипы могут частично совпадать."
 held_key = "Нажатая клавиша"
 its_letter = "Её буква"
@@ -148,7 +148,7 @@ phrase_kept_short = "Фраза записана ({secs} с). Чем длинн
 phrase_kept = "Фраза записана ({secs} с)."
 cancel = "Отмена"
 take_ready = "Дубль {take} из {takes}. Приготовьтесь."
-take_refused = "Последний дубль не засчитан: {why}."
+take_refused = "Прошлый дубль не засчитан: {why}."
 take_speak = "Дубль {take} из {takes}. Теперь скажите фразу."
 phrase_recorded = "Фраза записана."
 notifications = "Уведомления"
