@@ -316,6 +316,11 @@ fn the_page_with_everything_on_is_judged() {
 }
 
 #[test]
+fn a_warning_is_judged_with_the_widest_length() {
+    check_the_widest_length_is_judged(&Config::default(), panel_in, quiet);
+}
+
+#[test]
 fn a_panel_without_its_lines_is_a_fault() {
     check_missing_lines_are_a_fault(quiet);
 }

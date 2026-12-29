@@ -144,9 +144,9 @@ fn written_in_code(text: &str, own_names: bool) -> bool {
     if ["Q", "W", "E"].contains(&text) {
         return false;
     }
-    let same = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"];
+    let same = WIDEST_KEYS.into_iter().chain(["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"]);
     let names = Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name());
-    let rest = same.into_iter().chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
+    let rest = same.chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
 }
 
@@ -218,6 +218,69 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     });
 }
 
+/// The one of `values` whose text takes the most room. Digits differ in width,
+/// so that the largest number is not always the one.
+fn widest<T: Copy>(fonts: &Fonts, face: Face, size: f32, values: impl IntoIterator<Item = T>, text: impl Fn(T) -> String) -> T {
+    let measured = values.into_iter().map(|value| (fonts.width(face, size, &text(value)), value));
+    measured.max_by(|(one, _), (other, _)| one.total_cmp(other)).unwrap().1
+}
+
+/// The seconds in the buffer that a warning needs the most room for.
+fn widest_buffer(fonts: &Fonts, texts: &Texts) -> u32 {
+    widest(fonts, Face::Regular, 14.0, 0..=MAX_SECS, |secs| length_text(texts, secs))
+}
+
+/// The length and the bitrate whose row, the length and the memory beside it,
+/// is the widest one of those that tell the memory in gigabytes, or not.
+fn widest_memory(fonts: &Fonts, texts: &Texts, gigabytes: bool) -> (u32, u32) {
+    // Many of them take the same memory.
+    let mut known = std::collections::HashMap::new();
+    let mut config = Config::default();
+    let mut most = (0.0, (0, 0));
+    for secs in MIN_SECS..=MAX_SECS {
+        let length = fonts.width(Face::SemiBold, 15.0, &length_text(texts, secs));
+        for bitrate in 1..=MAX_BITRATE {
+            let megabytes = (bitrate * secs).div_ceil(8);
+            if (megabytes >= 1000) != gigabytes {
+                continue;
+            }
+            let memory = known.entry(megabytes).or_insert_with(|| {
+                (config.duration_secs, config.bitrate_mbps) = (secs, bitrate);
+                fonts.width(Face::Regular, 13.0, &memory_text(texts, &config))
+            });
+            if length + *memory > most.0 {
+                most = (length + *memory, (secs, bitrate));
+            }
+        }
+    }
+    most.1
+}
+
+/// The number of small copies that needs the most room, in any of the forms of
+/// the language. There is no end to them; more than three digits are not looked at.
+fn widest_copies(fonts: &Fonts, texts: &Texts, text: Text) -> usize {
+    widest(fonts, Face::Regular, 13.0, 1..=999, |copies| texts.count(text, copies as u64, &[]))
+}
+
+/// The seconds of a recording that need the most room in its button, for one
+/// of less than a hundred hours.
+fn widest_recording(fonts: &Fonts) -> u32 {
+    // The hours, the minutes and the seconds have two digits each, whatever the
+    // others are, so that each is measured by itself. The hours start at ten.
+    let part = |most: u32, unit: u32| unit * widest(fonts, Face::SemiBold, 15.0, 0..=most, |value| clock(36_000 + value * unit));
+    part(89, 3600) + 36_000 + part(59, 60) + part(59, 1)
+}
+
+/// The names of keys that need the most room, the widest first. An older system
+/// lacks the first, and Windows has only the last.
+const WIDEST_KEYS: [&str; 3] = ["XF86ElectronicPrivacyScreenOn", "Hangul_SunkyeongeumMieum", "XF86AudioLowerVolume"];
+
+/// The widest combination that a player can set here.
+fn widest_combo() -> Combo {
+    let every = Mods { ctrl: true, alt: true, shift: true, logo: true };
+    WIDEST_KEYS.into_iter().find_map(|name| Combo::new(every, name).ok()).unwrap()
+}
+
 /// Goes through the states that no walk shows, and has `see` look at each: its
 /// name, how it is made with the words of some texts, and what it has to show.
 fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon, see: &mut dyn FnMut(&str, Made, Shown)) {
@@ -258,17 +321,41 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     check("a daemon from before the mode", true, &|info| info.record = None, &same, &says(&[Text::RestartDaemonToChange]));
     check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()), &says(&[Text::ChooseADisplay]));
 
+    // Where a text takes a value, it is the one that needs the most room in the
+    // words of the panel. These fonts measure it again for what has to be shown.
+    let fonts = &Fonts::new();
+    /// What the daemon said to the panel, to change it.
+    fn told(panel: &mut Panel) -> &mut Info {
+        let Daemon::Running(info) = &mut panel.daemon else { unreachable!() };
+        info
+    }
+
     // Each of the warnings, with and without the length of the buffer.
     let always = Some("always".to_string());
-    for buffered in [None, Some(42), Some(60), Some(95)] {
+    let bitrate = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::SemiBold, 14.0, 1..=MAX_BITRATE, |n| texts.fill(Text::Bitrate, &[("n", &n.to_string())]));
+    let bitrate_now = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::Regular, 13.0, 1..=MAX_BITRATE, |n| texts.fill(Text::BitrateNow, &[("n", &n.to_string())]));
+    for (known, stops, restarts) in [(false, "the mode stops it", "it starts over"), (true, "the mode stops it, with the widest length", "it starts over, with the widest length")] {
+        let fill_buffer = |panel: &mut Panel| {
+            let buffered = known.then(|| widest_buffer(&panel.fonts, panel.texts));
+            told(panel).buffered = buffered;
+        };
         let warns = |with_length: Text, without: Text| {
             move |texts: &'static Texts| {
-                let warning = buffered.map_or(texts.get(without).to_string(), |secs| texts.fill(with_length, &[("length", &length_text(texts, secs))]));
+                let warning = if known { texts.fill(with_length, &[("length", &length_text(texts, widest_buffer(fonts, texts)))]) } else { texts.get(without).to_string() };
                 vec![warning, texts.get(Text::ApplyAndClearBuffer).to_string()]
             }
         };
-        check("the mode stops it", true, &|info| (info.record, info.game, info.buffered) = (always.clone(), String::new(), buffered), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true), &warns(Text::WarnStopsLength, Text::WarnStops));
-        check("it starts over", true, &|info| info.buffered = buffered, &|panel| (panel.config.fps, panel.staged) = (30, true), &warns(Text::WarnRestartsLength, Text::WarnRestarts));
+        let stop = |panel: &mut Panel| {
+            fill_buffer(panel);
+            (panel.config.record, panel.staged) = ("games".to_string(), true);
+        };
+        check(stops, true, &|info| (info.record, info.game) = (always.clone(), String::new()), &stop, &warns(Text::WarnStopsLength, Text::WarnStops));
+        let restart = |panel: &mut Panel| {
+            fill_buffer(panel);
+            (panel.config.bitrate_mbps, panel.staged) = (bitrate(&panel.fonts, panel.texts), true);
+        };
+        let shown = |texts: &'static Texts| [warns(Text::WarnRestartsLength, Text::WarnRestarts)(texts), vec![texts.fill(Text::Bitrate, &[("n", &bitrate(fonts, texts).to_string())])]].concat();
+        check(restarts, true, &|_| {}, &restart, &shown);
     }
     check("the mode waits", true, &|info| info.record = always.clone(), &|panel| (panel.config.record, panel.staged) = ("games".to_string(), true), &says(&[Text::WarnModeWaits, Text::Apply]));
     check("nothing is lost", false, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true), &says(&[Text::WarnIdle, Text::Apply]));
@@ -290,17 +377,26 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         }
     };
     check("the longest keys", true, &|_| {}, &long_keys, &|_| LONG_KEYS.map(str::to_string).to_vec());
-    check("much memory", true, &|_| {}, &|panel| (panel.config.duration_secs, panel.config.bitrate_mbps) = (60, 200), &|texts| vec![texts.fill(Text::MemoryGb, &[("n", &texts.number(1.5, 1))])]);
-    let long = |panel: &mut Panel| (panel.config.duration_secs, panel.config.short_clip_secs, panel.config.medium_clip_secs, panel.config.bitrate_mbps) = (295, 150, 150, MAX_BITRATE);
-    check("the longest lengths", true, &|_| {}, &long, &|texts| {
-        let memory = texts.fill(Text::MemoryGb, &[("n", &texts.number(11.1, 1))]);
-        vec![length_text(texts, 150), length_text(texts, 295), memory, texts.fill(Text::Bitrate, &[("n", &MAX_BITRATE.to_string())])]
-    });
-    // A number for each form that any of the languages has; the walk shows 3.
-    for copies in [1, 2, 11, 100] {
-        let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
-        check("copies while nothing runs", false, &|info| (info.copies, info.game) = (copies, String::new()), &same, &counts(Text::CopiesLeft));
-        check("copies that wait", true, &|info| info.copies = copies, &same, &counts(Text::CopiesWait));
+    let lengths = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::SemiBold, 14.0, MIN_SECS..=MAX_SECS, |secs| length_text(texts, secs));
+    for (gigabytes, name) in [(false, "the widest megabytes of memory"), (true, "the widest gigabytes of memory")] {
+        let change = |panel: &mut Panel| {
+            (panel.config.duration_secs, panel.config.bitrate_mbps) = widest_memory(&panel.fonts, panel.texts, gigabytes);
+            let clip = lengths(&panel.fonts, panel.texts);
+            (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (clip, clip);
+        };
+        check(name, true, &|_| {}, &change, &|texts| {
+            let (duration_secs, bitrate_mbps) = widest_memory(fonts, texts, gigabytes);
+            vec![length_text(texts, lengths(fonts, texts)), length_text(texts, duration_secs), memory_text(texts, &Config { duration_secs, bitrate_mbps, ..Config::default() })]
+        });
+    }
+    check("the widest time of a recording", true, &|_| {}, &|panel| told(panel).film = Some(Some(widest_recording(&panel.fonts))), &|texts| vec![texts.fill(Text::StopRecording, &[("time", &clock(widest_recording(fonts)))])]);
+    // One, and the number that is widest in any form. The walk shows 3.
+    for many in [false, true] {
+        let copies = |fonts: &Fonts, texts: &Texts, text: Text| if many { widest_copies(fonts, texts, text) } else { 1 };
+        let counts = |text: Text| move |texts: &'static Texts| vec![texts.count(text, copies(fonts, texts, text) as u64, &[]), texts.get(Text::CancelCompressing).to_string()];
+        let [left, wait] = [Text::CopiesLeft, Text::CopiesWait].map(|text| move |panel: &mut Panel| told(panel).copies = copies(&panel.fonts, panel.texts, text));
+        check("copies while nothing runs", false, &|info| info.game = String::new(), &left, &counts(Text::CopiesLeft));
+        check("copies that wait", true, &|_| {}, &wait, &counts(Text::CopiesWait));
     }
 
     // Why a setting cannot be used.
@@ -318,28 +414,34 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         check(&format!("notifications, let in: {on}"), true, &|info| info.notifications = true, &|panel| (panel.more, panel.config.notifications_in_clips) = (true, on), &says(about));
     }
     check("no phrase is listened for", true, &|info| info.voice_problem = Some("1234".to_string()), &|panel| (panel.more, panel.config.voice_clip) = (true, true), &|texts| vec![texts.get(Text::Experimental).to_string(), "1234.".to_string()]);
-    let secs = |texts: &'static Texts, text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
-    let take = |texts: &'static Texts, text: Text| texts.fill(text, &[("take", "2"), ("takes", "3")]);
-    let ready = |refused: Option<&str>| Spoken::Recording(Step::Ready { take: 2, refused: refused.map(str::to_string) });
-    let phrases: [(Spoken, Text, Shown); 8] = [
-        (Spoken::Missing, Text::RecordPhrase, &says(&[Text::RecordAPhraseToUse])),
-        (Spoken::Kept(0.4), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, 0.4)]),
-        (Spoken::Kept(1.2), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, 1.2)]),
-        (ready(None), Text::Cancel, &|texts| vec![take(texts, Text::TakeReady)]),
-        (ready(Some("1234")), Text::Cancel, &|texts| vec![take(texts, Text::TakeReady), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
-        (Spoken::Recording(Step::Speak { take: 2 }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak)]),
-        (Spoken::Recording(Step::Done), Text::Cancel, &says(&[Text::PhraseRecorded])),
-        (Spoken::Failed("1234".to_string()), Text::RecordPhrase, &|_| vec!["1234.".to_string()]),
+    // A phrase lasts from 0.3 to 2 seconds, and is told to be short below 0.6.
+    let secs = |texts: &Texts, text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
+    let short = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::Regular, 13.0, [0.3, 0.4, 0.5, 0.59], |length| secs(texts, Text::PhraseKeptShort, length));
+    let long = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::Regular, 13.0, (6..=20).map(|tenths| tenths as f32 / 10.0), |length| secs(texts, Text::PhraseKept, length));
+    let take = |texts: &Texts, text: Text, take: usize| texts.fill(text, &[("take", &take.to_string()), ("takes", &TAKES.to_string())]);
+    let takes = |fonts: &Fonts, texts: &Texts, text: Text| widest(fonts, Face::Regular, 13.0, 1..=TAKES, |number| take(texts, text, number));
+    let ready = |fonts: &Fonts, texts: &Texts, refused: Option<&str>| Spoken::Recording(Step::Ready { take: takes(fonts, texts, Text::TakeReady), refused: refused.map(str::to_string) });
+    let get_ready = |texts: &Texts| take(texts, Text::TakeReady, takes(fonts, texts, Text::TakeReady));
+    type Phrased<'a> = &'a dyn Fn(&Fonts, &'static Texts) -> Spoken;
+    let phrases: [(&str, Phrased, Text, Shown); 8] = [
+        ("missing", &|_, _| Spoken::Missing, Text::RecordPhrase, &says(&[Text::RecordAPhraseToUse])),
+        ("short", &|fonts, texts| Spoken::Kept(short(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, short(fonts, texts))]),
+        ("kept", &|fonts, texts| Spoken::Kept(long(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, long(fonts, texts))]),
+        ("a take comes", &|fonts, texts| ready(fonts, texts, None), Text::Cancel, &|texts| vec![get_ready(texts)]),
+        ("a take was refused", &|fonts, texts| ready(fonts, texts, Some("1234")), Text::Cancel, &|texts| vec![get_ready(texts), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
+        ("a take runs", &|fonts, texts| Spoken::Recording(Step::Speak { take: takes(fonts, texts, Text::TakeSpeak) }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak, takes(fonts, texts, Text::TakeSpeak))]),
+        ("every take is kept", &|_, _| Spoken::Recording(Step::Done), Text::Cancel, &says(&[Text::PhraseRecorded])),
+        ("failed", &|_, _| Spoken::Failed("1234".to_string()), Text::RecordPhrase, &|_| vec!["1234.".to_string()]),
     ];
-    for (phrase, button, lines) in phrases {
+    for (name, phrase, button, lines) in phrases {
         let shown = |texts: &'static Texts| [vec![texts.get(button).to_string()], lines(texts)].concat();
-        let name = format!("the phrase, {phrase:?} with {button:?}");
-        check(&name, true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase.clone()), &shown);
+        check(&format!("the phrase, {name}"), true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase(&panel.fonts, panel.texts)), &shown);
     }
 
     // What stands beside the button that saves a clip.
     check("nothing to say", true, &|_| {}, &same, &says(&[Text::EscCloses]));
-    check("changes to drop", true, &|_| {}, &|panel| (panel.config.fps, panel.staged) = (30, true), &says(&[Text::EscDropsChanges]));
+    let drop = |panel: &mut Panel| (panel.applied.bitrate_mbps, panel.staged) = (bitrate_now(&panel.fonts, panel.texts), true);
+    check("changes to drop", true, &|_| {}, &drop, &|texts| vec![texts.get(Text::EscDropsChanges).to_string(), texts.fill(Text::BitrateNow, &[("n", &bitrate_now(fonts, texts).to_string())])]);
     for action in Action::ALL {
         check(&format!("a key that waits: {action:?}"), true, &|_| {}, &|panel| panel.capture = Some(action), &says(&[Text::EscCancelsKey, Text::PressKeys]));
     }
@@ -357,13 +459,16 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         (Action::SaveMedium, Text::KeyIsMedium),
         (Action::Screenshot, Text::KeyIsScreenshot),
     ];
+    let combo = widest_combo();
     for (action, text) in taken {
         let change = |panel: &mut Panel| {
-            let alt = Mods { alt: true, ..Mods::default() };
-            panel.config.set_key(action, Combo::new(alt, "7").ok().as_ref());
-            press(panel, if action == Action::Save { Action::Overlay } else { Action::Save }, alt, "7");
+            panel.config.set_key(action, Some(&combo));
+            press(panel, if action == Action::Save { Action::Overlay } else { Action::Save }, combo.mods, &combo.key());
+            // Its own button has no room for the whole of it in any language.
+            // This is about the note, which stays.
+            panel.config.set_key(action, None);
         };
-        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", "ALT+7")])]);
+        check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())])]);
     }
 }
 
@@ -997,6 +1102,27 @@ pub(super) fn check_the_tallest_page_is_judged(config: &Config, panel_in: fn(&'s
     let entries = ["next_clip_starts_after_this = \"Der nächste Clip beginnt dort, wo dieser hier aufgehört hat.\"", "clips_can_overlap = \"Clips dürfen zum Teil dieselben Bilder und denselben Ton enthalten.\""];
     let found = misfits_everywhere(made_up("", &entries), config, panel_in, quiet);
     assert!(found.len() == 1 && found[0].starts_with("de everything on, and a clip that empties the buffer and 1 more: the panel is "), "{found:?}");
+}
+
+/// A warning that has room for its line with some lengths of the buffer, and
+/// with others not, is found.
+pub(super) fn check_the_widest_length_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let fonts = Fonts::new();
+    let lines = |warning: &str, secs: u32| {
+        let length = length_text(Texts::of(Lang::En), secs);
+        fonts.wrap(Face::Regular, 14.0, &warning.replace("{length}", &length), WIDTH - 2.0 * PAD, 3).len()
+    };
+    let most = widest_buffer(&fonts, Texts::of(Lang::En));
+    // Letters are added until the line is full to less than the difference
+    // between the two lengths.
+    let start = "Das leert den Puffer mit {length} und beginnt von vorn. Speichere vorher einen Clip, damit nichts davon verloren geht, denn alles ist";
+    let endings = (0..12).flat_map(|wide| (0..12).flat_map(move |narrow| (0..12).map(move |thin| format!("{}{}{}", "n".repeat(wide), "r".repeat(narrow), "i".repeat(thin)))));
+    let warning = endings.map(|ending| format!("{start} {ending}weg.")).find(|warning| lines(warning, 95) == 1 && lines(warning, most) == 2).unwrap();
+    assert_eq!([42, 60].map(|secs| lines(&warning, secs)), [1, 1]);
+    for (entry, state) in [("warn_stops_length", "the mode stops it"), ("warn_restarts_length", "it starts over")] {
+        let found = misfits_everywhere(made_up("", &[&format!("{entry} = \"{warning}\"")]), config, panel_in, quiet);
+        assert!(found.len() == 1 && found[0].starts_with(&format!("de {state}, with the widest length: the panel is ")), "{found:?}");
+    }
 }
 
 /// A panel without its two lines is a fault like the others.
