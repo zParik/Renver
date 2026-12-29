@@ -24,7 +24,7 @@ use crate::hotkeys::{Action, Clip};
 use crate::keys::Combo;
 use crate::session::{Event, State};
 use crate::{displays, language, log, shell, tray};
-use nvr_core::lang::Lang;
+use nvr_core::lang;
 use nvr_core::overlay::{panel, surface};
 use nvr_core::voice::{self, Dictation, Microphone, Recording, Told};
 use panel::{Daemon, Display, Effect, Info, Panel, Spoken};
@@ -382,8 +382,8 @@ impl Overlay {
 /// for each run of Renver: the panel is opened many times in one.
 fn tell_of_unknown_language(language: &str) {
     static TOLD: Once = Once::new();
-    if language != "system" && Lang::from_code(language).is_none() {
-        TOLD.call_once(|| log!("the language \"{language}\" is not known, so the panel is in English"));
+    if let Some(note) = lang::unknown_note(language) {
+        TOLD.call_once(|| log!("{note}"));
     }
 }
 
@@ -646,6 +646,7 @@ mod tests {
         assert_eq!(info.record.as_deref(), Some("always"));
         assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program", "record key CTRL+F11: registered with Windows", "short clip key: not set", "medium clip key: not set", "screenshot key CTRL+F8: registered with Windows"]);
         assert!(info.clips);
+        assert!(info.language);
         assert_eq!((info.capture, info.picked, info.window), (Some(true), None, Some((0, "Paint".to_string()))));
         // The phrase that saves a clip is offered, with what the session says of it.
         assert!(info.voice && info.voice_problem.is_none());

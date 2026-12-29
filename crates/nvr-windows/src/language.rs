@@ -29,5 +29,8 @@ mod tests {
     #[test]
     fn the_system_names_a_language() {
         assert!(Lang::ALL.contains(&system()));
+        // English also stands in for a lookup that fails, so the name itself
+        // is looked at.
+        assert!(first_name().is_some_and(|name| name.len() >= 2 && name.is_ascii()));
     }
 }

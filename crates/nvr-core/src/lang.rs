@@ -172,13 +172,25 @@ pub fn form(lang: Lang, n: u64) -> Form {
     }
 }
 
+/// Whether the program knows this value of `language`: "system", or the code of
+/// a language with a file.
+pub fn known(language: &str) -> bool {
+    language == "system" || Lang::from_code(language).is_some()
+}
+
+/// The line for the log when the config names a language that is not known.
+pub fn unknown_note(language: &str) -> Option<String> {
+    (!known(language)).then(|| format!("the language \"{language}\" is not known, so the panel is in English"))
+}
+
 /// The language to show: "system" gives `system`, the code of a language with a
 /// file gives that language, and anything else English.
 pub fn chosen(language: &str, system: Lang) -> Lang {
-    match language {
-        "system" => system,
-        code => Lang::from_code(code).unwrap_or(Lang::En),
+    if !known(language) {
+        return Lang::En;
     }
+    // "system" is the known value that is no code.
+    Lang::from_code(language).unwrap_or(system)
 }
 
 /// The locale for messages: the first of these that is set and not empty.
@@ -729,6 +741,20 @@ mod tests {
         }
         // English has nothing to fall back on.
         assert!(Texts::read(Lang::En, Some("decimal = \".\"\n[text]\nclose = \"Close\"\n"), None).is_err());
+    }
+
+    #[test]
+    fn a_known_language_is_the_system_or_a_code_with_a_file() {
+        assert!(known("system"));
+        for lang in EVERY {
+            assert_eq!(known(lang.code()), Lang::ALL.contains(&lang), "{lang:?}");
+        }
+        for language in ["xx", "", "System", "en_US"] {
+            assert!(!known(language), "{language}");
+            assert_eq!(unknown_note(language), Some(format!("the language \"{language}\" is not known, so the panel is in English")));
+        }
+        assert_eq!(unknown_note("system"), None);
+        assert_eq!(unknown_note("en"), None);
     }
 
     #[test]

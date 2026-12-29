@@ -7,7 +7,7 @@
 mod backend;
 mod wayland;
 
-use nvr_core::lang::{self, Lang};
+use nvr_core::lang;
 use nvr_core::overlay::{panel, surface};
 
 use std::io::{Read, Write};
@@ -132,8 +132,8 @@ impl Overlay {
         let (woken, waker) = pair.map_err(|e| format!("cannot create a socket pair: {e}"))?;
         let (answer, replies) = mpsc::channel();
         let now = Instant::now();
-        if config.language != "system" && Lang::from_code(&config.language).is_none() {
-            log!("the language \"{}\" is not known, so the panel is in English", config.language);
+        if let Some(note) = lang::unknown_note(&config.language) {
+            log!("{note}");
         }
         let system = lang::system_from_env(|name| std::env::var(name).ok());
         let mut overlay = Self {
