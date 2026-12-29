@@ -1,5 +1,6 @@
 //! What the tests of both versions need to hold the panel to how it is painted.
 
+use super::super::canvas::may_end_a_line;
 use super::*;
 
 /// The surface position of the middle of a control.
@@ -644,7 +645,10 @@ fn begins_a_name(panel: &Panel, text: &str) -> bool {
     let Daemon::Running(info) = &panel.daemon else { return false };
     let names = std::iter::once(&info.game).chain(&info.picked).chain(info.window.as_ref().map(|(_, name)| name)).chain(info.displays.iter().map(|display| &display.label));
     let kept = text.trim_end_matches('…').trim_end();
-    !kept.is_empty() && names.into_iter().any(|name| name.split_whitespace().collect::<Vec<_>>().join(" ").starts_with(kept))
+    // As `wrap` sets a name: a space that holds words stays, as U+00A0 where
+    // the font lacks it.
+    let set = |name: &str| name.split(may_end_a_line).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").replace(['\u{202f}', '\u{2007}'], "\u{a0}");
+    !kept.is_empty() && names.into_iter().any(|name| set(name).starts_with(kept))
 }
 
 /// What of the panel does not fit as it does in English, one line for each.
@@ -956,16 +960,20 @@ pub(super) fn check_a_taller_panel_is_found(quiet: fn(bool) -> Daemon) {
 
 pub(super) fn check_only_a_name_may_be_cut(quiet: fn(bool) -> Daemon) {
     let name = "A game with a name that is a lot longer than any row of the panel is wide, and then some more of it. ".repeat(3);
-    let shown = |texts: &'static Texts| {
+    let shown_as = |texts: &'static Texts, name: &str| {
         let mut panel = walk("copies", texts, quiet);
         let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
-        panel.set_daemon(Daemon::Running(Info { game: name.clone(), window: Some((7, name.clone())), ..info }));
+        panel.set_daemon(Daemon::Running(Info { game: name.to_string(), window: Some((7, name.to_string())), ..info }));
         panel
     };
+    let shown = |texts| shown_as(texts, &name);
     let english = shown(Texts::of(Lang::En));
     fits_like_english("long names", &english, &english, true);
     let faults = misfits(&english, &english, false);
     assert!(faults.len() == 2 && faults.iter().all(|fault| fault.starts_with("\"A game") && fault.ends_with("…\" is cut")), "{faults:?}");
+    // A name can hold spaces that keep words together, drawn or not.
+    let held = shown_as(Texts::of(Lang::En), &format!("A game at 10:30\u{202f}AM on\u{a0}{name}"));
+    fits_like_english("long names", &held, &held, true);
     // The panel's own words are not a name.
     let cut = shown(made_up("", &[&format!("next_clip_starts_after_this = \"{}\"", "Der nächste Clip beginnt dort. ".repeat(12).trim())]));
     let faults = misfits(&cut, &english, true);

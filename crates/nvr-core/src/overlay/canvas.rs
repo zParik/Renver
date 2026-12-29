@@ -89,8 +89,13 @@ const WIDER_SPACE: f32 = 0.08;
 /// Whether a line may end at `character`. It may at white space, but not at the
 /// spaces that are there to keep their two sides together, such as the one
 /// that French sets before a question mark.
-fn may_end_a_line(character: char) -> bool {
-    character.is_whitespace() && !matches!(character, '\u{a0}' | '\u{202f}' | '\u{2007}')
+pub(super) fn may_end_a_line(character: char) -> bool {
+    character.is_whitespace() && !holds_words(character)
+}
+
+/// Whether `character` is such a space.
+fn holds_words(character: char) -> bool {
+    matches!(character, '\u{a0}' | '\u{202f}' | '\u{2007}')
 }
 
 pub struct Fonts {
@@ -146,8 +151,12 @@ impl Fonts {
 
     /// Breaks `text` at spaces into at most `lines` lines no wider than
     /// `width`. A no-break space is part of the word around it. What does not
-    /// fit is cut, and the last line then ends in three dots.
+    /// fit is cut, and the last line then ends in three dots. A no-break space
+    /// that `face` has no sign for becomes the one it has, U+00A0, so that a
+    /// name of a window never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
+        let drawn = |character: char| if holds_words(character) && !self.has(face, character.encode_utf8(&mut [0; 4])) { '\u{a0}' } else { character };
+        let text: String = text.chars().map(drawn).collect();
         let advance = |character: char| self.advance(face, size, character);
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
@@ -557,10 +566,28 @@ mod tests {
         for space in ['\u{a0}', '\u{202f}', '\u{2007}'] {
             let lines = wrap(&format!("Démarrez-le avec{space}: nvr daemon"), "Démarrez-le avec");
             assert_eq!(lines[0], "Démarrez-le");
-            assert!(lines[1].starts_with(&format!("avec{space}:")), "{lines:?}");
+            // Neither face has a sign for the other two.
+            assert!(lines[1].starts_with("avec\u{a0}:"), "{space:?}: {lines:?}");
         }
         let question = "Une mise à jour est prête. Continuer\u{a0}?";
         assert_eq!(wrap(question, "Une mise à jour est prête. Continuer"), ["Une mise à jour est prête.", "Continuer\u{a0}?"]);
+    }
+
+    #[test]
+    fn a_held_space_without_a_glyph_is_drawn_as_one_the_font_has() {
+        let fonts = Fonts::new();
+        for face in [Face::Regular, Face::SemiBold] {
+            // The narrow one, the one as wide as a figure, and the plain
+            // no-break space, which the font has and which stays.
+            for space in ['\u{202f}', '\u{2007}', '\u{a0}'] {
+                let title = format!("Session 10:30{space}AM");
+                let wide = fonts.wrap(face, 13.0, &title, 300.0, 2);
+                assert_eq!(wide, ["Session 10:30\u{a0}AM"]);
+                assert!(fonts.has(face, &wide[0]));
+                let narrow = fonts.wrap(face, 13.0, &title, fonts.width(face, 13.0, "10:30\u{a0}AM") + 1.0, 2);
+                assert_eq!(narrow, ["Session", "10:30\u{a0}AM"]);
+            }
+        }
     }
 
     #[test]
