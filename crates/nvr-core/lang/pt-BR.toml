@@ -6,7 +6,9 @@
 # "gravar" can mean both. "Tecla" is a key of the keyboard, "atalho" a hotkey.
 # "Uma cor ativa" would read as "an active colour", so the note about colours
 # names the theme first. "O buffer é limpo" would read as "is clean", so the
-# warnings say what applying does.
+# warnings say what applying does. A take of the phrase is an "amostra", as
+# "gravação" is the recording of the game. No-break spaces keep the lines of
+# `drag_to_move` whole.
 
 decimal = ","
 
@@ -90,7 +92,7 @@ restart_daemon_for_discord = "Reinicie o daemon para ter o Discord em faixa pró
 input_overlay = "Overlay de teclas"
 off = "Desativado"
 on = "Ativado"
-drag_to_move = "Arraste para mover. Aparece só nos seus clipes, não na sua tela."
+drag_to_move = "Arraste para mover. Aparece só nos seus clipes, não na sua tela."
 overlay_theme = "Tema do overlay"
 auto_compress = "Comprimir clipes"
 size_warning = "Clipes acima de {secs} s podem ficar feios com {size} MB."
@@ -121,9 +123,9 @@ record_again = "Gravar de novo"
 phrase_kept_short = "Frase gravada: {secs} s. Com uma frase mais longa, menos clipes são salvos por engano."
 phrase_kept = "Frase gravada: {secs} s."
 cancel = "Cancelar"
-take_ready = "Gravação {take} de {takes}. Prepare-se."
-take_refused = "A última gravação não valeu: {why}."
-take_speak = "Gravação {take} de {takes}. Diga a frase agora."
+take_ready = "Amostra {take} de {takes}. Prepare-se."
+take_refused = "A última amostra não valeu: {why}."
+take_speak = "Amostra {take} de {takes}. Diga a frase agora."
 phrase_recorded = "Frase gravada."
 notifications = "Notificações"
 keep_out = "Fora do vídeo"
