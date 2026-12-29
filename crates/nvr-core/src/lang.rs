@@ -275,6 +275,7 @@ texts! {
     ReportABug => "report_a_bug",
     Back => "back",
     MoreOptions => "more_options",
+    SystemLanguage => "system_language",
     CopiesLeft => "copies_left",
     CopiesWait => "copies_wait",
     CancelCompressing => "cancel_compressing",

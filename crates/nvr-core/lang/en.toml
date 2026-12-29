@@ -62,6 +62,7 @@ close = "Close"
 report_a_bug = "Report a bug"
 back = "Back"
 more_options = "More options"
+system_language = "System language"
 copies_left = { one = "{n} clip left", other = "{n} clips left" }
 copies_wait = { one = "{n} clip waits until the game is closed", other = "{n} clips wait until the game is closed" }
 cancel_compressing = "Cancel compressing"

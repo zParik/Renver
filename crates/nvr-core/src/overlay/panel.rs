@@ -124,6 +124,10 @@ pub enum Control {
     /// Capture that window by itself the next time it opens, or stop that.
     Next,
     Report,
+    /// Opens and closes the list of languages.
+    Languages,
+    /// A row of that list: the language of the system, then `Lang::ALL`.
+    Language(usize),
     /// The page with more options, or back from it.
     More,
 }
@@ -221,6 +225,7 @@ pub enum Stop {
     Capture,
     Next,
     Report,
+    Language,
     More,
     Close,
 }
@@ -228,7 +233,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 46] = [
+const STOPS: [Stop; 47] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -272,6 +277,7 @@ const STOPS: [Stop; 46] = [
     Stop::Discard,
     Stop::Save,
     Stop::Film,
+    Stop::Language,
     Stop::More,
     Stop::Report,
     Stop::Close,
@@ -614,6 +620,8 @@ enum Item {
     Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
     /// The horse beside the name.
     Horse { rect: Rect },
+    /// The two letters on the button for the languages.
+    Translate { rect: Rect },
     /// The ground of an open list, which covers what is below it.
     List { rect: Rect },
     /// The mark of a list that opens, around the point `x`, `y`.
@@ -729,6 +737,29 @@ impl Sketch<'_> {
         self.centered(Face::SemiBold, 14.0, rect, WHITE, text);
         self.control(control, rect);
         self.scene.stops.push((stop, rect));
+    }
+
+    /// An open list at `list` over everything else, with its rows. A press on
+    /// its edge is one on `button`, which opened it.
+    fn open_list(&mut self, list: Rect, button: Control, rows: Vec<(Control, &str, Mark)>) {
+        self.scene.items.push(Item::List { rect: list });
+        let mut hits = Vec::new();
+        for (index, (control, label, mark)) in rows.into_iter().enumerate() {
+            let rect = Rect::new(list.x + 6.0, list.y + 6.0 + index as f32 * CONTROL, list.w - 12.0, CONTROL);
+            match mark {
+                Mark::On => self.pill(rect, PINK),
+                Mark::Staged => self.ring(rect, 2.0, PINK),
+                Mark::Leaving => self.pill(rect, DEEP_PINK),
+                Mark::Off if self.hovers(control) => self.ring(rect, 1.0, WHITE),
+                Mark::Off => {}
+            }
+            self.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), mark.ink(WHITE), label);
+            hits.push((control, rect));
+        }
+        // The edge of the list belongs to it, not to what it covers.
+        hits.push((button, list));
+        // The first control at a point is the one that is pressed.
+        self.scene.hits.splice(0..0, hits);
     }
 
     /// Small text in up to two lines to the right of a control at `y`, from
@@ -853,6 +884,8 @@ pub struct Panel {
     more: bool,
     /// The list of displays is open.
     listing: bool,
+    /// The list of languages is open. Only one of the two is at a time.
+    languages: bool,
     /// The hotkey that waits for the user to press its new keys.
     capture: Option<Action>,
     /// What there is of the phrase that saves a clip.
@@ -893,6 +926,7 @@ impl Panel {
             drag: None,
             more: false,
             listing: false,
+            languages: false,
             capture: None,
             phrase: Spoken::Missing,
             daemon: Daemon::Unknown,
@@ -958,6 +992,7 @@ impl Panel {
             });
         }
         self.listing &= self.shown(Stop::Display);
+        self.languages &= self.lists_languages();
         self.rebuild();
     }
 
@@ -1066,14 +1101,26 @@ impl Panel {
 
     /// Why the language cannot be chosen, if it cannot. A daemon from before
     /// the choice does not read a config file that names it.
-    // Only the tests ask until the panel has its list of languages.
-    #[cfg_attr(any(not(test), windows), allow(dead_code))]
     fn language_hint(&self) -> Option<&'static str> {
         match &self.daemon {
             Daemon::Running(info) => (!info.language).then_some(self.texts.get(Text::RestartDaemonToUse)),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
+    }
+
+    /// Whether the list of languages has something to show, if only why there
+    /// is no choice.
+    fn lists_languages(&self) -> bool {
+        self.language_hint() != Some("")
+    }
+
+    /// The row of the list of languages that `config` names, if there is one.
+    fn language_row(config: &Config) -> Option<usize> {
+        if config.language == "system" {
+            return Some(0);
+        }
+        Lang::ALL.iter().position(|lang| lang.code() == config.language).map(|at| at + 1)
     }
 
     /// Why the phrase that saves a clip cannot be turned on, if it cannot. A
@@ -1430,7 +1477,14 @@ impl Panel {
         sketch.button(Stop::Report, Control::Report, Rect::new(close.x - 10.0 - report, close.y, report, CONTROL), label);
         let more = texts.get(if self.more { Text::Back } else { Text::MoreOptions });
         let width = fonts.width(Face::SemiBold, 14.0, more) + 28.0;
-        sketch.button(Stop::More, Control::More, Rect::new(close.x - 20.0 - report - width, close.y, width, CONTROL), more);
+        let page = Rect::new(close.x - 20.0 - report - width, close.y, width, CONTROL);
+        sketch.button(Stop::More, Control::More, page, more);
+        // The languages are on both pages, behind an icon that needs no words.
+        let icon = Rect::new(page.x - 10.0 - CONTROL, close.y, CONTROL, CONTROL);
+        sketch.ring(icon, 1.0, if self.languages || sketch.hovers(Control::Languages) { WHITE } else { LINE });
+        sketch.scene.items.push(Item::Translate { rect: icon.grown(-7.0) });
+        sketch.control(Control::Languages, icon);
+        sketch.scene.stops.push((Stop::Language, icon));
         y += 36.0 + 18.0;
 
         let (headline, game, detail) = self.status();
@@ -1549,6 +1603,9 @@ impl Panel {
         if self.listing {
             self.compose_displays(&mut sketch);
         }
+        if self.languages {
+            self.compose_languages(&mut sketch);
+        }
         sketch.scene
     }
 
@@ -1560,26 +1617,26 @@ impl Panel {
         let labels: Vec<String> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - LABELS - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
         let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(below.w, f32::max);
         let list = Rect::new(below.x, below.bottom() + 6.0, width, labels.len() as f32 * CONTROL + 12.0);
-        sketch.scene.items.push(Item::List { rect: list });
-        let mut hits = Vec::new();
-        for (index, label) in labels.iter().enumerate() {
-            let control = Control::Display(index);
-            let rect = Rect::new(list.x + 6.0, list.y + 6.0 + index as f32 * CONTROL, list.w - 12.0, CONTROL);
-            let mark = Mark::of(chosen == Some(index), runs == Some(index));
-            match mark {
-                Mark::On => sketch.pill(rect, PINK),
-                Mark::Staged => sketch.ring(rect, 2.0, PINK),
-                Mark::Leaving => sketch.pill(rect, DEEP_PINK),
-                Mark::Off if sketch.hovers(control) => sketch.ring(rect, 1.0, WHITE),
-                Mark::Off => {}
-            }
-            sketch.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), mark.ink(WHITE), label);
-            hits.push((control, rect));
+        let rows = labels.iter().enumerate().map(|(index, label)| (Control::Display(index), label.as_str(), Mark::of(chosen == Some(index), runs == Some(index))));
+        sketch.open_list(list, Control::Displays, rows.collect());
+    }
+
+    /// The open list of languages, over everything else. Where none can be
+    /// chosen it says why, and nothing else.
+    fn compose_languages(&self, sketch: &mut Sketch) {
+        let Some(icon) = sketch.scene.stop(Stop::Language) else { return };
+        let below = |width: f32, rows: usize| Rect::new(icon.right() - width, icon.bottom() + 6.0, width, rows as f32 * CONTROL + 12.0);
+        if let Some(why) = self.language_hint() {
+            let list = below(self.fonts.width(Face::Regular, 13.0, why) + 40.0, 1);
+            sketch.open_list(list, Control::Languages, Vec::new());
+            sketch.text(Face::Regular, 13.0, list.x + 20.0, list.middle(), GREY, why);
+            return;
         }
-        // The edge of the list belongs to it, not to what it covers.
-        hits.push((Control::Displays, list));
-        // The first control at a point is the one that is pressed.
-        sketch.scene.hits.splice(0..0, hits);
+        let labels: Vec<&str> = std::iter::once(sketch.texts.get(Text::SystemLanguage)).chain(Lang::ALL.iter().map(|lang| lang.own_name())).collect();
+        let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(0.0, f32::max);
+        let chosen = Self::language_row(&self.config);
+        let rows = labels.iter().enumerate().map(|(row, label)| (Control::Language(row), *label, if chosen == Some(row) { Mark::On } else { Mark::Off }));
+        sketch.open_list(below(width, labels.len()), Control::Languages, rows.collect());
     }
 
     /// The settings in two columns below `top`. Returns where they end.
@@ -2061,6 +2118,7 @@ impl Panel {
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
                 Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
+                Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
                 Item::List { rect } => {
                     canvas.pill(*rect, LIST_CORNER, BLACK);
                     canvas.ring(*rect, LIST_CORNER, 1.0, WHITE);
@@ -2188,9 +2246,20 @@ impl Panel {
                 self.config.input_overlay_theme = Theme::Custom;
                 apply_if(self.config != before, effects);
             }
+            Control::Languages if self.lists_languages() => {
+                self.languages = true;
+                // The arrows move in the list, whoever opened it.
+                self.focus = Some(Stop::Language);
+            }
+            // The daemon has not said yet whether there is a choice.
+            Control::Languages => {}
+            Control::Language(row) => {
+                let language = row.checked_sub(1).map_or("system", |at| Lang::ALL[at].code());
+                apply_if(change(&mut self.config.language, language.to_string()), effects);
+            }
             Control::More => {
                 self.more = !self.more;
-                self.listing = false;
+                (self.listing, self.languages) = (false, false);
                 self.hover = None;
                 // The button stays in its place, and the focus with it.
                 self.focus = self.focus.filter(|stop| *stop == Stop::More);
@@ -2259,6 +2328,10 @@ impl Panel {
                 let next = Self::display_of(displays, &self.config).map_or(0, |at| (at as i32 + by).clamp(0, displays.len() as i32 - 1) as usize);
                 Some(Control::Display(next))
             }
+            Some(Stop::Language) => {
+                let next = Self::language_row(&self.config).map_or(0, |at| (at as i32 + by).clamp(0, Lang::ALL.len() as i32) as usize);
+                self.language_hint().is_none().then_some(Control::Language(next))
+            }
             // The arrows can pass several values on the way to the one that
             // is wanted, so unlike a click they do not apply each at once.
             Some(Stop::Bitrate) => {
@@ -2315,7 +2388,7 @@ impl Panel {
 
     /// Whether `stop` is on the panel at the moment.
     fn shown(&self, stop: Stop) -> bool {
-        let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::Film | Stop::More | Stop::Report | Stop::Close);
+        let on_both = matches!(stop, Stop::Apply | Stop::Discard | Stop::Cancel | Stop::Save | Stop::Film | Stop::Language | Stop::More | Stop::Report | Stop::Close);
         match stop {
             Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
@@ -2393,12 +2466,12 @@ impl Panel {
         if let Some(action) = self.capture {
             return self.capture_key(action, press, effects);
         }
-        if self.listing {
+        if self.listing || self.languages {
             match press.key {
                 Key::Up => return self.adjust(-1, effects),
                 Key::Down => return self.adjust(1, effects),
                 Key::Left | Key::Right => {}
-                _ => self.listing = false,
+                _ => (self.listing, self.languages) = (false, false),
             }
             if matches!(press.key, Key::Escape | Key::Enter | Key::Space) {
                 return;
@@ -2434,6 +2507,7 @@ impl Panel {
                     Some(Stop::Capture) => Control::Capture,
                     Some(Stop::Next) => Control::Next,
                     Some(Stop::Report) => Control::Report,
+                    Some(Stop::Language) => Control::Languages,
                     Some(Stop::More) => Control::More,
                     _ => return,
                 };
@@ -2464,8 +2538,16 @@ impl Panel {
                 self.focus = None;
                 self.capture = None;
                 self.hover = self.scene.hit(x, y);
-                // A press beside the open list only closes it.
-                if std::mem::take(&mut self.listing) && !matches!(self.hover, Some(Control::Display(_))) {
+                // A press beside the open list only closes it, but for one on
+                // the button of the other list, which opens that one.
+                let (displays, languages) = (std::mem::take(&mut self.listing), std::mem::take(&mut self.languages));
+                let goes_on = match self.hover {
+                    Some(Control::Display(_) | Control::Language(_)) => true,
+                    Some(Control::Displays) => !displays,
+                    Some(Control::Languages) => !languages,
+                    _ => false,
+                };
+                if (displays || languages) && !goes_on {
                     self.rebuild();
                     return effects;
                 }
@@ -2606,6 +2688,71 @@ mod tests {
         assert_eq!(panel.language_hint(), Some(DAEMON_OLD));
         panel.set_daemon(running(true));
         assert_eq!(panel.language_hint(), None);
+    }
+
+    #[test]
+    fn choosing_a_language_changes_the_words_and_writes_the_key() {
+        check_choosing_a_language(running(true));
+    }
+
+    #[test]
+    fn the_list_names_the_system_and_every_language() {
+        check_the_entries_of_the_list(running(true));
+    }
+
+    #[test]
+    fn an_older_daemon_gets_no_language_key() {
+        check_an_older_daemon_and_the_language(running(true));
+    }
+
+    #[test]
+    fn nothing_opens_before_the_daemon_answers() {
+        check_no_list_before_the_daemon_answers(running(true));
+    }
+
+    #[test]
+    fn changing_the_language_keeps_what_waits() {
+        check_the_language_keeps_what_waits(running(true));
+    }
+
+    #[test]
+    fn the_icon_is_on_both_pages() {
+        check_the_icon_is_on_both_pages(running(true));
+    }
+
+    #[test]
+    fn the_list_stays_inside_the_panel() {
+        check_the_list_stays_inside_the_panel(running(true));
+    }
+
+    #[test]
+    fn a_press_beside_the_list_closes_it() {
+        check_a_press_beside_the_list(running(true));
+    }
+
+    #[test]
+    fn with_no_daemon_a_language_can_be_chosen() {
+        check_a_language_with_no_daemon();
+    }
+
+    #[test]
+    fn opening_the_list_ends_the_wait_for_a_key() {
+        check_the_list_ends_the_wait_for_a_key(running(true));
+    }
+
+    #[test]
+    fn the_list_does_not_stop_a_phrase_that_is_recorded() {
+        check_the_list_leaves_the_phrase(running(true));
+    }
+
+    #[test]
+    fn enter_on_the_icon_opens_the_list_and_down_chooses_the_next() {
+        check_the_keyboard_in_the_list_of_languages(running(true));
+    }
+
+    #[test]
+    fn only_one_list_is_open_at_a_time() {
+        check_only_one_list_is_open(running(true));
     }
 
     #[test]
@@ -3043,7 +3190,7 @@ mod tests {
     #[test]
     fn every_control_is_there_and_answers_at_its_middle() {
         let panel = panel();
-        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Next, Control::Report, Control::More];
+        let mut expected = vec![Control::Close, Control::Length, Control::Bitrate(-1), Control::Bitrate(1), Control::Save, Control::Capture, Control::Next, Control::Report, Control::Languages, Control::More];
         expected.extend([0, 1].map(Control::Record));
         expected.extend(FPS_CHOICES.map(Control::Fps));
         expected.extend([0, 1, 2].map(Control::Codec));
@@ -3140,7 +3287,7 @@ mod tests {
         ];
         for (stop, rect) in &panel.scene.stops {
             match stop {
-                Stop::Save | Stop::Film | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
+                Stop::Save | Stop::Film | Stop::Language | Stop::More | Stop::Report | Stop::Close | Stop::Cancel | Stop::Apply | Stop::Discard => {}
                 stop if right.contains(stop) => assert!(rect.x >= RIGHT_SIDE + LABELS && rect.right() <= RIGHT_SIDE + SIDE, "{stop:?} at {rect:?}"),
                 _ => assert!(rect.x >= PAD && rect.right() <= PAD + SIDE, "{stop:?} at {rect:?}"),
             }
@@ -3481,6 +3628,8 @@ mod tests {
         panel.input(key(Key::Tab));
         assert_eq!(panel.input(key(Key::Enter)), [Effect::Film]);
         panel.input(key(Key::Tab));
+        assert_eq!(panel.focus, Some(Stop::Language));
+        panel.input(key(Key::Tab));
         assert!(panel.input(key(Key::Enter)).is_empty() && panel.more);
         assert!(panel.input(key(Key::Enter)).is_empty() && !panel.more);
         panel.input(key(Key::Tab));
@@ -3675,6 +3824,14 @@ mod tests {
     #[test]
     fn the_english_panel_is_painted_as_before() {
         check_prints(walks(Texts::of(Lang::En), &held_config(), running), &PRINTS);
+    }
+
+    /// The print of the two pages with the icon for the languages.
+    const ICON_PRINTS: [(&str, u64, u64); 2] = [("recording", 0xc105_b795_bf30_3d5c, 0xddf5_c777_a3ab_1cbf), ("more", 0xa7f7_58ff_6746_1ea5, 0xae40_567b_c5ac_74b8)];
+
+    #[test]
+    fn the_icon_is_painted_as_agreed() {
+        check_icon_prints(walks(Texts::of(Lang::En), &held_config(), running), &ICON_PRINTS);
     }
 
     #[test]

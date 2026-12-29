@@ -207,6 +207,14 @@ impl Stencil {
         Self::read(include_bytes!("../../assets/horse.pgm")).expect("the built-in picture is valid")
     }
 
+    /// The two letters 文 and A of the button for the languages.
+    /// `translate.pgm` is `translate.svg` drawn 96 pixels high in white on
+    /// black. The letters are the outlines of 文 in the bold Noto Sans CJK SC,
+    /// which is as heavy as the other one, and of A in `Archivo-SemiBold.ttf`.
+    pub fn translate() -> Self {
+        Self::read(include_bytes!("../../assets/translate.pgm")).expect("the built-in picture is valid")
+    }
+
     /// Reads a binary PGM file: "P5", the width, the height and 255, each with
     /// a space or a line end after it, then one byte per pixel.
     fn read(file: &'static [u8]) -> Option<Self> {
@@ -503,6 +511,7 @@ mod tests {
         assert!(Stencil::read(b"P5\n2 2\n255\n\xff\x00").is_none(), "too few pixels");
         let horse = Stencil::horse();
         assert!((1.5..1.8).contains(&horse.aspect()), "the horse is wider than tall");
+        assert_eq!(Stencil::translate().aspect(), 1.0);
     }
 
     #[test]

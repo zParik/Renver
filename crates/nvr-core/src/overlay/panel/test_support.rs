@@ -51,23 +51,18 @@ pub(super) fn print_of(pixels: &[u32]) -> u64 {
     pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |print, byte| (print ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// A round icon button will stand in the top row, left of "More options".
-/// Its place, a little grown, is painted black and so left out of the print.
-/// Returns what was painted there.
-pub(super) fn black_out_icon(panel: &Panel, scale: f32, width: usize, pixels: &mut [u32]) -> Vec<u32> {
+/// Paints the place of the icon for the languages black, a little grown. The
+/// prints of the walks are from before it, and so leave it out.
+fn black_out_icon(panel: &Panel, scale: f32, width: usize, pixels: &mut [u32]) {
     let more = panel.scene.hit_of(Control::More).unwrap();
     let (left, top) = (more.x - 10.0 - CONTROL - 4.0, more.y - 4.0);
     let (fit, origin) = panel.placement();
     let across = |x: f32| (origin.0 + x * fit) * scale;
     let down = |y: f32| (origin.1 + y * fit) * scale;
     let columns = across(left).floor() as usize..across(left + CONTROL + 8.0).ceil() as usize;
-    let mut covered = Vec::new();
     for y in down(top).floor() as usize..down(top + CONTROL + 8.0).ceil() as usize {
-        for pixel in &mut pixels[y * width..][columns.clone()] {
-            covered.push(std::mem::replace(pixel, 0xff00_0000));
-        }
+        pixels[y * width..][columns.clone()].fill(0xff00_0000);
     }
-    covered
 }
 
 /// Panels in the states whose pictures are held, with the words of `texts` and
@@ -113,18 +108,28 @@ pub(super) fn walks(texts: &'static Texts, config: &Config, daemon: fn(bool) -> 
         ("compress", pressed(over(daemon(true)), Control::Compress(true))),
         ("film", says(&|info| info.film = Some(Some(75)))),
         ("displays", pressed(displays, Control::Displays)),
+        ("languages", pressed(over(daemon(true)), Control::Languages)),
     ]
 }
 
-/// Holds each walk at a scale of 1.0 and of 1.5 to its print in `prints`.
-pub(super) fn check_prints(walks: Vec<(&'static str, Panel)>, prints: &[(&str, u64, u64)]) {
-    let print = |name: &str, panel: &mut Panel, scale: f32| {
+/// Holds each walk at a scale of 1.0 and of 1.5 to its print in `prints`, but
+/// for the icon for the languages and its list.
+pub(super) fn check_prints(mut walks: Vec<(&'static str, Panel)>, prints: &[(&str, u64, u64)]) {
+    walks.retain(|(name, _)| *name != "languages");
+    let print = |panel: &mut Panel, scale: f32| {
         let (width, _, mut pixels, _) = painted(panel, scale);
-        let covered = black_out_icon(panel, scale, width, &mut pixels);
-        assert!(covered.windows(2).all(|pair| pair[0] == pair[1]), "{name}: something is drawn where the icon will stand, at {scale}");
+        black_out_icon(panel, scale, width, &mut pixels);
         print_of(&pixels)
     };
-    let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(name, &mut panel, 1.0), print(name, &mut panel, 1.5))).collect();
+    let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(&mut panel, 1.0), print(&mut panel, 1.5))).collect();
+    assert_eq!(found, prints, "{found:#x?}");
+}
+
+/// Holds the walks that `prints` names to their prints with the icon.
+pub(super) fn check_icon_prints(mut walks: Vec<(&'static str, Panel)>, prints: &[(&str, u64, u64)]) {
+    walks.retain(|(name, _)| prints.iter().any(|(held, ..)| held == name));
+    let print = |panel: &mut Panel, scale: f32| print_of(&painted(panel, scale).2);
+    let found: Vec<(&str, u64, u64)> = walks.into_iter().map(|(name, mut panel)| (name, print(&mut panel, 1.0), print(&mut panel, 1.5))).collect();
     assert_eq!(found, prints, "{found:#x?}");
 }
 
@@ -134,7 +139,8 @@ fn written_in_code(text: &str) -> bool {
     if ["Q", "W", "E"].contains(&text) {
         return false;
     }
-    let rest = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"].iter().fold(text.to_string(), |rest, same| rest.replace(same, ""));
+    let same = ["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT"];
+    let rest = same.into_iter().chain(Lang::ALL.iter().map(|lang| lang.own_name())).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
 }
 
@@ -259,6 +265,7 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
     check("a daemon from before the overlay", true, &|info| info.inputs = None, &same, &says(&[Text::RestartDaemonToUse]));
     check("no key reader", true, &|info| info.inputs = Some(false), &same, &says(&[Text::KeyReaderMissing]));
     check("no small copies", true, &|info| info.compress = false, &same, &says(if cfg!(windows) { &[Text::FfmpegMissing] } else { &[Text::RestartDaemonToUse] }));
+    check("a daemon from before the languages", true, &|info| info.language = false, &|panel| panel.languages = true, &says(&[Text::RestartDaemonToUse]));
     let more = |panel: &mut Panel| panel.more = true;
     check("a daemon from before the colours", true, &|info| info.colors = false, &more, &says(&[Text::RestartDaemonToUse]));
     check("no key reader for the colours", true, &|info| info.inputs = Some(false), &more, &says(&[Text::KeyReaderMissing]));
@@ -312,6 +319,223 @@ pub(super) fn check_words_beside_walks(panel_in: fn(&'static Texts) -> Panel, qu
             press(panel, if action == Action::Save { Action::Overlay } else { Action::Save }, alt, "7");
         };
         check("a key that is taken", true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", "ALT+7")])]);
+    }
+}
+
+/// A panel over `daemon` on a system that speaks `system`.
+fn over(daemon: Daemon, system: Lang) -> Panel {
+    let mut panel = Panel::with_system(Config::default(), system);
+    panel.resize(1920.0, 1080.0);
+    panel.set_daemon(daemon);
+    panel
+}
+
+/// Presses a key that no other key is held with.
+fn strike(panel: &mut Panel, key: Key) -> Vec<Effect> {
+    panel.input(Input::Key(KeyPress { key, mods: Mods::default(), name: String::new() }))
+}
+
+/// Clicks the middle of a stop: the button of an open list, which shares its
+/// control with the edge of that list.
+fn click_stop(panel: &mut Panel, stop: Stop) -> Vec<Effect> {
+    let rect = panel.scene.stop(stop).unwrap();
+    let (fit, origin) = panel.placement();
+    let (x, y) = (origin.0 + (rect.x + rect.w / 2.0) * fit, origin.1 + rect.middle() * fit);
+    let mut effects = panel.input(Input::Press { x, y });
+    effects.extend(panel.input(Input::Release { x, y }));
+    effects
+}
+
+/// Whether the open list of languages has something to choose.
+fn lists_languages(panel: &Panel) -> bool {
+    panel.scene.hit_of(Control::Language(0)).is_some()
+}
+
+/// The row of the open list that is filled, as the one that is chosen.
+fn marked_language(panel: &Panel) -> Option<usize> {
+    let rect_of = |row: usize| panel.scene.hit_of(Control::Language(row)).unwrap();
+    (0..=Lang::ALL.len()).find(|row| panel.scene.items.contains(&Item::Pill { rect: rect_of(*row), color: PINK }))
+}
+
+pub(super) fn check_choosing_a_language(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::De);
+    assert_eq!(panel.lang(), Lang::De);
+    assert_eq!(click(&mut panel, Control::Languages), []);
+    assert_eq!(marked_language(&panel), Some(0));
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!((panel.config.language.as_str(), panel.lang()), (Lang::ALL[0].code(), Lang::ALL[0]));
+    assert_eq!(panel.to_write(Scope::InPlace).language, Lang::ALL[0].code());
+    assert!(!lists_languages(&panel), "the list closed");
+    // The same one again changes nothing, and closes the list too.
+    click(&mut panel, Control::Languages);
+    assert_eq!(marked_language(&panel), Some(1));
+    assert_eq!(click(&mut panel, Control::Language(1)), []);
+    assert!(!lists_languages(&panel));
+    // Back to the language of the system.
+    click(&mut panel, Control::Languages);
+    assert_eq!(click(&mut panel, Control::Language(0)), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!((panel.config.language.as_str(), panel.lang()), ("system", Lang::De));
+}
+
+pub(super) fn check_the_entries_of_the_list(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    let before = texts(&panel);
+    click(&mut panel, Control::Languages);
+    let listed: Vec<String> = texts(&panel)[before.len()..].to_vec();
+    let expected: Vec<&str> = std::iter::once("System language").chain(Lang::ALL.iter().map(|lang| lang.own_name())).collect();
+    assert_eq!(listed, expected);
+}
+
+/// A daemon from before the choice is not given one, and the list says why.
+pub(super) fn check_an_older_daemon_and_the_language(daemon: Daemon) {
+    let Daemon::Running(info) = daemon else { unreachable!() };
+    let mut panel = over(Daemon::Running(Info { language: false, ..info }), Lang::En);
+    let before = texts(&panel);
+    click(&mut panel, Control::Languages);
+    assert!(!lists_languages(&panel));
+    assert_eq!(texts(&panel)[before.len()..], ["Restart the daemon to use this"], "and nothing else");
+    for key in [Key::Down, Key::Up, Key::Right, Key::Left] {
+        assert_eq!(strike(&mut panel, key), []);
+    }
+    assert_eq!(panel.config.language, "system");
+    // A press on the text closes it like one beside it.
+    let list = panel.scene.hits[0];
+    assert_eq!(list.0, Control::Languages);
+    let (fit, origin) = panel.placement();
+    let (x, y) = (origin.0 + (list.1.x + 8.0) * fit, origin.1 + list.1.middle() * fit);
+    assert_eq!(panel.input(Input::Press { x, y }), []);
+    assert_eq!(texts(&panel), before);
+}
+
+/// Until the daemon has said what it knows, there is nothing to open.
+pub(super) fn check_no_list_before_the_daemon_answers(daemon: Daemon) {
+    let mut panel = over(Daemon::Unknown, Lang::En);
+    assert_eq!(click(&mut panel, Control::Languages), []);
+    assert!(!panel.languages && panel.focus.is_none());
+    assert!(!panel.scene.items.iter().any(|item| matches!(item, Item::List { .. })));
+    panel.focus = Some(Stop::Language);
+    assert_eq!(strike(&mut panel, Key::Right), []);
+    assert_eq!(panel.config.language, "system");
+    panel.set_daemon(daemon);
+    assert!(!lists_languages(&panel), "it does not open by itself");
+}
+
+pub(super) fn check_the_language_keeps_what_waits(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    click(&mut panel, Control::Codec(1));
+    assert!(panel.staged, "a recording runs");
+    click(&mut panel, Control::Languages);
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert!(panel.staged && panel.config.codec != panel.applied.codec);
+    let written = panel.to_write(Scope::InPlace);
+    assert_eq!((written.language.as_str(), &written.codec), (Lang::ALL[0].code(), &panel.applied.codec), "the staged codec is not written with it");
+    // Dropping the staged settings leaves the language.
+    click(&mut panel, Control::Discard);
+    assert_eq!(panel.config.language, Lang::ALL[0].code());
+}
+
+pub(super) fn check_the_icon_is_on_both_pages(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    for _ in 0..2 {
+        let [icon, more, close] = [Control::Languages, Control::More, Control::Close].map(|control| panel.scene.hit_of(control).unwrap());
+        assert_eq!(icon, Rect::new(more.x - 10.0 - CONTROL, close.y, CONTROL, CONTROL));
+        assert_eq!(panel.scene.stop(Stop::Language), Some(icon));
+        assert!(panel.scene.items.contains(&Item::Translate { rect: icon.grown(-7.0) }));
+        assert_eq!(click(&mut panel, Control::Languages), []);
+        assert!(lists_languages(&panel));
+        // The first press closes the list, the second one changes the page.
+        click(&mut panel, Control::More);
+        assert!(!lists_languages(&panel));
+        click(&mut panel, Control::More);
+    }
+}
+
+pub(super) fn check_the_list_stays_inside_the_panel(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    let (height, icon) = (panel.scene.height, panel.scene.hit_of(Control::Languages).unwrap());
+    click(&mut panel, Control::Languages);
+    assert_eq!(panel.scene.height, height, "nothing moves");
+    let list = panel.scene.items.iter().find_map(|item| if let Item::List { rect } = item { Some(*rect) } else { None }).unwrap();
+    assert_eq!((list.y, list.right()), (icon.bottom() + 6.0, icon.right()));
+    assert!(list.x >= PAD && list.bottom() <= height - PAD, "{list:?}");
+    for row in 0..=Lang::ALL.len() {
+        let rect = panel.scene.hit_of(Control::Language(row)).unwrap();
+        assert!(rect.x >= list.x && rect.right() <= list.right() && rect.y >= list.y && rect.bottom() <= list.bottom(), "{row}: {rect:?}");
+    }
+}
+
+pub(super) fn check_a_press_beside_the_list(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    let before = panel.config.clone();
+    for beside in [Stop::Save, Stop::Close, Stop::Language] {
+        click(&mut panel, Control::Languages);
+        assert!(lists_languages(&panel));
+        assert_eq!(click_stop(&mut panel, beside), []);
+        assert!(!lists_languages(&panel) && panel.config == before, "{beside:?}");
+    }
+    // Around the panel too, where a press closes the panel otherwise.
+    click(&mut panel, Control::Languages);
+    assert_eq!(panel.input(Input::Press { x: 1.0, y: 1.0 }), []);
+    assert_eq!(panel.input(Input::Press { x: 1.0, y: 1.0 }), [Effect::Close]);
+}
+
+pub(super) fn check_a_language_with_no_daemon() {
+    let mut panel = over(Daemon::NotRunning, Lang::En);
+    click(&mut panel, Control::Languages);
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!(panel.config.language, Lang::ALL[0].code());
+}
+
+pub(super) fn check_the_list_ends_the_wait_for_a_key(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    let before = panel.config.clone();
+    click(&mut panel, Control::Key(Action::Save));
+    assert!(panel.captures_keys());
+    assert_eq!(click(&mut panel, Control::Languages), []);
+    assert!(!panel.captures_keys() && lists_languages(&panel));
+    assert_eq!(panel.config, before, "the key stays as it was");
+    // Esc closes the list now, and is no answer to the wait.
+    assert_eq!(strike(&mut panel, Key::Escape), []);
+    assert!(!lists_languages(&panel) && panel.config == before);
+}
+
+pub(super) fn check_the_list_leaves_the_phrase(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    click(&mut panel, Control::More);
+    click(&mut panel, Control::Voice(true));
+    let phrase = Spoken::Recording(Step::Speak { take: 1 });
+    panel.set_phrase(phrase.clone());
+    assert_eq!(click(&mut panel, Control::Languages), []);
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)], "and no word to stop");
+    assert!(panel.more && panel.phrase == phrase);
+}
+
+pub(super) fn check_the_keyboard_in_the_list_of_languages(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    panel.focus = Some(Stop::Language);
+    assert_eq!(strike(&mut panel, Key::Enter), []);
+    assert!(lists_languages(&panel));
+    assert_eq!(strike(&mut panel, Key::Up), [], "nothing is above the first");
+    assert_eq!(strike(&mut panel, Key::Down), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!(panel.config.language, Lang::ALL[0].code());
+    assert!(lists_languages(&panel) && panel.focus == Some(Stop::Language), "it stays open");
+    assert_eq!(strike(&mut panel, Key::Up), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!(panel.config.language, "system");
+    assert_eq!(strike(&mut panel, Key::Escape), [], "closes the list, not the panel");
+    assert!(!lists_languages(&panel));
+    assert_eq!(strike(&mut panel, Key::Escape), [Effect::Close]);
+}
+
+pub(super) fn check_only_one_list_is_open(daemon: Daemon) {
+    let Daemon::Running(mut info) = daemon else { unreachable!() };
+    info.record = Some("always".to_string());
+    info.displays = ["1234", "5678"].map(|name| Display { name: name.to_string(), label: name.to_string() }).to_vec();
+    let mut panel = over(Daemon::Running(info), Lang::En);
+    let open = |panel: &Panel| (panel.scene.hit_of(Control::Display(0)).is_some(), lists_languages(panel));
+    // The button of the other list changes over to it at once.
+    for (button, expected) in [(Stop::Display, (true, false)), (Stop::Language, (false, true)), (Stop::Display, (true, false)), (Stop::Display, (false, false))] {
+        assert_eq!(click_stop(&mut panel, button), []);
+        assert_eq!(open(&panel), expected, "{button:?}");
     }
 }
 

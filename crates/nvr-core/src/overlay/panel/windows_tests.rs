@@ -187,6 +187,14 @@ fn the_english_panel_is_painted_as_before() {
     check_prints(walks(Texts::of(Lang::En), &Config::default(), running), &PRINTS);
 }
 
+/// The print of the two pages with the icon for the languages.
+const ICON_PRINTS: [(&str, u64, u64); 2] = [("recording", 0x9f69_278e_71c0_9ecb, 0xead9_248b_21eb_47c3), ("more", 0x1a25_c7bd_cc2e_5ffc, 0x0686_0c40_cdf2_1a94)];
+
+#[test]
+fn the_icon_is_painted_as_agreed() {
+    check_icon_prints(walks(Texts::of(Lang::En), &Config::default(), running), &ICON_PRINTS);
+}
+
 #[test]
 fn nothing_in_the_panel_is_written_in_code() {
     check_words_of_walks(quiet);
@@ -195,6 +203,71 @@ fn nothing_in_the_panel_is_written_in_code() {
 #[test]
 fn nothing_that_the_panel_shows_at_times_is_written_in_code() {
     check_words_beside_walks(panel_in, quiet);
+}
+
+#[test]
+fn choosing_a_language_changes_the_words_and_writes_the_key() {
+    check_choosing_a_language(running(true));
+}
+
+#[test]
+fn the_list_names_the_system_and_every_language() {
+    check_the_entries_of_the_list(running(true));
+}
+
+#[test]
+fn an_older_daemon_gets_no_language_key() {
+    check_an_older_daemon_and_the_language(running(true));
+}
+
+#[test]
+fn nothing_opens_before_the_daemon_answers() {
+    check_no_list_before_the_daemon_answers(running(true));
+}
+
+#[test]
+fn changing_the_language_keeps_what_waits() {
+    check_the_language_keeps_what_waits(running(true));
+}
+
+#[test]
+fn the_icon_is_on_both_pages() {
+    check_the_icon_is_on_both_pages(running(true));
+}
+
+#[test]
+fn the_list_stays_inside_the_panel() {
+    check_the_list_stays_inside_the_panel(running(true));
+}
+
+#[test]
+fn a_press_beside_the_list_closes_it() {
+    check_a_press_beside_the_list(running(true));
+}
+
+#[test]
+fn with_no_daemon_a_language_can_be_chosen() {
+    check_a_language_with_no_daemon();
+}
+
+#[test]
+fn opening_the_list_ends_the_wait_for_a_key() {
+    check_the_list_ends_the_wait_for_a_key(running(true));
+}
+
+#[test]
+fn the_list_does_not_stop_a_phrase_that_is_recorded() {
+    check_the_list_leaves_the_phrase(running(true));
+}
+
+#[test]
+fn enter_on_the_icon_opens_the_list_and_down_chooses_the_next() {
+    check_the_keyboard_in_the_list_of_languages(running(true));
+}
+
+#[test]
+fn only_one_list_is_open_at_a_time() {
+    check_only_one_list_is_open(running(true));
 }
 
 /// Writes the pictures of the walks, to look at them.
