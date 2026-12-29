@@ -81,9 +81,9 @@ pub enum Face {
     Wordmark,
 }
 
-/// Added to every space, as a share of the font size. Archivo's own space is
-/// so narrow that at the panel's sizes, where letters start on whole pixels,
-/// words run together.
+/// Added to every space, the no-break one too, as a share of the font size.
+/// Archivo's own space is so narrow that at the panel's sizes, where letters
+/// start on whole pixels, words run together.
 const WIDER_SPACE: f32 = 0.08;
 
 /// Whether a line may end at `character`. It may at white space, but not at the
@@ -130,7 +130,7 @@ impl Fonts {
 
     /// How far `character` moves the pen at `size`.
     fn advance(&self, face: Face, size: f32, character: char) -> f32 {
-        let wider = if character == ' ' { WIDER_SPACE * size } else { 0.0 };
+        let wider = if matches!(character, ' ' | '\u{a0}') { WIDER_SPACE * size } else { 0.0 };
         self.face(face).0.metrics(character, size).advance_width + wider
     }
 
@@ -586,6 +586,16 @@ mod tests {
                 assert!(fonts.has(face, &wide[0]));
                 let narrow = fonts.wrap(face, 13.0, &title, fonts.width(face, 13.0, "10:30\u{a0}AM") + 1.0, 2);
                 assert_eq!(narrow, ["Session", "10:30\u{a0}AM"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_no_break_space_is_as_wide_as_a_plain_one() {
+        let fonts = Fonts::new();
+        for face in [Face::Regular, Face::SemiBold] {
+            for size in [13.0, 15.0] {
+                assert_eq!(fonts.width(face, size, "750\u{a0}Mo"), fonts.width(face, size, "750 Mo"), "{face:?} at {size}");
             }
         }
     }
