@@ -1,0 +1,173 @@
+# The words of the settings panel, in Simplified Chinese. How the files work
+# stands at the top of en.toml.
+#
+# The player is addressed with "您", as in the Steam client, and only where a
+# sentence needs it. Buttons are short verbs without it ("关闭").
+#
+# - A clip is a "剪辑", Steam's word, counted with "个". To save one is "保存", and
+#   "保存" is used for nothing else but the settings. A clip that is saved by
+#   mistake is "误存".
+# - To record is "录制", also for one window. The status is "正在录制". What gets
+#   into a video or onto a track is "录进" or "录到".
+# - The buffer is the "缓冲区", and it is "清空" (cleared) or "保留" (kept). "缓存",
+#   as OBS says, would read as the cache that one clears to free space.
+# - The voice phrase is the "口令". It is "录入", as a phone says of a fingerprint,
+#   and never "录制". A take of it is a "遍" ("第 2 遍"), and one that did not count
+#   is "无效". Renver "识别" the phrase (recognises, not hears).
+# - The picked window is the "所选窗口". Its button says "不再录制此窗口", and the
+#   one that ends a recording "停止录制", so that the two cannot be mixed up.
+#   Detecting a window is told by what it does: "自动录制".
+# - A hotkey is a "快捷键", a key of the keyboard a "按键", the input overlay
+#   "按键显示", the daemon the "守护进程", the usual word on Linux. A display is
+#   a "显示器", and what a video shows the "画面".
+# - The track of all other programs is "其他应用", since "后台" names no source.
+#
+# A space stands between Chinese characters and Latin letters or digits, as in
+# the Steam client, and none beside a full-width sign. It is a no-break space
+# between a number and its unit. {length} ends in a Chinese character, so no
+# space follows it. Two characters cannot be held on one line, so the notes are
+# worded so that no last line holds a lone one.
+
+decimal = "."
+
+[text]
+theme_standard = "标准"
+theme_custom = "自定义"
+save_clip_key = "保存剪辑"
+short_clip = "短剪辑"
+panel_key = "打开面板"
+medium_clip = "中剪辑"
+record_key = "开始/停止录制"
+screenshot = "截图"
+records_window = "仅录制游戏窗口"
+records_black_until_window = "游戏窗口出现前，视频为黑屏"
+records_screen = "录制整个屏幕"
+screen_as_no_window = "录制整个屏幕：游戏尚未显示窗口"
+screen_as_unsupported = "录制整个屏幕：当前桌面环境不支持单独录制一个窗口"
+length_secs = "{secs} 秒"
+length_minutes = "{minutes} 分钟"
+length_minutes_secs = "{minutes} 分 {secs} 秒"
+memory_mb = "约占 {n} MB 内存"
+memory_gb = "约占 {n} GB 内存"
+all_the_time = "始终"
+during_games = "玩游戏时"
+track_game = "游戏"
+track_background = "其他应用"
+track_mic = "麦克风"
+set_by_always = "已由 --always 设定"
+restart_daemon_to_change = "重启守护进程后可更改"
+restart_daemon_to_use = "重启守护进程后可用"
+key_reader_missing = "未安装按键显示所需的组件"
+ffmpeg_missing = "缺少 ffmpeg.exe 或 ffprobe.exe"
+start_daemon_to_use = "启动守护进程后可用"
+hyprland_only = "仅支持 Hyprland"
+no_window_to_capture = "没有其他可录制的窗口"
+warn_stops_length = "应用后会清空缓冲区中 {length}的内容，并停止录制，直到有游戏启动。要保留这些内容，请先保存剪辑。"
+warn_stops = "应用后会清空缓冲区，并停止录制，直到有游戏启动。要保留其中的内容，请先保存剪辑。"
+warn_restarts_length = "应用后会清空缓冲区中 {length}的内容，并重新开始录制。要保留这些内容，请先保存剪辑。"
+warn_restarts = "应用后会清空缓冲区，并重新开始录制。要保留其中的内容，请先保存剪辑。"
+warn_mode_waits = "此更改尚未应用。应用时不会清空缓冲区。"
+warn_idle = "这些设置尚未应用。当前没有在录制，因此不会丢失任何内容。"
+idle = "空闲"
+daemon_not_running = "守护进程未运行"
+how_to_start_daemon = "启动命令：nvr daemon。设置会立即保存，并在守护进程启动后生效。"
+recording = "正在录制"
+records_picked_window = "仅录制所选窗口"
+records_black_until_picture = "窗口显示画面前，视频为黑屏"
+close = "关闭"
+report_a_bug = "反馈问题"
+back = "返回"
+more_options = "更多选项"
+system_language = "跟随系统语言"
+copies_left = { other = "还有 {n} 个剪辑待压缩" }
+copies_wait = { other = "{n} 个剪辑将在游戏关闭后压缩" }
+cancel_compressing = "取消压缩"
+apply_and_clear_buffer = "应用并清空缓冲区"
+apply = "应用"
+discard_changes = "放弃更改"
+save_clip = "保存剪辑"
+stop_recording = "停止录制  {time}"
+start_recording = "开始录制"
+esc_cancels_key = "按 Esc 取消，按 Backspace 清除快捷键。"
+esc_drops_changes = "按 Esc 关闭面板并放弃更改。"
+esc_closes = "按 Esc 关闭面板。"
+record = "录制模式"
+display = "显示器"
+choose_a_display = "选择显示器"
+this_window = "此窗口"
+stop_capturing = "不再录制此窗口"
+capture_until_it_closes = "录制到窗口关闭"
+stop_detecting = "取消自动录制"
+detect_next_time = "下次打开时自动录制"
+buffer_length = "缓冲区时长"
+frame_rate = "帧率"
+bitrate_label = "码率"
+bitrate = "{n} Mbps"
+bitrate_now = "当前 {n}"
+codec = "编解码器"
+audio_tracks = "音轨"
+restart_daemon_for_discord = "重启守护进程后，可将 Discord 录到单独的音轨"
+input_overlay = "按键显示"
+off = "关闭"
+on = "开启"
+drag_to_move = "拖动即可调整显示位置。按键只会显示在剪辑中，不会显示在您的屏幕上。"
+overlay_theme = "按键显示主题"
+auto_compress = "自动压缩"
+size_warning = "超过 {secs} 秒的剪辑压缩到 {size} MB，画质可能很糟。"
+copies_after_game = "压缩副本会在您关闭游戏后生成。"
+fit_into = "大小上限"
+megabytes = "{n} MB"
+encode_on = "编码设备"
+gpu_or_cpu = "GPU 更快，还能减轻 CPU 负担，但画质较差。"
+original = "原始剪辑"
+keep = "保留"
+discard = "删除"
+press_keys = "请按快捷键"
+no_key = "未设置"
+short_and_medium = "短/中剪辑时长"
+after_a_clip = "保存剪辑后"
+start_fresh = "清空缓冲区"
+keep_buffer = "保留缓冲区"
+next_clip_starts_after_this = "下一个剪辑会从上一个剪辑的结尾处开始。"
+clips_can_overlap = "前后两个剪辑可能包含部分相同的内容。"
+held_key = "按下的按键"
+its_letter = "按下的按键字母"
+other_keys = "其他按键"
+their_letters = "其他按键字母"
+mouse = "鼠标"
+record_phrase = "录入口令"
+record_a_phrase_to_use = "录入口令后即可使用。"
+record_again = "重新录入"
+phrase_kept_short = "口令已录入，时长 {secs} 秒。口令越长，误存的剪辑越少。"
+phrase_kept = "口令已录入，时长 {secs} 秒。"
+cancel = "取消"
+take_ready = "第 {take} 遍，共 {takes} 遍。请准备。"
+take_refused = "上一遍无效：{why}。"
+take_speak = "第 {take} 遍，共 {takes} 遍。请现在说出口令。"
+phrase_recorded = "口令已录入。"
+notifications = "通知"
+keep_out = "不录进视频"
+let_in = "录进视频"
+notifications_kept_out = "全屏游戏上弹出通知时，通知不会录进视频，但视频画面会短暂定格。"
+notifications_let_in = "全屏游戏上弹出通知时，通知会录进视频，视频画面不会定格。"
+clip_by_voice = "语音保存剪辑"
+say_your_phrase = "说出口令即可保存剪辑。Renver 在录制视频期间会使用麦克风识别口令。"
+experimental = "实验性功能"
+phrase = "语音口令"
+strictness = "识别严格度"
+strict = "严格"
+normal = "标准"
+loose = "宽松"
+strict_or_loose = "选“严格”，误存的剪辑更少；选“宽松”，口令更容易识别成功。"
+goes_into = "按键显示方式"
+the_picture = "合成到视频"
+a_file_of_its_own = "存为单独文件"
+color_turns_on_custom = "选择颜色后会启用“自定义”主题。配置文件中还可以设置其他任意颜色。"
+key_cannot_be_used = "此按键不能用作快捷键。"
+key_needs_a_modifier = "请加上 CTRL、ALT 或 SUPER，或者改用功能键。"
+key_is_save = "{combo} 已是保存剪辑的快捷键。"
+key_is_overlay = "{combo} 已是打开面板的快捷键。"
+key_is_record = "{combo} 已是开始/停止录制的快捷键。"
+key_is_short = "{combo} 已是短剪辑的快捷键。"
+key_is_medium = "{combo} 已是中剪辑的快捷键。"
+key_is_screenshot = "{combo} 已是截图的快捷键。"
