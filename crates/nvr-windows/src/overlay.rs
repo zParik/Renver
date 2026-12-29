@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -23,7 +23,8 @@ use crate::games::{listed, plain};
 use crate::hotkeys::{Action, Clip};
 use crate::keys::Combo;
 use crate::session::{Event, State};
-use crate::{displays, log, shell, tray};
+use crate::{displays, language, log, shell, tray};
+use nvr_core::lang::Lang;
 use nvr_core::overlay::{panel, surface};
 use nvr_core::voice::{self, Dictation, Microphone, Recording, Told};
 use panel::{Daemon, Display, Effect, Info, Panel, Spoken};
@@ -202,7 +203,8 @@ struct Overlay {
 
 impl Overlay {
     fn new(front: Option<Front>, state: State, taken: [bool; Action::COUNT], events: Sender<Event>, news: Receiver<News>, link: Link, takes_keys: Arc<AtomicBool>) -> Self {
-        let panel = Panel::new(state.config.clone());
+        tell_of_unknown_language(&state.config.language);
+        let panel = Panel::with_system(state.config.clone(), language::system());
         let displays = displays::list().into_iter().map(|found| found.display).collect();
         let (recording, microphone, phrase) = (None, crate::voice::capture as Microphone, voice::path());
         let mut overlay =
@@ -376,6 +378,15 @@ impl Overlay {
     }
 }
 
+/// Writes to the log that the config names a language that is not known, once
+/// for each run of Renver: the panel is opened many times in one.
+fn tell_of_unknown_language(language: &str) {
+    static TOLD: Once = Once::new();
+    if language != "system" && Lang::from_code(language).is_none() {
+        TOLD.call_once(|| log!("the language \"{language}\" is not known, so the panel is in English"));
+    }
+}
+
 /// What the panel shows of the session, and the program that "Detect next time"
 /// is about: the picked one, or else the one below the panel, or else the one
 /// that is recorded.
@@ -406,6 +417,8 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; Action::COUNT]) -> (
         status: state.detail.strip_prefix("Recording ").unwrap_or(&state.detail).to_string(),
         keys: Action::ALL.map(|action| key(action, state.config.key(action))),
         clips: true,
+        // The panel and what reads the config file are one program.
+        language: true,
         fps: Some(state.applied.fps),
         bitrate_mbps: Some(state.applied.bitrate_mbps),
         codec: Some(state.applied.codec.clone()),

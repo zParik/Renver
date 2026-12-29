@@ -15,6 +15,7 @@ pub mod explorer;
 pub mod front;
 pub mod games;
 pub mod inputs;
+pub mod language;
 pub mod gpu;
 pub mod libraries;
 pub mod menu;

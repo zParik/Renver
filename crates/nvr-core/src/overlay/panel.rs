@@ -11,7 +11,7 @@ use crate::hotkeys::{Action, Clip};
 use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
-use crate::lang::{Lang, Text, Texts};
+use crate::lang::{self, Lang, Text, Texts};
 use crate::voice::{Phrase, Step, TAKES};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
@@ -451,6 +451,8 @@ pub struct Info {
     /// The daemon can keep notifications out of a fullscreen game or let
     /// them in.
     pub notifications: bool,
+    /// The daemon knows the setting for the language of the panel.
+    pub language: bool,
     /// The daemon knows the phrase that saves a clip.
     pub voice: bool,
     /// Why it does not listen for the phrase although that is on.
@@ -495,6 +497,7 @@ impl Info {
                 Some(("window", value)) => info.window = value.split_once(' ').and_then(|(id, name)| Some((u64::from_str_radix(id, 16).ok()?, name.to_string()))),
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
                 Some(("notifications", _)) => info.notifications = true,
+                Some(("language", _)) => info.language = true,
                 Some(("voice", _)) => info.voice = true,
                 Some(("voice_problem", value)) => info.voice_problem = Some(value.to_string()),
                 _ => {}
@@ -824,6 +827,11 @@ pub struct Panel {
     pub config: Config,
     /// The words that the panel shows.
     texts: &'static Texts,
+    /// The language of the system.
+    system: Lang,
+    /// The language that the settings asked for when the words were last
+    /// taken for them.
+    asked: Lang,
     /// The keys of the input overlay, for its size and colors.
     layout: Layout,
     /// The settings that restart recording, and when to record, as they are
@@ -859,14 +867,24 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// A panel on a system that speaks English.
     pub fn new(config: Config) -> Self {
+        Self::with_system(config, Lang::En)
+    }
+
+    /// A panel on a system whose language is `system`, which it speaks unless
+    /// the settings name another.
+    pub fn with_system(config: Config, system: Lang) -> Self {
+        let asked = lang::chosen(&config.language, system);
         let mut panel = Self {
             // A file that cannot be used is told of by the daemon.
             layout: config.layout().unwrap_or_else(|_| Layout::built_in()),
             applied: config.clone(),
             staged: false,
             config,
-            texts: Texts::of(Lang::En),
+            texts: Texts::of(asked),
+            system,
+            asked,
             fonts: Fonts::new(),
             scene: Scene::default(),
             surface: (0.0, 0.0),
@@ -1041,6 +1059,18 @@ impl Panel {
             Daemon::Running(info) => (!info.compress).then_some(self.texts.get(Text::RestartDaemonToUse)),
             #[cfg(windows)]
             Daemon::Running(info) => (!info.compress).then_some(self.texts.get(Text::FfmpegMissing)),
+            Daemon::Unknown => Some(""),
+            Daemon::NotRunning => None,
+        }
+    }
+
+    /// Why the language cannot be chosen, if it cannot. A daemon from before
+    /// the choice does not read a config file that names it.
+    // Only the tests ask until the panel has its list of languages.
+    #[cfg_attr(any(not(test), windows), allow(dead_code))]
+    fn language_hint(&self) -> Option<&'static str> {
+        match &self.daemon {
+            Daemon::Running(info) => (!info.language).then_some(self.texts.get(Text::RestartDaemonToUse)),
             Daemon::Unknown => Some(""),
             Daemon::NotRunning => None,
         }
@@ -1291,7 +1321,18 @@ impl Panel {
         self.rebuild();
     }
 
+    /// The language of the words that the panel shows.
+    pub fn lang(&self) -> Lang {
+        self.texts.lang()
+    }
+
     fn rebuild(&mut self) {
+        // Only when the settings ask for another language: words that were
+        // given to the panel otherwise stay.
+        let asked = lang::chosen(&self.config.language, self.system);
+        if asked != self.asked {
+            (self.asked, self.texts) = (asked, Texts::of(asked));
+        }
         let scene = self.compose();
         self.stale |= scene != self.scene;
         self.scene = scene;
@@ -2494,7 +2535,7 @@ mod tests {
 
     fn running(recording: bool) -> Daemon {
         Daemon::Running(Info::parse(&format!(
-            "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\nclips=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
+            "state={}\nfilm=\ngame=Hollow Knight Silksong\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nsave=save key ALT+F10: registered with Hyprland\noverlay=overlay key ALT+Z: registered with Hyprland\nrecord=games\nalways=false\nknown_tracks=game,background,mic,discord\ninput_overlay=known\ncompress=known\ncolors=known\nvoice=known\nclips=known\nlanguage=known\ncapture=known\nwindow=5f3a Minecraft 1.12.2\nremembered=false",
             if recording { "recording" } else { "idle" }
         )))
     }
@@ -2528,6 +2569,43 @@ mod tests {
         let lines: String = displays.iter().map(|display| format!("\ndisplay={display}")).collect();
         panel.set_daemon(Daemon::Running(Info::parse(&format!("state=recording\nstatus=recording\nrecord=always\nbuffered=42\nfps=60\nbitrate_mbps=20\ncodec=h264\nmonitor={monitor}{lines}"))));
         panel
+    }
+
+    #[test]
+    fn the_daemon_says_that_it_knows_the_language() {
+        assert!(Info::parse("language=known").language);
+        assert!(!Info::parse("state=idle").language);
+    }
+
+    #[test]
+    fn the_panel_follows_the_system_until_a_language_is_chosen() {
+        let mut panel = Panel::with_system(Config::default(), Lang::De);
+        assert_eq!(panel.lang(), Lang::De);
+        panel.config.language = "en".to_string();
+        panel.rebuild();
+        assert_eq!(panel.lang(), Lang::En);
+        panel.config.language = "system".to_string();
+        panel.rebuild();
+        assert_eq!(panel.lang(), Lang::De);
+        assert_eq!(Panel::with_system(Config { language: "en".to_string(), ..Config::default() }, Lang::De).lang(), Lang::En);
+        assert_eq!(Panel::new(Config::default()).lang(), Lang::En);
+    }
+
+    #[test]
+    fn a_code_nobody_knows_gives_english() {
+        assert_eq!(Panel::with_system(Config { language: "xx".to_string(), ..Config::default() }, Lang::De).lang(), Lang::En);
+    }
+
+    #[test]
+    fn the_language_waits_for_a_daemon_that_knows_it() {
+        let mut panel = Panel::new(Config::default());
+        assert_eq!(panel.language_hint(), Some(""));
+        panel.set_daemon(Daemon::NotRunning);
+        assert_eq!(panel.language_hint(), None);
+        panel.set_daemon(Daemon::Running(Info::default()));
+        assert_eq!(panel.language_hint(), Some(DAEMON_OLD));
+        panel.set_daemon(running(true));
+        assert_eq!(panel.language_hint(), None);
     }
 
     #[test]

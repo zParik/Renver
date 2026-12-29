@@ -204,6 +204,10 @@ pub struct Config {
     /// and the video does not stand still for a moment. Of use only with
     /// `fullscreen_from_screen`.
     pub notifications_in_clips: bool,
+    /// The language of the settings panel: `system` for the one of the
+    /// system, or a code such as `de`. A code that the program does not know
+    /// gives English.
+    pub language: String,
     /// Audio tracks of a clip, in this order. Any of `game`, `background`,
     /// `mic` and `discord`. Empty for clips without sound.
     pub audio_tracks: Vec<Track>,
@@ -379,6 +383,7 @@ impl Default for Config {
             #[cfg(not(windows))]
             fullscreen_from_screen: true,
             notifications_in_clips: false,
+            language: "system".to_string(),
             // The microphone is recorded only when the user asks for it.
             audio_tracks: vec![Track::Game, Track::Background],
             save_key: default_save_key(),
@@ -628,7 +633,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 32] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 33] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -662,6 +667,7 @@ impl Config {
             ("voice_clip", Value::from(self.voice_clip), Scope::InPlace),
             ("voice_clip_strictness", Value::from(self.voice_clip_strictness.key()), Scope::InPlace),
             ("notifications_in_clips", Value::from(self.notifications_in_clips), Scope::InPlace),
+            ("language", Value::from(self.language.as_str()), Scope::InPlace),
         ]
     }
 
@@ -706,6 +712,7 @@ impl Config {
             (expected.compress_encoder, expected.keep_original) = (self.compress_encoder, self.keep_original);
             (expected.voice_clip, expected.voice_clip_strictness) = (self.voice_clip, self.voice_clip_strictness);
             expected.notifications_in_clips = self.notifications_in_clips;
+            expected.language = self.language.clone();
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
@@ -788,6 +795,15 @@ mod tests {
         assert_eq!(written, "# mine\nfps = 30\nclip_clears_buffer = false\nshort_clip_key = \"ALT+F7\"\nshort_clip_secs = 15\nmedium_clip_key = \"ALT+F6\"\nmedium_clip_secs = 90\nscreenshot_key = \"\"\n");
         // A file for a version from before them stays one.
         assert_eq!(config.merged_into("fps = 30\n", Scope::InPlace).unwrap(), "fps = 30\n");
+    }
+
+    #[test]
+    fn the_language_is_written_once_it_is_chosen() {
+        assert_eq!(Config::default().language, "system");
+        assert_eq!(Config::default().merged_into("", Scope::InPlace).unwrap(), "");
+        assert_eq!(Config { language: "de".to_string(), ..Config::default() }.merged_into("", Scope::InPlace).unwrap(), "language = \"de\"\n");
+        assert!(Config::parse("language = \"xx\"").is_ok());
+        assert!(Config::parse("language = 5").is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@
 mod backend;
 mod wayland;
 
+use nvr_core::lang::{self, Lang};
 use nvr_core::overlay::{panel, surface};
 
 use std::io::{Read, Write};
@@ -27,6 +28,7 @@ use surface::{App, Damage, Flow, Frame, Input, Key, KeyPress};
 use crate::config::{Config, Scope};
 use crate::ipc;
 use crate::keys::Mods;
+use crate::log;
 use crate::voice::capture;
 
 /// How often the panel asks the daemon what it is doing.
@@ -130,8 +132,12 @@ impl Overlay {
         let (woken, waker) = pair.map_err(|e| format!("cannot create a socket pair: {e}"))?;
         let (answer, replies) = mpsc::channel();
         let now = Instant::now();
+        if config.language != "system" && Lang::from_code(&config.language).is_none() {
+            log!("the language \"{}\" is not known, so the panel is in English", config.language);
+        }
+        let system = lang::system_from_env(|name| std::env::var(name).ok());
         let mut overlay = Self {
-            panel: Panel::new(config),
+            panel: Panel::with_system(config, system),
             switch,
             replies,
             answer,

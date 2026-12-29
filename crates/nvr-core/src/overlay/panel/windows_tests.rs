@@ -20,6 +20,7 @@ fn info(recording: bool) -> Info {
         compress: true,
         inputs: Some(true),
         colors: true,
+        language: true,
         ..Info::default()
     }
 }
