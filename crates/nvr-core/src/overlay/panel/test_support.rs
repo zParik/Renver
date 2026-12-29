@@ -1266,36 +1266,53 @@ fn stepper_value(panel: &Panel, control: fn(i32) -> Control) -> (&str, f32, f32)
 const CLIP_LENGTHS: [fn(i32) -> Control; 2] = [|by| Control::ClipLength(Clip::Short, by), |by| Control::ClipLength(Clip::Medium, by)];
 
 pub(super) fn check_a_long_value_between_its_buttons_is_set_smaller(panel_in: fn(&'static Texts) -> Panel) {
-    let entries = "length_secs = \"{secs} с\"\nlength_minutes_secs = \"{minutes} мин {secs} с\"";
-    let mut panel = panel_in(Texts::made_up(Lang::Ru, &format!("decimal = \",\"\n[text]\n{entries}\n")));
-    (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (30, 284);
-    panel.rebuild();
-    let (text, size, apart) = stepper_value(&panel, CLIP_LENGTHS[1]);
-    assert_eq!(text, "4 мин 44 с");
-    assert!(size < 14.0 && apart >= APART - SLACK, "{size}, {apart} units from a button");
-    let (text, size, _) = stepper_value(&panel, CLIP_LENGTHS[0]);
-    assert_eq!((text, size), ("30 с", 14.0));
+    let speaking_russian = |minutes_secs: &str| {
+        let entries = format!("length_secs = \"{{secs}} с\"\nlength_minutes_secs = \"{minutes_secs}\"");
+        let mut panel = panel_in(Texts::made_up(Lang::Ru, &format!("decimal = \",\"\n[text]\n{entries}\n")));
+        (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (30, 284);
+        panel.rebuild();
+        panel
+    };
+    // 13 where that is enough, and 12 only where it is not.
+    for (entry, shown, smaller) in [("{minutes} мин {secs} с", "4 мин 44 с", 13.0), ("{minutes} мин. {secs} с", "4 мин. 44 с", 12.0)] {
+        let panel = speaking_russian(entry);
+        let (text, size, apart) = stepper_value(&panel, CLIP_LENGTHS[1]);
+        assert_eq!((text, size), (shown, smaller));
+        assert!(apart >= APART - SLACK, "{text:?}: {apart} units from a button");
+        let (text, size, _) = stepper_value(&panel, CLIP_LENGTHS[0]);
+        assert_eq!((text, size), ("30 с", 14.0));
+    }
 }
 
-/// Every value of every stepper keeps its usual size and its distance from the
-/// buttons, in each language.
-pub(super) fn check_no_value_of_a_language_that_is_in_is_set_smaller(panel_in: fn(&'static Texts) -> Panel) {
+/// Gives `look` every value that each stepper of `panel` can show: its words,
+/// its size, and how far it stays from the nearer button.
+fn every_stepper_value(panel: &mut Panel, mut look: impl FnMut(&str, f32, f32)) {
+    let mut see = |panel: &Panel, control: fn(i32) -> Control| {
+        let (text, size, apart) = stepper_value(panel, control);
+        look(text, size, apart);
+    };
+    for secs in MIN_SECS..=MAX_SECS {
+        (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (secs, secs);
+        panel.rebuild();
+        CLIP_LENGTHS.into_iter().for_each(|control| see(panel, control));
+    }
+    for bitrate in 1..=MAX_BITRATE {
+        panel.config.bitrate_mbps = bitrate;
+        panel.rebuild();
+        see(panel, Control::Bitrate);
+    }
+}
+
+/// The English panel is painted as before, so none of its values gets smaller.
+pub(super) fn check_english_keeps_the_size_of_every_value_between_its_buttons(panel_in: fn(&'static Texts) -> Panel) {
+    every_stepper_value(&mut panel_in(Texts::of(Lang::En)), |text, size, _| assert_eq!(size, 14.0, "{text:?}"));
+}
+
+pub(super) fn check_every_value_keeps_its_distance_from_its_buttons(panel_in: fn(&'static Texts) -> Panel) {
     let look = |lang: Lang| {
-        let mut panel = panel_in(Texts::of(lang));
-        let holds = |panel: &Panel, control: fn(i32) -> Control| {
-            let (text, size, apart) = stepper_value(panel, control);
-            assert!(size == 14.0 && apart >= APART - SLACK, "{}: {text:?} at {size}, {apart} units from a button", lang.code());
-        };
-        for secs in MIN_SECS..=MAX_SECS {
-            (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (secs, secs);
-            panel.rebuild();
-            CLIP_LENGTHS.into_iter().for_each(|control| holds(&panel, control));
-        }
-        for bitrate in 1..=MAX_BITRATE {
-            panel.config.bitrate_mbps = bitrate;
-            panel.rebuild();
-            holds(&panel, Control::Bitrate);
-        }
+        every_stepper_value(&mut panel_in(Texts::of(lang)), |text, size, apart| {
+            assert!([14.0, 13.0, 12.0].contains(&size) && apart >= APART - SLACK, "{}: {text:?} at {size}, {apart} units from a button", lang.code());
+        });
     };
     std::thread::scope(|scope| Lang::ALL.iter().for_each(|lang| drop(scope.spawn(|| look(*lang)))));
 }

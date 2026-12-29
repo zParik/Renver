@@ -3902,8 +3902,13 @@ mod tests {
     }
 
     #[test]
-    fn no_value_of_a_language_that_is_in_is_set_smaller() {
-        check_no_value_of_a_language_that_is_in_is_set_smaller(panel_in);
+    fn english_keeps_the_size_of_every_value_between_its_buttons() {
+        check_english_keeps_the_size_of_every_value_between_its_buttons(panel_in);
+    }
+
+    #[test]
+    fn every_value_keeps_its_distance_from_its_buttons() {
+        check_every_value_keeps_its_distance_from_its_buttons(panel_in);
     }
 
     #[test]
