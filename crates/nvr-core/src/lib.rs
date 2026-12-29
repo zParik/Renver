@@ -9,6 +9,7 @@ pub mod film;
 pub mod hotkeys;
 pub mod inputs;
 pub mod keys;
+pub mod lang;
 #[cfg(windows)]
 pub mod log;
 #[cfg(not(windows))]

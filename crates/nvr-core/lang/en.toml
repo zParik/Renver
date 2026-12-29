@@ -1,0 +1,20 @@
+# The words of the settings panel, in English. Every other language has a file
+# like this one.
+#
+# How to translate:
+# - `decimal` is the sign between whole numbers and their parts, as in 2.5.
+# - Each line under [text] is `name = "text"`. Keep the name, translate the text.
+# - A word in braces, like {n}, is filled in by Renver. Keep it as it is, braces
+#   and all, and put it where your sentence needs it.
+# - A text that counts has one whole sentence for each plural form of the
+#   language: zero, one, two, few, many and other. Write the forms that your
+#   language has, and always `other`.
+# - Never translate Renver, key names (CTRL, ALT, SUPER, F10) or codec names
+#   (H.264, HEVC, AV1).
+
+decimal = "."
+
+[text]
+close = "Close"
+copies_left = { one = "{n} clip left", other = "{n} clips left" }
+memory_gb = "about {n} GB of memory"

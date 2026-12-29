@@ -1,0 +1,627 @@
+//! The languages of the settings panel and their texts. Each language has a
+//! file in `lang/` that is built into the program. Only the panel is
+//! translated.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// The languages, in the order of the list in the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lang {
+    En,
+    Es,
+    De,
+    Fr,
+    PtBr,
+    It,
+    Pl,
+    Tr,
+    Ru,
+    ZhHans,
+    Ja,
+    Ko,
+    Ar,
+}
+
+/// The number of languages, with or without a file.
+const LANGUAGES: usize = Lang::Ar as usize + 1;
+
+/// The file of a language, for those that have one.
+fn source(lang: Lang) -> Option<&'static str> {
+    match lang {
+        Lang::En => Some(include_str!("../lang/en.toml")),
+        _ => None,
+    }
+}
+
+impl Lang {
+    /// The languages that have a file.
+    pub const ALL: &'static [Lang] = &[Lang::En];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Es => "es",
+            Lang::De => "de",
+            Lang::Fr => "fr",
+            Lang::PtBr => "pt-BR",
+            Lang::It => "it",
+            Lang::Pl => "pl",
+            Lang::Tr => "tr",
+            Lang::Ru => "ru",
+            Lang::ZhHans => "zh-Hans",
+            Lang::Ja => "ja",
+            Lang::Ko => "ko",
+            Lang::Ar => "ar",
+        }
+    }
+
+    /// The language with exactly this code, when it has a file.
+    pub fn from_code(code: &str) -> Option<Lang> {
+        Lang::ALL.iter().copied().find(|lang| lang.code() == code)
+    }
+
+    /// The language of a locale such as `de_DE.UTF-8` or `zh-Hans-CN`, when it
+    /// has a file.
+    pub fn from_locale(locale: &str) -> Option<Lang> {
+        language_of(locale).filter(|lang| Lang::ALL.contains(lang))
+    }
+
+    /// Whether the language is written from right to left.
+    pub fn rtl(self) -> bool {
+        self == Lang::Ar
+    }
+
+    /// What the language calls itself.
+    pub fn own_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Es => "Español",
+            Lang::De => "Deutsch",
+            Lang::Fr => "Français",
+            Lang::PtBr => "Português (Brasil)",
+            Lang::It => "Italiano",
+            Lang::Pl => "Polski",
+            Lang::Tr => "Türkçe",
+            Lang::Ru => "Русский",
+            Lang::ZhHans => "简体中文",
+            Lang::Ja => "日本語",
+            Lang::Ko => "한국어",
+            Lang::Ar => "العربية",
+        }
+    }
+}
+
+/// The language that a locale names, with or without a file.
+fn language_of(locale: &str) -> Option<Lang> {
+    // The character set and the variant after it say nothing about the words.
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    let mut parts = locale.split(['_', '-']);
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    Some(match language.as_str() {
+        "en" => Lang::En,
+        "es" => Lang::Es,
+        "de" => Lang::De,
+        "fr" => Lang::Fr,
+        "pt" => Lang::PtBr,
+        "it" => Lang::It,
+        "pl" => Lang::Pl,
+        "tr" => Lang::Tr,
+        "ru" => Lang::Ru,
+        // Traditional characters are not the ones of the Chinese file.
+        "zh" if parts.any(|part| ["HANT", "TW", "HK", "MO"].contains(&part.to_ascii_uppercase().as_str())) => return None,
+        "zh" => Lang::ZhHans,
+        "ja" => Lang::Ja,
+        "ko" => Lang::Ko,
+        "ar" => Lang::Ar,
+        _ => return None,
+    })
+}
+
+/// The plural forms of CLDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Zero,
+    One,
+    Two,
+    Few,
+    Many,
+    Other,
+}
+
+impl Form {
+    /// The form with this name in a file.
+    fn named(name: &str) -> Option<Form> {
+        Some(match name {
+            "zero" => Form::Zero,
+            "one" => Form::One,
+            "two" => Form::Two,
+            "few" => Form::Few,
+            "many" => Form::Many,
+            "other" => Form::Other,
+            _ => return None,
+        })
+    }
+}
+
+/// The form that a whole number takes, by the CLDR rule of the language.
+/// Spanish, French, Italian and Portuguese also have "many" for millions, which
+/// is left out: the panel never counts that far.
+pub fn form(lang: Lang, n: u64) -> Form {
+    let (ten, hundred) = (n % 10, n % 100);
+    // 2, 3, 4, 22, 23, 24 and so on, but not 12, 13, 14.
+    let few = (2..=4).contains(&ten) && !(12..=14).contains(&hundred);
+    match lang {
+        Lang::En | Lang::Es | Lang::De | Lang::It | Lang::Tr if n == 1 => Form::One,
+        Lang::Fr | Lang::PtBr if n <= 1 => Form::One,
+        Lang::En | Lang::Es | Lang::De | Lang::It | Lang::Tr | Lang::Fr | Lang::PtBr => Form::Other,
+        Lang::Pl if n == 1 => Form::One,
+        Lang::Ru if ten == 1 && hundred != 11 => Form::One,
+        Lang::Pl | Lang::Ru if few => Form::Few,
+        Lang::Pl | Lang::Ru => Form::Many,
+        Lang::ZhHans | Lang::Ja | Lang::Ko => Form::Other,
+        Lang::Ar => match (n, hundred) {
+            (0, _) => Form::Zero,
+            (1, _) => Form::One,
+            (2, _) => Form::Two,
+            (_, 3..=10) => Form::Few,
+            (_, 11..=99) => Form::Many,
+            _ => Form::Other,
+        },
+    }
+}
+
+/// The language to show: "system" gives `system`, the code of a language with a
+/// file gives that language, and anything else English.
+pub fn chosen(language: &str, system: Lang) -> Lang {
+    match language {
+        "system" => system,
+        code => Lang::from_code(code).unwrap_or(Lang::En),
+    }
+}
+
+/// The locale for messages: the first of these that is set and not empty.
+fn locale_from_env(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|name| get(name).filter(|value| !value.is_empty()))
+}
+
+/// The language of the system, as its variables say. English when they name
+/// none that has a file.
+pub fn system_from_env(get: impl Fn(&str) -> Option<String>) -> Lang {
+    locale_from_env(get).and_then(|locale| Lang::from_locale(&locale)).unwrap_or(Lang::En)
+}
+
+/// Makes `Text`, with one value for each entry of the files.
+macro_rules! texts {
+    ($($text:ident => $name:literal),* $(,)?) => {
+        /// An entry of the files.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Text {
+            $($text),*
+        }
+
+        impl Text {
+            /// Every entry, in the order of the values.
+            pub const ALL: &'static [Text] = &[$(Text::$text),*];
+
+            /// The name of the entry in the files.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Text::$text => $name),*
+                }
+            }
+        }
+    };
+}
+
+texts! {
+    Close => "close",
+    CopiesLeft => "copies_left",
+    MemoryGb => "memory_gb",
+}
+
+/// A language file as it is written.
+#[derive(Deserialize)]
+struct File {
+    decimal: String,
+    text: BTreeMap<String, Written>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Plain(String),
+    Counted(BTreeMap<String, String>),
+}
+
+/// Reads a file, and refuses one that is not put together as it should be.
+fn parse(source: &str) -> Result<File, String> {
+    let file: File = toml::from_str(source).map_err(|error| error.to_string())?;
+    for (name, entry) in &file.text {
+        let Written::Counted(forms) = entry else { continue };
+        if let Some(form) = forms.keys().find(|form| Form::named(form).is_none()) {
+            return Err(format!("{name} has a form that does not exist: {form}"));
+        }
+        if !forms.contains_key("other") {
+            return Err(format!("{name} has no form `other`"));
+        }
+    }
+    Ok(file)
+}
+
+/// The texts live as long as the program: each file is read only once.
+fn kept(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+#[derive(Clone)]
+enum Entry {
+    Plain(&'static str),
+    /// In the order of `Form`, with `Other` among them.
+    Counted(Vec<(Form, &'static str)>),
+}
+
+impl Entry {
+    fn read(written: Written) -> Entry {
+        match written {
+            Written::Plain(text) => Entry::Plain(kept(text)),
+            Written::Counted(forms) => {
+                let mut forms: Vec<(Form, &'static str)> = forms.into_iter().filter_map(|(name, text)| Some((Form::named(&name)?, kept(text)))).collect();
+                forms.sort_by_key(|&(form, _)| form as usize);
+                Entry::Counted(forms)
+            }
+        }
+    }
+
+    /// The text for this form, or the one for `Other` when it is missing.
+    fn form(&self, wanted: Form) -> &'static str {
+        match self {
+            Entry::Plain(text) => text,
+            Entry::Counted(forms) => {
+                let find = |wanted| forms.iter().find(|&&(form, _)| form == wanted);
+                find(wanted).or_else(|| find(Form::Other)).map_or("", |&(_, text)| text)
+            }
+        }
+    }
+}
+
+/// The texts of one language.
+pub struct Texts {
+    lang: Lang,
+    decimal: &'static str,
+    /// In the order of `Text::ALL`.
+    entries: Vec<Entry>,
+}
+
+impl Texts {
+    /// The texts of a language, read when they are first asked for. An entry
+    /// that its file lacks is the English one, and so is every entry of a
+    /// language that has no file.
+    pub fn of(lang: Lang) -> &'static Texts {
+        static READ: [OnceLock<Texts>; LANGUAGES] = [const { OnceLock::new() }; LANGUAGES];
+        READ[lang as usize].get_or_init(|| {
+            if lang == Lang::En {
+                // It is built in and tested, so it can only be broken in a
+                // build that nobody tested.
+                return Texts::read(lang, source(lang), None).unwrap_or_else(|error| panic!("the English texts are broken: {error}"));
+            }
+            let english = Texts::of(Lang::En);
+            // A broken translation must not keep the panel from opening.
+            Texts::read(lang, source(lang), Some(english)).unwrap_or_else(|_| english.in_place_of(lang))
+        })
+    }
+
+    /// These texts, for a language that has none of its own.
+    fn in_place_of(&self, lang: Lang) -> Texts {
+        Texts { lang, decimal: self.decimal, entries: self.entries.clone() }
+    }
+
+    /// Reads the file of a language. What it lacks is taken from `english`,
+    /// which only English itself does without.
+    fn read(lang: Lang, source: Option<&str>, english: Option<&Texts>) -> Result<Texts, String> {
+        let Some(source) = source else {
+            return english.map(|english| english.in_place_of(lang)).ok_or_else(|| "there is no file".to_string());
+        };
+        let mut file = parse(source)?;
+        let entries = Text::ALL
+            .iter()
+            .map(|&text| match file.text.remove(text.name()) {
+                Some(written) => Ok(Entry::read(written)),
+                None => english.map(|english| english.entries[text as usize].clone()).ok_or_else(|| format!("{} is missing", text.name())),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Texts { lang, decimal: kept(file.decimal), entries })
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    /// The text of an entry; of one that counts, the form `other`.
+    pub fn get(&self, text: Text) -> &'static str {
+        self.entries[text as usize].form(Form::Other)
+    }
+
+    /// The text with each `{name}` replaced by its value.
+    pub fn fill(&self, text: Text, values: &[(&str, &str)]) -> String {
+        filled(self.get(text), values)
+    }
+
+    /// Every form of an entry; one for an entry that does not count.
+    pub fn forms(&self, text: Text) -> Vec<&'static str> {
+        match &self.entries[text as usize] {
+            Entry::Plain(text) => vec![text],
+            Entry::Counted(forms) => forms.iter().map(|&(_, text)| text).collect(),
+        }
+    }
+
+    /// The sentence for `n` things, with `{n}` and the other values filled in.
+    pub fn count(&self, text: Text, n: u64, values: &[(&str, &str)]) -> String {
+        let number = n.to_string();
+        let mut all = vec![("n", number.as_str())];
+        all.extend_from_slice(values);
+        filled(self.entries[text as usize].form(form(self.lang, n)), &all)
+    }
+
+    /// A number with so many places, with the decimal sign of the language.
+    pub fn number(&self, value: f32, places: usize) -> String {
+        format!("{value:.places$}").replace('.', self.decimal)
+    }
+
+    /// English with every letter turned into x, so that a text which does not
+    /// come from here shows. The widths stay close to the English ones.
+    #[cfg(test)]
+    pub fn pseudo() -> &'static Texts {
+        static PSEUDO: OnceLock<Texts> = OnceLock::new();
+        PSEUDO.get_or_init(|| {
+            let english = Texts::of(Lang::En);
+            let turned = |text: &str| kept(pseudo_of(text));
+            let entries = english
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Plain(text) => Entry::Plain(turned(text)),
+                    Entry::Counted(forms) => Entry::Counted(forms.iter().map(|&(form, text)| (form, turned(text))).collect()),
+                })
+                .collect();
+            Texts { lang: Lang::En, decimal: english.decimal, entries }
+        })
+    }
+}
+
+/// `text` with each `{name}` that has a value replaced by it. A value is put in
+/// as it is, whatever braces it holds.
+fn filled(text: &str, values: &[(&str, &str)]) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        result.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let found = values.iter().find(|(name, _)| rest[1..].strip_prefix(name).is_some_and(|after| after.starts_with('}')));
+        match found {
+            Some((name, value)) => {
+                result.push_str(value);
+                rest = &rest[name.len() + 2..];
+            }
+            None => {
+                result.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+/// `text` with x for each letter and X for each capital, outside of `{...}`.
+#[cfg(test)]
+fn pseudo_of(text: &str) -> String {
+    let mut inside = false;
+    text.chars()
+        .map(|letter| {
+            inside = (inside || letter == '{') && letter != '}';
+            match letter {
+                _ if inside || !letter.is_alphabetic() => letter,
+                _ if letter.is_uppercase() => 'X',
+                _ => 'x',
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Every language, with or without a file.
+    const EVERY: [Lang; 13] = [Lang::En, Lang::Es, Lang::De, Lang::Fr, Lang::PtBr, Lang::It, Lang::Pl, Lang::Tr, Lang::Ru, Lang::ZhHans, Lang::Ja, Lang::Ko, Lang::Ar];
+
+    fn file(lang: Lang) -> File {
+        parse(source(lang).unwrap_or_else(|| panic!("{lang:?} has no file"))).unwrap_or_else(|error| panic!("{lang:?}: {error}"))
+    }
+
+    fn written(entry: &Written) -> Vec<&str> {
+        match entry {
+            Written::Plain(text) => vec![text],
+            Written::Counted(forms) => forms.values().map(String::as_str).collect(),
+        }
+    }
+
+    /// The `{...}` of a text.
+    fn places(text: &str) -> BTreeSet<&str> {
+        text.split('{').skip(1).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn locales_name_their_language() {
+        for (locale, lang) in [("de_DE.UTF-8", Some(Lang::De)), ("de-CH", Some(Lang::De)), ("pt_PT.UTF-8", Some(Lang::PtBr)), ("zh_CN.UTF-8", Some(Lang::ZhHans)),
+            ("zh-Hans-CN", Some(Lang::ZhHans)), ("zh_TW.UTF-8", None), ("zh_HK", None), ("zh-Hant", None), ("AR_eg", Some(Lang::Ar)), ("ja_JP.eucJP", Some(Lang::Ja)),
+            ("de_DE.UTF-8@euro", Some(Lang::De)), ("sr_RS@latin", None), ("nb_NO", None), ("C", None), ("POSIX", None), ("", None), ("en_US.UTF-8", Some(Lang::En))] {
+            // What the locale means, also for a language that has no file yet.
+            assert_eq!(language_of(locale), lang, "{locale}");
+            assert_eq!(Lang::from_locale(locale), lang.filter(|lang| Lang::ALL.contains(lang)), "{locale}");
+        }
+    }
+
+    #[test]
+    fn numbers_take_the_form_of_their_language() {
+        use Form::*;
+        for (lang, n, expected) in [(Lang::En, 1, One), (Lang::En, 0, Other), (Lang::Fr, 0, One), (Lang::Fr, 2, Other), (Lang::PtBr, 1, One), (Lang::ZhHans, 1, Other),
+            (Lang::Ru, 1, One), (Lang::Ru, 21, One), (Lang::Ru, 11, Many), (Lang::Ru, 2, Few), (Lang::Ru, 22, Few), (Lang::Ru, 12, Many), (Lang::Ru, 5, Many), (Lang::Ru, 0, Many),
+            (Lang::Pl, 1, One), (Lang::Pl, 21, Many), (Lang::Pl, 22, Few), (Lang::Pl, 12, Many),
+            (Lang::Ar, 0, Zero), (Lang::Ar, 1, One), (Lang::Ar, 2, Two), (Lang::Ar, 3, Few), (Lang::Ar, 10, Few), (Lang::Ar, 11, Many), (Lang::Ar, 99, Many), (Lang::Ar, 100, Other), (Lang::Ar, 103, Few)] {
+            assert_eq!(form(lang, n), expected, "{lang:?} {n}");
+        }
+    }
+
+    #[test]
+    fn codes_name_only_languages_that_have_a_file() {
+        for lang in EVERY {
+            assert_eq!(Lang::from_code(lang.code()), Some(lang).filter(|lang| Lang::ALL.contains(lang)), "{lang:?}");
+            assert_eq!(source(lang).is_some(), Lang::ALL.contains(&lang), "{lang:?}");
+            assert_eq!(lang.rtl(), lang == Lang::Ar, "{lang:?}");
+        }
+        assert_eq!(Lang::from_code("EN"), None);
+        assert_eq!(Lang::from_code("en_US"), None);
+    }
+
+    #[test]
+    fn the_english_file_has_exactly_the_entries_that_code_names() {
+        let named: BTreeSet<&str> = Text::ALL.iter().map(|text| text.name()).collect();
+        let written: BTreeSet<String> = file(Lang::En).text.into_keys().collect();
+        assert_eq!(written.iter().map(String::as_str).collect::<BTreeSet<_>>(), named);
+    }
+
+    #[test]
+    fn every_language_has_every_entry_with_the_same_places() {
+        let english = file(Lang::En).text;
+        for &lang in Lang::ALL {
+            let theirs: BTreeMap<String, Written> = file(lang).text;
+            assert_eq!(theirs.keys().collect::<Vec<_>>(), english.keys().collect::<Vec<_>>(), "{lang:?}");
+            for (name, entry) in &english {
+                let expected: BTreeSet<&str> = written(entry).into_iter().flat_map(places).collect();
+                for form in written(&theirs[name]) {
+                    assert_eq!(places(form), expected, "{lang:?} {name}: {form}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_count_has_a_whole_sentence() {
+        let english = file(Lang::En).text;
+        for &lang in Lang::ALL {
+            let texts = Texts::of(lang);
+            for &text in Text::ALL {
+                let Written::Counted(forms) = &english[text.name()] else { continue };
+                let values: Vec<(&str, &str)> = forms.values().flat_map(|form| places(form)).map(|name| (name, "x")).collect();
+                for n in 0..=120 {
+                    let sentence = texts.count(text, n, &values);
+                    assert!(!sentence.is_empty() && !sentence.contains('{'), "{lang:?} {} {n}: {sentence}", text.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_english_texts_are_the_ones_of_the_panel() {
+        let english = Texts::of(Lang::En);
+        assert_eq!(english.lang(), Lang::En);
+        assert_eq!(english.get(Text::Close), "Close");
+        assert_eq!(english.count(Text::CopiesLeft, 1, &[]), "1 clip left");
+        assert_eq!(english.count(Text::CopiesLeft, 3, &[]), "3 clips left");
+        assert_eq!(english.fill(Text::MemoryGb, &[("n", &english.number(1.5, 1))]), "about 1.5 GB of memory");
+        assert_eq!(english.forms(Text::Close), ["Close"]);
+        assert_eq!(english.forms(Text::CopiesLeft), ["{n} clip left", "{n} clips left"]);
+        assert!(std::ptr::eq(english, Texts::of(Lang::En)));
+    }
+
+    #[test]
+    fn fill_puts_values_in_their_places() {
+        assert_eq!(filled("{a} and {b}, {a}", &[("a", "1"), ("b", "2")]), "1 and 2, 1");
+        // A place without a value stays, and a value without a place is ignored.
+        assert_eq!(filled("{name} is here", &[("other", "x")]), "{name} is here");
+        // A value is never read for places: the name of a game may hold braces.
+        assert_eq!(filled("{a} {b}", &[("a", "{b}"), ("b", "2")]), "{b} 2");
+        assert_eq!(filled("a { b {c} {", &[("c", "3")]), "a { b 3 {");
+        assert_eq!(Texts::of(Lang::En).fill(Text::MemoryGb, &[("m", "2")]), "about {n} GB of memory");
+        // The number of a count is the one that was counted.
+        assert_eq!(Texts::of(Lang::En).count(Text::CopiesLeft, 2, &[("n", "7")]), "2 clips left");
+    }
+
+    #[test]
+    fn what_a_language_lacks_is_english() {
+        let source = "decimal = \",\"\n[text]\nclose = \"Zu\"\n";
+        let german = Texts::read(Lang::De, Some(source), Some(Texts::of(Lang::En))).unwrap();
+        assert_eq!(german.lang(), Lang::De);
+        assert_eq!(german.get(Text::Close), "Zu");
+        assert_eq!(german.count(Text::CopiesLeft, 1, &[]), "1 clip left");
+        assert_eq!(german.get(Text::MemoryGb), "about {n} GB of memory");
+        assert_eq!(german.number(2.5, 1), "2,5");
+        assert_eq!(german.number(2.0, 0), "2");
+
+        for lang in EVERY.into_iter().filter(|lang| !Lang::ALL.contains(lang)) {
+            let texts = Texts::of(lang);
+            assert_eq!(texts.lang(), lang);
+            for &text in Text::ALL {
+                assert_eq!(texts.forms(text), Texts::of(Lang::En).forms(text), "{lang:?}");
+            }
+            assert_eq!(texts.number(2.5, 1), "2.5");
+        }
+    }
+
+    #[test]
+    fn a_form_that_is_missing_is_the_other_one() {
+        let source = "decimal = \".\"\n[text]\ncopies_left = { other = \"{n} left\" }\n";
+        let texts = Texts::read(Lang::Ru, Some(source), Some(Texts::of(Lang::En))).unwrap();
+        assert_eq!(texts.count(Text::CopiesLeft, 1, &[]), "1 left");
+        assert_eq!(texts.get(Text::CopiesLeft), "{n} left");
+    }
+
+    #[test]
+    fn a_broken_file_is_refused() {
+        for source in [
+            "[text",
+            "[text]\n",
+            "decimal = \".\"\n[text]\nclose = 1\n",
+            "decimal = \".\"\n[text]\ncopies_left = { one = \"a\" }\n",
+            "decimal = \".\"\n[text]\ncopies_left = { onne = \"a\", other = \"b\" }\n",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+        // English has nothing to fall back on.
+        assert!(Texts::read(Lang::En, Some("decimal = \".\"\n[text]\nclose = \"Close\"\n"), None).is_err());
+    }
+
+    #[test]
+    fn chosen_follows_the_system_or_the_code() {
+        assert_eq!(chosen("system", Lang::De), Lang::De);
+        assert_eq!(chosen("system", Lang::En), Lang::En);
+        assert_eq!(chosen("en", Lang::De), Lang::En);
+        assert_eq!(chosen("xx", Lang::De), Lang::En);
+        assert_eq!(chosen("", Lang::De), Lang::En);
+    }
+
+    #[test]
+    fn the_system_is_asked_in_the_order_of_the_variables() {
+        let asked = |set: &[(&str, &str)]| locale_from_env(|name| set.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string()));
+        assert_eq!(asked(&[("LANG", "a"), ("LC_MESSAGES", "b"), ("LC_ALL", "c")]).as_deref(), Some("c"));
+        assert_eq!(asked(&[("LANG", "a"), ("LC_MESSAGES", "b")]).as_deref(), Some("b"));
+        assert_eq!(asked(&[("LANG", "a"), ("LC_MESSAGES", ""), ("LC_ALL", "")]).as_deref(), Some("a"));
+        assert_eq!(asked(&[("LANG", "")]), None);
+        assert_eq!(asked(&[]), None);
+        assert_eq!(system_from_env(|_| None), Lang::En);
+        assert_eq!(system_from_env(|_| Some("C".to_string())), Lang::En);
+    }
+
+    #[test]
+    fn pseudo_texts_keep_places_and_everything_but_letters() {
+        assert_eq!(pseudo_of("Save {n} clips, über 2.5 GB!"), "Xxxx {n} xxxxx, xxxx 2.5 XX!");
+        let pseudo = Texts::pseudo();
+        assert_eq!(pseudo.get(Text::Close), "Xxxxx");
+        assert_eq!(pseudo.count(Text::CopiesLeft, 2, &[]), "2 xxxxx xxxx");
+        assert_eq!(pseudo.fill(Text::MemoryGb, &[("n", "3")]), "xxxxx 3 XX xx xxxxxx");
+    }
+}
