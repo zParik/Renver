@@ -2,6 +2,7 @@
 
 use super::super::canvas::may_end_a_line;
 use super::*;
+use std::collections::HashSet;
 
 /// The surface position of the middle of a control.
 pub(super) fn middle(panel: &Panel, control: Control) -> (f32, f32) {
@@ -1292,11 +1293,7 @@ pub(super) fn check_the_pictures_are_named(made: impl Fn(&'static Texts) -> Vec<
 /// of the language with the code `only`. `made` gives the walks in the words of
 /// the texts that it is given.
 pub(super) fn write_pictures(folder: &std::path::Path, only: Option<&str>, made: impl Fn(&'static Texts) -> Vec<(&'static str, Panel)>) -> Result<(), String> {
-    let languages: Vec<Lang> = Lang::ALL.iter().copied().filter(|lang| only.is_none_or(|code| lang.code() == code)).collect();
-    if languages.is_empty() {
-        let codes: Vec<&str> = Lang::ALL.iter().map(|lang| lang.code()).collect();
-        return Err(format!("\"{}\" is no language; there are: {}", only.unwrap_or_default(), codes.join(", ")));
-    }
+    let languages = chosen(only)?;
     std::fs::create_dir_all(folder).unwrap();
     for lang in languages {
         for (name, mut panel) in made(Texts::of(lang)) {
@@ -1307,4 +1304,171 @@ pub(super) fn write_pictures(folder: &std::path::Path, only: Option<&str>, made:
         }
     }
     Ok(())
+}
+
+/// Every language, or the one with the code `only`.
+fn chosen(only: Option<&str>) -> Result<Vec<Lang>, String> {
+    let languages: Vec<Lang> = Lang::ALL.iter().copied().filter(|lang| only.is_none_or(|code| lang.code() == code)).collect();
+    if languages.is_empty() {
+        let codes: Vec<&str> = Lang::ALL.iter().map(|lang| lang.code()).collect();
+        return Err(format!("\"{}\" is no language; there are: {}", only.unwrap_or_default(), codes.join(", ")));
+    }
+    Ok(languages)
+}
+
+/// A state beside the walks that draws a text that no picture before it drew.
+pub(super) struct StatePicture {
+    /// Its place among all the states beside the walks, counted from 1.
+    number: usize,
+    name: String,
+    panel: Panel,
+    /// The texts that it is the first to show.
+    texts: Vec<String>,
+}
+
+impl StatePicture {
+    fn file_name(&self, code: &str) -> String {
+        let name: String = self.name.chars().filter(|character| character.is_ascii_alphanumeric() || " -_".contains(*character)).collect();
+        format!("{code}-{:03}-{name}.png", self.number)
+    }
+}
+
+/// The states beside the walks to look at, in the words of `texts`, after the
+/// pictures of `walks`.
+fn state_pictures(texts: &'static Texts, walks: &[(&str, Panel)], panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) -> Vec<StatePicture> {
+    let mut drawn: HashSet<String> = walks.iter().flat_map(|(_, panel)| placed_texts(panel)).map(|(text, _)| text.to_string()).collect();
+    let (mut number, mut pictures) = (0, Vec::new());
+    beside_walks(panel_in, quiet, &mut |name, made, _| {
+        number += 1;
+        let panel = made(texts);
+        let new: Vec<String> = placed_texts(&panel).into_iter().filter(|(text, _)| drawn.insert(text.to_string())).map(|(text, _)| text.to_string()).collect();
+        if !new.is_empty() {
+            pictures.push(StatePicture { number, name: name.to_string(), panel, texts: new });
+        }
+    });
+    pictures
+}
+
+/// A line for each picture: its file, and the texts that it is the first to show.
+fn index_of(code: &str, pictures: &[StatePicture]) -> String {
+    let line = |picture: &StatePicture| {
+        let texts: Vec<String> = picture.texts.iter().map(|text| format!("\"{text}\"")).collect();
+        format!("{}\t{}\n", picture.file_name(code), texts.join("  "))
+    };
+    pictures.iter().map(line).collect()
+}
+
+/// Around the panel in the picture of a state.
+const BORDER: f32 = 16.0;
+
+/// The part of a surface that the picture of a state keeps, at a scale of 1.0:
+/// left, top, right and bottom.
+fn cut_to_panel(panel: &Panel) -> [usize; 4] {
+    let (fit, origin) = panel.placement();
+    let from = |at: f32| (at - BORDER).floor().max(0.0) as usize;
+    let to = |at: f32, most: f32| (at + BORDER).ceil().min(most) as usize;
+    [from(origin.0), from(origin.1), to(origin.0 + WIDTH * fit, panel.surface.0), to(origin.1 + panel.scene.height * fit, panel.surface.1)]
+}
+
+/// Writes `pictures` and the index of them into `folder`.
+fn write_states(folder: &std::path::Path, code: &str, pictures: &mut [StatePicture]) {
+    std::fs::create_dir_all(folder).unwrap();
+    for picture in pictures.iter_mut() {
+        let file = picture.file_name(code);
+        let [left, top, right, bottom] = cut_to_panel(&picture.panel);
+        let (width, height, pixels, _) = painted(&mut picture.panel, 1.0);
+        // The stand-in for a game is that of the whole surface, as in the walks.
+        let colours: Vec<[u8; 3]> = over_game(width, height, &pixels).collect();
+        let pixels = colours.chunks(width).take(bottom).skip(top).flat_map(|row| &row[left..right]).flat_map(|&[red, green, blue]| [red, green, blue, 255]).collect();
+        let cut = crate::png::Picture { width: right - left, height: bottom - top, stride: (right - left) * 4, order: crate::png::Order::Rgba, pixels };
+        crate::png::write(&cut, &folder.join(file)).unwrap();
+    }
+    std::fs::write(folder.join(format!("{code}.txt")), index_of(code, pictures)).unwrap();
+}
+
+/// Writes into `folder`/states what the walks of `write_pictures` leave unseen:
+/// a picture of each state beside them that is the first to draw some text, and
+/// an index to search for a text, for every language or the one with the code
+/// `only`.
+pub(super) fn write_state_pictures(folder: &std::path::Path, only: Option<&str>, made: impl Fn(&'static Texts) -> Vec<(&'static str, Panel)>, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) -> Result<(), String> {
+    for lang in chosen(only)? {
+        let texts = Texts::of(lang);
+        let mut pictures = state_pictures(texts, &made(texts), panel_in, quiet);
+        write_states(&folder.join("states"), lang.code(), &mut pictures);
+    }
+    Ok(())
+}
+
+/// `made` gives the walks in the words of the texts that it is given.
+pub(super) fn check_the_state_pictures(made: impl Fn(&'static Texts) -> Vec<(&'static str, Panel)>, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let mut names = Vec::new();
+    beside_walks(panel_in, quiet, &mut |name, _, _| names.push(name.to_string()));
+
+    let lists = [Lang::En, Lang::De].map(|lang| {
+        let texts = Texts::of(lang);
+        let walked: HashSet<String> = made(texts).iter().flat_map(|(_, panel)| placed_texts(panel)).map(|(text, _)| text.to_string()).collect();
+        let pictures = state_pictures(texts, &made(texts), panel_in, quiet);
+
+        let index = index_of(lang.code(), &pictures);
+        let (mut files, mut listed) = (HashSet::new(), HashSet::new());
+        assert_eq!(index.lines().count(), pictures.len());
+        for (line, picture) in index.lines().zip(&pictures) {
+            let (file, shown) = line.split_once('\t').unwrap();
+            assert_eq!(names[picture.number - 1], picture.name);
+            assert!(file.starts_with(&format!("{}-{:03}-", lang.code(), picture.number)), "{file}");
+            assert!(files.insert(file.to_string()), "{file} is there twice");
+            for text in shown.strip_prefix('"').unwrap().strip_suffix('"').unwrap().split("\"  \"") {
+                assert!(!walked.contains(text), "{file}: a walk shows {text:?}");
+                assert!(listed.insert(text.to_string()), "{file}: {text:?} is listed twice");
+            }
+        }
+        beside_walks(panel_in, quiet, &mut |name, made, _| {
+            for (text, _) in placed_texts(&made(texts)) {
+                assert!(walked.contains(text) || listed.contains(text), "{name}: no picture shows {text:?}");
+            }
+        });
+        pictures
+    });
+    let [english, german] = &lists;
+    for one in english {
+        // Two states can have one name.
+        if names.iter().filter(|name| **name == one.name).count() == 1 {
+            assert!(german.iter().all(|other| other.name != one.name || other.number == one.number), "{}", one.name);
+        }
+    }
+    // A sentence can take more lines than one, which the index names one by one.
+    let [mut english, _] = lists;
+    let all = index_of("en", &english).replace("\"  \"", " ");
+    for sentence in ["Whole screen: this desktop cannot record one window", "Kept out of a fullscreen game. The video stands still for a moment."] {
+        assert!(all.contains(sentence), "{sentence:?} is not in {all}");
+    }
+
+    // Where `TMPDIR` says, on Linux.
+    let folder = std::env::temp_dir().join(format!("renver-states-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let why = write_state_pictures(&folder, Some("xx"), &made, panel_in, quiet).unwrap_err();
+    assert!(why.contains("\"xx\""), "{why}");
+    assert!(!folder.exists(), "nothing is written");
+
+    // Painting every one takes the suite much longer; three show how it is done.
+    let written = &mut english[..3];
+    write_states(&folder, "en", written);
+    let mut found: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    found.sort();
+    let index = std::fs::read_to_string(folder.join("en.txt")).unwrap();
+    assert_eq!(index, index_of("en", written));
+    let mut expected: Vec<String> = index.lines().map(|line| line.split_once('\t').unwrap().0.to_string()).chain(["en.txt".to_string()]).collect();
+    expected.sort();
+    assert_eq!(found, expected);
+    for picture in written.iter() {
+        let data = std::fs::read(folder.join(picture.file_name("en"))).unwrap();
+        // The width and the height stand at the start of the first chunk.
+        let [width, height] = [16, 20].map(|at| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as f32);
+        let (fit, origin) = picture.panel.placement();
+        let [left, top, right, bottom] = cut_to_panel(&picture.panel).map(|at| at as f32);
+        assert_eq!([width, height], [right - left, bottom - top]);
+        assert!(width < 1920.0 && height < 1080.0, "{width} by {height}");
+        assert!(left <= origin.0 && top <= origin.1 && right >= origin.0 + WIDTH * fit && bottom >= origin.1 + picture.panel.scene.height * fit, "{}", picture.name);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }

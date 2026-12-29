@@ -375,7 +375,13 @@ fn the_pictures_are_named_by_language_and_walk() {
     check_the_pictures_are_named(|texts| walks(texts, &Config::default(), running));
 }
 
-/// Writes the pictures of the walks in every language, to look at them.
+#[test]
+fn the_state_pictures_show_what_the_walks_do_not() {
+    check_the_state_pictures(|texts| walks(texts, &Config::default(), running), panel_in, quiet);
+}
+
+/// Writes the pictures of the walks and of the states beside them in every
+/// language, to look at them.
 /// `RENVER_PICTURES_OF` with the code of a language writes that one only.
 #[test]
 #[ignore = "writes pictures"]
@@ -383,4 +389,5 @@ fn pictures() {
     let Some(folder) = std::env::var_os("RENVER_PICTURES") else { return };
     let only = std::env::var_os("RENVER_PICTURES_OF").map(|code| code.to_string_lossy().into_owned());
     write_pictures(std::path::Path::new(&folder), only.as_deref(), |texts| walks(texts, &Config::default(), running)).unwrap_or_else(|why| panic!("{why}"));
+    write_state_pictures(std::path::Path::new(&folder), only.as_deref(), |texts| walks(texts, &Config::default(), running), panel_in, quiet).unwrap_or_else(|why| panic!("{why}"));
 }
