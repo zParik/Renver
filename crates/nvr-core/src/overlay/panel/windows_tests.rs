@@ -291,6 +291,16 @@ fn a_long_word_widens_the_save_button() {
 }
 
 #[test]
+fn a_long_value_between_its_buttons_is_set_smaller() {
+    check_a_long_value_between_its_buttons_is_set_smaller(panel_in);
+}
+
+#[test]
+fn no_value_of_a_language_that_is_in_is_set_smaller() {
+    check_no_value_of_a_language_that_is_in_is_set_smaller(panel_in);
+}
+
+#[test]
 fn the_button_of_a_key_is_as_wide_in_every_language() {
     check_a_key_is_as_wide_in_every_language(quiet);
 }

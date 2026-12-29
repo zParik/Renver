@@ -1943,7 +1943,10 @@ impl Panel {
             }
             sketch.control(control, rect);
         }
-        sketch.centered(Face::SemiBold, 14.0, area, ink, text);
+        // A long value is set smaller, to keep 4 units from each button.
+        let room = area.w - 2.0 * (CONTROL + 4.0);
+        let size = [14.0, 13.0].into_iter().find(|size| sketch.fonts.width(Face::SemiBold, *size, text) <= room).unwrap_or(12.0);
+        sketch.centered(Face::SemiBold, size, area, ink, text);
         sketch.scene.stops.push((stop, area));
     }
 
@@ -3891,6 +3894,16 @@ mod tests {
     #[test]
     fn a_long_word_widens_the_save_button() {
         check_a_long_word_widens_the_save_button(quiet);
+    }
+
+    #[test]
+    fn a_long_value_between_its_buttons_is_set_smaller() {
+        check_a_long_value_between_its_buttons_is_set_smaller(panel_in);
+    }
+
+    #[test]
+    fn no_value_of_a_language_that_is_in_is_set_smaller() {
+        check_no_value_of_a_language_that_is_in_is_set_smaller(panel_in);
     }
 
     #[test]

@@ -1252,6 +1252,54 @@ pub(super) fn check_the_widest_length_is_judged(config: &Config, panel_in: fn(&'
     }
 }
 
+/// The value between the two buttons of `control`: its words, its size, and
+/// how far its letters stay from the nearer button.
+fn stepper_value(panel: &Panel, control: fn(i32) -> Control) -> (&str, f32, f32) {
+    let [less, more] = [-1, 1].map(|by| panel.scene.hit_of(control(by)).unwrap_or_else(|| panic!("{:?} is not shown", control(by))));
+    let sizes = panel.scene.items.iter().filter_map(|item| if let Item::Text { size, .. } = item { Some(*size) } else { None });
+    let between = |rect: &Rect| rect.y < less.bottom() && less.y < rect.bottom() && (less.x..more.right()).contains(&(rect.x + rect.w / 2.0));
+    let ((text, rect), size) = placed_texts(panel).into_iter().zip(sizes).find(|((_, rect), _)| between(rect)).unwrap_or_else(|| panic!("{:?} has no value", control(1)));
+    (text, size, (rect.x - less.right()).min(more.x - rect.right()))
+}
+
+/// The two shorter clips, as the buttons of their lengths name them.
+const CLIP_LENGTHS: [fn(i32) -> Control; 2] = [|by| Control::ClipLength(Clip::Short, by), |by| Control::ClipLength(Clip::Medium, by)];
+
+pub(super) fn check_a_long_value_between_its_buttons_is_set_smaller(panel_in: fn(&'static Texts) -> Panel) {
+    let entries = "length_secs = \"{secs} с\"\nlength_minutes_secs = \"{minutes} мин {secs} с\"";
+    let mut panel = panel_in(Texts::made_up(Lang::Ru, &format!("decimal = \",\"\n[text]\n{entries}\n")));
+    (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (30, 284);
+    panel.rebuild();
+    let (text, size, apart) = stepper_value(&panel, CLIP_LENGTHS[1]);
+    assert_eq!(text, "4 мин 44 с");
+    assert!(size < 14.0 && apart >= APART - SLACK, "{size}, {apart} units from a button");
+    let (text, size, _) = stepper_value(&panel, CLIP_LENGTHS[0]);
+    assert_eq!((text, size), ("30 с", 14.0));
+}
+
+/// Every value of every stepper keeps its usual size and its distance from the
+/// buttons, in each language.
+pub(super) fn check_no_value_of_a_language_that_is_in_is_set_smaller(panel_in: fn(&'static Texts) -> Panel) {
+    let look = |lang: Lang| {
+        let mut panel = panel_in(Texts::of(lang));
+        let holds = |panel: &Panel, control: fn(i32) -> Control| {
+            let (text, size, apart) = stepper_value(panel, control);
+            assert!(size == 14.0 && apart >= APART - SLACK, "{}: {text:?} at {size}, {apart} units from a button", lang.code());
+        };
+        for secs in MIN_SECS..=MAX_SECS {
+            (panel.config.short_clip_secs, panel.config.medium_clip_secs) = (secs, secs);
+            panel.rebuild();
+            CLIP_LENGTHS.into_iter().for_each(|control| holds(&panel, control));
+        }
+        for bitrate in 1..=MAX_BITRATE {
+            panel.config.bitrate_mbps = bitrate;
+            panel.rebuild();
+            holds(&panel, Control::Bitrate);
+        }
+    };
+    std::thread::scope(|scope| Lang::ALL.iter().for_each(|lang| drop(scope.spawn(|| look(*lang)))));
+}
+
 /// Every note at the bottom has to fit beside the wider of the two buttons of a
 /// recording. That is the one that stops it here, and then the one that starts it.
 pub(super) fn check_notes_are_judged_beside_the_wider_button(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
