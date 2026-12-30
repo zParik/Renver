@@ -12,9 +12,10 @@
 #   is a "фраза", and Renver "распознаёт" it (recognises, not hears).
 # - The picked window is the "выбранное окно". Its button says "Не записывать
 #   окно", and the one that ends a recording "Остановить запись", so that the
-#   two cannot be mixed up. "Автозапись" and "Без автозаписи" say whether the
-#   window is recorded by itself, from the next time it opens. The row has no
-#   room to say when, and the word for detecting would not say what follows.
+#   two cannot be mixed up. "Автозапись" lets the window be recorded by
+#   itself from the next time it opens, and "Убрать автозапись" ends that. The
+#   second needs its verb: the noun alone would read as the state of the window.
+#   The row has no room for a verb in both, or to say when.
 # - A hotkey is a "клавиша", a display a "монитор", the overlay an "оверлей".
 #   "Демон" is the usual word on Linux. It is a thing, so it stays "демон" after
 #   "перезапустить".
@@ -103,7 +104,7 @@ choose_a_display = "Выберите монитор"
 this_window = "Это окно"
 stop_capturing = "Не записывать окно"
 capture_until_it_closes = "Записать до закрытия"
-stop_detecting = "Без автозаписи"
+stop_detecting = "Убрать автозапись"
 detect_next_time = "Автозапись"
 buffer_length = "Длина буфера"
 frame_rate = "Частота кадров"
