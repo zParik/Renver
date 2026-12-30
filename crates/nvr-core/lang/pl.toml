@@ -7,7 +7,9 @@
 # "skrót", a key on the keyboard a "klawisz". "Daemon" stays as it is written in
 # the command, with Polish endings. Strict and loose are a low and a high
 # "czułość", the word that players know from microphones. On and off are "Wł."
-# and "Wył.", which have no gender.
+# and "Wył.", which have no gender. The status is "Trwa nagrywanie" whenever the
+# buffer is filled, so the recording that the player starts and stops is the
+# "nagrywanie ręczne", but on the label of its key, which has no room for it.
 #
 # No-break spaces stand between a number and its unit and after words of one
 # letter, which do not end a line in Polish. The form `other` is only for
@@ -71,8 +73,8 @@ apply_and_clear_buffer = "Zastosuj i wyczyść bufor"
 apply = "Zastosuj"
 discard_changes = "Odrzuć zmiany"
 save_clip = "Zapisz klip"
-stop_recording = "Zatrzymaj nagrywanie  {time}"
-start_recording = "Rozpocznij nagrywanie"
+stop_recording = "Zatrzymaj nagrywanie ręczne  {time}"
+start_recording = "Rozpocznij nagrywanie ręczne"
 esc_cancels_key = "Esc anuluje. Backspace usuwa skrót."
 esc_drops_changes = "Esc zamyka ten panel i odrzuca zmiany."
 esc_closes = "Esc zamyka ten panel."
@@ -151,8 +153,8 @@ color_turns_on_custom = "Gdy wybierzesz kolor, włączy się motyw „Własny”
 key_cannot_be_used = "Tego klawisza nie można użyć jako skrótu."
 key_needs_a_modifier = "Dodaj CTRL, ALT lub SUPER albo użyj klawisza funkcyjnego."
 key_is_save = "{combo} jest już skrótem zapisu klipu."
-key_is_overlay = "{combo} jest już skrótem panelu."
-key_is_record = "{combo} jest już skrótem nagrywania."
-key_is_short = "{combo} jest już skrótem krótkiego klipu."
-key_is_medium = "{combo} jest już skrótem średniego klipu."
-key_is_screenshot = "{combo} jest już skrótem zrzutu ekranu."
+key_is_overlay = "{combo} jest już skrótem panelu."
+key_is_record = "{combo} jest już skrótem nagrywania ręcznego."
+key_is_short = "{combo} jest już skrótem krótkiego klipu."
+key_is_medium = "{combo} jest już skrótem średniego klipu."
+key_is_screenshot = "{combo} jest już skrótem zrzutu ekranu."

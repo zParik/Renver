@@ -3,20 +3,22 @@
 #
 # Sentences are polite (です/ます, requests with ください), as in the Steam client.
 # Labels, buttons and the short notes without a full stop end in a noun or a
-# plain verb ("録画を開始", "変更にはデーモンの再起動が必要").
+# plain verb ("手動録画を開始", "変更にはデーモンの再起動が必要").
 #
 # - A clip is a "クリップ", counted with "本". To save one is "保存", and "保存" is
 #   used for nothing else but the settings. A clip that is saved by mistake is a
 #   "誤保存".
 # - To record video is "録画", also for one window. The status is "録画中" or
-#   "録画していません". What gets into the video "映る" (is seen in it).
+#   "録画していません". What gets into the video "映る" (is seen in it). "録画中"
+#   shows whenever the buffer is filled, so the recording that the player starts
+#   and stops is the "手動録画", as in Steam, also on its key.
 # - The buffer is the "バッファ". It is "消去" (cleared) or "残す" (kept), and what is
 #   in it is the "映像". The finished file is the "動画".
 # - The voice phrase is the "フレーズ". It is "録音" (sound only), never "録画". A take
 #   of it is a "回" ("2回目"), and one that did not count is "無効". Renver "認識"
 #   the phrase (recognises, not hears).
 # - The picked window is the "選択したウィンドウ". Its button says "選択を解除", and the
-#   one that ends a recording "録画を停止", so that the two cannot be mixed up. It
+#   one that ends a recording "手動録画を停止", so that the two cannot be mixed up. It
 #   does not promise that the window is never recorded again, since one that is
 #   detected is recorded when it next opens. Detecting is told by what it does:
 #   "自動録画". It is turned on with "次回から" (from the next time on), and turned
@@ -44,7 +46,7 @@ save_clip_key = "クリップ保存"
 short_clip = "短尺クリップ"
 panel_key = "パネルを開く"
 medium_clip = "中尺クリップ"
-record_key = "録画開始/停止"
+record_key = "手動録画"
 screenshot = "スクショ"
 records_window = "ゲームのウィンドウだけを録画"
 records_black_until_window = "ゲームのウィンドウが開くまで黒い画面を録画"
@@ -93,8 +95,8 @@ apply_and_clear_buffer = "適用してバッファを消去"
 apply = "適用"
 discard_changes = "変更を破棄"
 save_clip = "クリップを保存"
-stop_recording = "録画を停止  {time}"
-start_recording = "録画を開始"
+stop_recording = "手動録画を停止  {time}"
+start_recording = "手動録画を開始"
 esc_cancels_key = "Escでキャンセル、Backspaceでホットキーを解除します。"
 esc_drops_changes = "Escで変更を破棄してパネルを閉じます。"
 esc_closes = "Escでパネルを閉じます。"
@@ -174,7 +176,7 @@ key_cannot_be_used = "このキーはホットキーに設定できません。"
 key_needs_a_modifier = "CTRL、ALT、SUPERのいずれかと組み合わせるか、ファンクションキーを使ってください。"
 key_is_save = "{combo}は「クリップ保存」に設定済みです。"
 key_is_overlay = "{combo}は「パネルを開く」に設定済みです。"
-key_is_record = "{combo}は「録画開始/停止」に設定済みです。"
+key_is_record = "{combo}は「手動録画」に設定済みです。"
 key_is_short = "{combo}は「短尺クリップ」に設定済みです。"
 key_is_medium = "{combo}は「中尺クリップ」に設定済みです。"
 key_is_screenshot = "{combo}は「スクショ」に設定済みです。"

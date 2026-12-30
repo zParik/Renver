@@ -8,7 +8,9 @@
 # names the theme first. "O buffer é limpo" would read as "is clean", so the
 # warnings say what applying does. A take of the phrase is an "amostra", as
 # "gravação" is the recording of the game. No-break spaces keep the lines of
-# `drag_to_move` whole.
+# `drag_to_move` whole. The status is "Gravando" whenever the buffer is filled,
+# so the recording that the player starts and stops is the "gravação manual", but
+# on the label of its key, which has no room for it.
 
 decimal = ","
 
@@ -68,8 +70,8 @@ apply_and_clear_buffer = "Aplicar e limpar o buffer"
 apply = "Aplicar"
 discard_changes = "Descartar alterações"
 save_clip = "Salvar clipe"
-stop_recording = "Parar gravação  {time}"
-start_recording = "Iniciar gravação"
+stop_recording = "Parar gravação manual  {time}"
+start_recording = "Iniciar gravação manual"
 esc_cancels_key = "Esc cancela. Backspace remove o atalho."
 esc_drops_changes = "Esc fecha este painel e descarta as alterações."
 esc_closes = "Esc fecha este painel."
@@ -147,9 +149,9 @@ a_file_of_its_own = "Em arquivo separado"
 color_turns_on_custom = "O tema personalizado é ativado quando você escolhe uma cor. O arquivo de configuração também aceita qualquer outra cor."
 key_cannot_be_used = "Essa tecla não pode ser usada como atalho."
 key_needs_a_modifier = "Adicione CTRL, ALT ou SUPER, ou use uma tecla de função."
-key_is_save = "{combo} já é o atalho para salvar clipes."
+key_is_save = "{combo} já é o atalho para salvar clipes."
 key_is_overlay = "{combo} já é o atalho do painel."
-key_is_record = "{combo} já é o atalho para gravar."
+key_is_record = "{combo} já é o atalho da gravação manual."
 key_is_short = "{combo} já é o atalho do clipe curto."
 key_is_medium = "{combo} já é o atalho do clipe médio."
-key_is_screenshot = "{combo} já é o atalho para capturar a tela."
+key_is_screenshot = "{combo} já é o atalho para capturar a tela."

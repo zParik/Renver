@@ -9,13 +9,15 @@
 #   mistake is "误存".
 # - To record is "录制", also for one window. The status is "正在录制"
 #   or "未在录制". What gets into a video or onto a track is "录进" or "录到".
+#   "正在录制" shows whenever the buffer is filled, so the recording that the
+#   player starts and stops is "手动录制", as in Steam, also on its key.
 # - The buffer is the "缓冲区", and it is "清空" (cleared) or "保留" (kept). "缓存",
 #   as OBS says, would read as the cache that one clears to free space.
 # - The voice phrase is the "口令". It is "录入", as a phone says of a fingerprint,
 #   and never "录制". A take of it is a "遍" ("第 2 遍"), and one that did not count
 #   is "无效". Renver "识别" the phrase (recognises, not hears).
 # - The picked window is the "所选窗口". Its button says "取消选择此窗口", and the
-#   one that ends a recording "停止录制", so that the two cannot be mixed up. It
+#   one that ends a recording "停止手动录制", so that the two cannot be mixed up. It
 #   does not say "不再录制", since a window that is detected is recorded again when
 #   it next opens. Detecting is told by what it does: "自动录制". Its two buttons
 #   begin with "以后" (from now on), since they change nothing that runs, and
@@ -41,7 +43,7 @@ save_clip_key = "保存剪辑"
 short_clip = "短剪辑"
 panel_key = "打开面板"
 medium_clip = "中剪辑"
-record_key = "开始/停止录制"
+record_key = "手动录制"
 screenshot = "截图"
 records_window = "仅录制游戏窗口"
 records_black_until_window = "游戏窗口出现前，视频为黑屏"
@@ -90,8 +92,8 @@ apply_and_clear_buffer = "应用并清空缓冲区"
 apply = "应用"
 discard_changes = "放弃更改"
 save_clip = "保存剪辑"
-stop_recording = "停止录制  {time}"
-start_recording = "开始录制"
+stop_recording = "停止手动录制  {time}"
+start_recording = "开始手动录制"
 esc_cancels_key = "按 Esc 取消，按 Backspace 清除快捷键。"
 esc_drops_changes = "按 Esc 关闭面板并放弃更改。"
 esc_closes = "按 Esc 关闭面板。"
@@ -171,7 +173,7 @@ key_cannot_be_used = "此按键不能用作快捷键。"
 key_needs_a_modifier = "请加上 CTRL、ALT 或 SUPER，或者改用功能键。"
 key_is_save = "{combo} 已是保存剪辑的快捷键。"
 key_is_overlay = "{combo} 已是打开面板的快捷键。"
-key_is_record = "{combo} 已是开始/停止录制的快捷键。"
+key_is_record = "{combo} 已是手动录制的快捷键。"
 key_is_short = "{combo} 已是短剪辑的快捷键。"
 key_is_medium = "{combo} 已是中剪辑的快捷键。"
 key_is_screenshot = "{combo} 已是截图的快捷键。"

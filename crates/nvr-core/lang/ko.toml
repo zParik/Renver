@@ -3,21 +3,23 @@
 #
 # Sentences are formal (-습니다, requests with -세요), as in the Steam client, and
 # have no word for "you". Labels, buttons and the short notes without a full
-# stop end in a noun or a noun form ("녹화 시작", "설치되지 않음", "다시 시작 필요").
+# stop end in a noun or a noun form ("수동 녹화 시작", "설치되지 않음", "다시 시작 필요").
 #
 # - A clip is a "클립", counted with "개". To save one is "저장", and "저장" is used
 #   for nothing else but the settings. One that is saved by mistake is "의도치
 #   않은 클립 저장": "잘못 저장" would read as a broken file.
 # - To record video is "녹화", also for one window. The status is "녹화 중" or
 #   "녹화 중이 아님". What a clip or the buffer holds is the "영상", and what is in
-#   it "나오다".
+#   it "나오다". "녹화 중" shows whenever the buffer is filled, so the recording
+#   that the player starts and stops is the "수동 녹화", as in Steam, also on its
+#   key.
 # - The buffer is the "버퍼". It is "비우기" (cleared) or "유지" (kept).
 # - The voice phrase is the "문구". It is "녹음" (sound only), never "녹화". One
 #   take is a "녹음" too, counted with "번" ("3번 중 1번째 녹음"), the last one
 #   "방금 녹음", and one that did not count is "인정되지 않음". Renver "인식" the
 #   phrase (recognises, not hears).
 # - The picked window is the "선택한 창". Its button says "창 선택 해제", and the one
-#   that ends a recording "녹화 중지", so that the two cannot be mixed up. It does
+#   that ends a recording "수동 녹화 중지", so that the two cannot be mixed up. It does
 #   not promise that the window is never recorded again, since one that is
 #   detected is recorded when it next opens. Detecting is told by what it does:
 #   "자동 녹화". It is turned on with "다음부터" (from the next time on), and turned
@@ -49,7 +51,7 @@ save_clip_key = "클립 저장"
 short_clip = "짧은 클립"
 panel_key = "패널 열기"
 medium_clip = "중간 클립"
-record_key = "녹화 시작/중지"
+record_key = "수동 녹화"
 screenshot = "스크린샷"
 records_window = "게임 창만 녹화"
 records_black_until_window = "게임 창이 열릴 때까지 검은 화면으로 녹화"
@@ -98,8 +100,8 @@ apply_and_clear_buffer = "적용하고 버퍼 비우기"
 apply = "적용"
 discard_changes = "변경 사항 취소"
 save_clip = "클립 저장"
-stop_recording = "녹화 중지  {time}"
-start_recording = "녹화 시작"
+stop_recording = "수동 녹화 중지  {time}"
+start_recording = "수동 녹화 시작"
 esc_cancels_key = "Esc 키를 누르면 취소되고, Backspace 키를 누르면 단축키가 해제됩니다."
 esc_drops_changes = "Esc 키를 누르면 변경 사항이 취소되고 패널이 닫힙니다."
 esc_closes = "Esc 키를 누르면 패널이 닫힙니다."
@@ -179,7 +181,7 @@ key_cannot_be_used = "이 키는 단축키로 사용할 수 없습니다."
 key_needs_a_modifier = "CTRL, ALT, SUPER 중 하나와 함께 누르거나 기능 키를 사용하세요."
 key_is_save = "{combo} 키는 이미 클립 저장 단축키입니다."
 key_is_overlay = "{combo} 키는 이미 패널 열기 단축키입니다."
-key_is_record = "{combo} 키는 이미 녹화 시작/중지 단축키입니다."
+key_is_record = "{combo} 키는 이미 수동 녹화 단축키입니다."
 key_is_short = "{combo} 키는 이미 짧은 클립 단축키입니다."
 key_is_medium = "{combo} 키는 이미 중간 클립 단축키입니다."
 key_is_screenshot = "{combo} 키는 이미 스크린샷 단축키입니다."

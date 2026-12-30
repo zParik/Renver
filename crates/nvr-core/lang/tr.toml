@@ -4,7 +4,9 @@
 # The player is addressed with "siz" as in the Steam client, while buttons are
 # short imperatives ("Kapat"). "Kaydetmek" means both to save and to record, so
 # here it is only used for saving. Recording is "kayıt" and "kayda almak".
-# Picking a window to record is "yakalamak", as in OBS.
+# Picking a window to record is "yakalamak", as in OBS. The status is "Kayıt
+# yapılıyor" whenever the buffer is filled, so the recording that the player
+# starts and stops is the "manuel kayıt", as in Steam.
 #
 # No suffix is written on a word in braces, because it would have to follow the
 # sound of a value that is not known. "Daemon" gets no suffix either: players do
@@ -22,7 +24,7 @@ save_clip_key = "Klip kaydet"
 short_clip = "Kısa klip"
 panel_key = "Panel"
 medium_clip = "Orta klip"
-record_key = "Kayıt"
+record_key = "Manuel kayıt"
 screenshot = "Ekran resmi"
 records_window = "Yalnızca oyun penceresi kayda alınıyor"
 records_black_until_window = "Oyun bir pencere açana kadar kayıt siyah kalır"
@@ -71,8 +73,8 @@ apply_and_clear_buffer = "Uygula ve arabelleği temizle"
 apply = "Uygula"
 discard_changes = "Değişiklikleri geri al"
 save_clip = "Klip kaydet"
-stop_recording = "Kaydı durdur  {time}"
-start_recording = "Kaydı başlat"
+stop_recording = "Manuel kaydı durdur  {time}"
+start_recording = "Manuel kaydı başlat"
 esc_cancels_key = "Esc iptal eder. Backspace kısayolu kaldırır."
 esc_drops_changes = "Esc bu paneli kapatır ve değişiklikleri geri alır."
 esc_closes = "Esc bu paneli kapatır."
@@ -152,7 +154,7 @@ key_cannot_be_used = "Bu tuş kısayol olarak kullanılamaz."
 key_needs_a_modifier = "CTRL, ALT veya SUPER ekleyin ya da bir fonksiyon tuşu kullanın."
 key_is_save = "{combo} zaten klip kaydetmek için kullanılıyor."
 key_is_overlay = "{combo} zaten panel için kullanılıyor."
-key_is_record = "{combo} zaten kayıt için kullanılıyor."
+key_is_record = "{combo} zaten manuel kayıt için kullanılıyor."
 key_is_short = "{combo} zaten kısa klip için kullanılıyor."
 key_is_medium = "{combo} zaten orta klip için kullanılıyor."
 key_is_screenshot = "{combo} zaten ekran resmi için kullanılıyor."

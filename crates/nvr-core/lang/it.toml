@@ -7,7 +7,9 @@
 # "Registra solo la finestra", would read as an order, so the lines about what
 # is recorded are passive. "Schermo intero" is only used for a fullscreen game,
 # and the whole screen is "tutto lo schermo". On and off are "Sì" and "No",
-# which have no gender.
+# which have no gender. The status is "In registrazione" whenever the buffer is
+# filled, so the recording that the player starts and stops is the "registrazione
+# manuale", but on the label of its key, which has no room for it.
 #
 # The spaces between a number and its unit are no-break spaces, and so are those
 # that keep the last words of a note on one line.
@@ -70,8 +72,8 @@ apply_and_clear_buffer = "Applica e svuota il buffer"
 apply = "Applica"
 discard_changes = "Annulla modifiche"
 save_clip = "Salva clip"
-stop_recording = "Interrompi registrazione  {time}"
-start_recording = "Avvia registrazione"
+stop_recording = "Interrompi registrazione manuale  {time}"
+start_recording = "Avvia registrazione manuale"
 esc_cancels_key = "Esc annulla. Backspace rimuove la scorciatoia."
 esc_drops_changes = "Esc chiude questo pannello e annulla le modifiche."
 esc_closes = "Esc chiude questo pannello."
@@ -151,7 +153,7 @@ key_cannot_be_used = "Questo tasto non può essere usato come scorciatoia."
 key_needs_a_modifier = "Aggiungi CTRL, ALT o SUPER, oppure usa un tasto funzione."
 key_is_save = "{combo} è già la scorciatoia per salvare una clip."
 key_is_overlay = "{combo} è già la scorciatoia per il pannello."
-key_is_record = "{combo} è già la scorciatoia per registrare."
+key_is_record = "{combo} è già la scorciatoia per la registrazione manuale."
 key_is_short = "{combo} è già la scorciatoia per la clip breve."
 key_is_medium = "{combo} è già la scorciatoia per la clip media."
 key_is_screenshot = "{combo} è già la scorciatoia per lo screenshot."

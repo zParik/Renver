@@ -5,7 +5,10 @@
 # Steam client. "Enregistrer" means both to record and to save, so it is only
 # used for recording here, and a clip is "sauvegardé". Recording a window that
 # the player picks is "filmer", because "capture" is close to "capture d’écran",
-# a screenshot. On and off are "Oui" and "Non", which have no gender.
+# a screenshot. On and off are "Oui" and "Non", which have no gender. The status
+# is "Enregistrement en cours" whenever the buffer is filled, so the recording
+# that the player starts and stops is the "enregistrement manuel", but on the
+# label of its key, which has no room for it.
 #
 # The spaces before : ; ! ?, inside « » and before a unit are no-break spaces.
 
@@ -67,8 +70,8 @@ apply_and_clear_buffer = "Appliquer et vider le tampon"
 apply = "Appliquer"
 discard_changes = "Annuler les changements"
 save_clip = "Sauvegarder un clip"
-stop_recording = "Arrêter l’enregistrement  {time}"
-start_recording = "Démarrer un enregistrement"
+stop_recording = "Arrêter l’enregistrement manuel  {time}"
+start_recording = "Démarrer un enregistrement manuel"
 esc_cancels_key = "Esc annule. Backspace supprime le raccourci."
 esc_drops_changes = "Esc ferme le panneau et annule les changements."
 esc_closes = "Esc ferme le panneau."
@@ -148,7 +151,7 @@ key_cannot_be_used = "Cette touche ne peut pas servir de raccourci."
 key_needs_a_modifier = "Ajoutez CTRL, ALT ou SUPER, ou utilisez une touche de fonction."
 key_is_save = "{combo} est déjà le raccourci pour sauvegarder un clip."
 key_is_overlay = "{combo} est déjà le raccourci du panneau."
-key_is_record = "{combo} est déjà le raccourci d’enregistrement."
+key_is_record = "{combo} est déjà le raccourci d’enregistrement manuel."
 key_is_short = "{combo} est déjà le raccourci des clips courts."
 key_is_medium = "{combo} est déjà le raccourci des clips moyens."
 key_is_screenshot = "{combo} est déjà le raccourci des screenshots."

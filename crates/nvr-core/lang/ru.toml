@@ -6,13 +6,16 @@
 #
 # - A clip is a "клип" and the buffer the "буфер", which is "очистить"
 #   (cleared). "Сохранить" is only used for saving, "записывать" and "запись"
-#   only for recording, also of one window. The status is "Идёт запись".
+#   only for recording, also of one window. The status is "Идёт запись"
+#   whenever the buffer is filled, so the recording that the player starts and
+#   stops is the "ручная запись", but on the label of its key, which has no room
+#   for it. "Начать запись вручную" could mean that only the start is by hand.
 # - A take of the voice phrase is a "дубль", as in a film studio, and never a
 #   "запись". "Попытка" would sound as if one good take were enough. The phrase
 #   is a "фраза", and Renver "распознаёт" it (recognises, not hears).
 # - The picked window is the "выбранное окно". Its button says "Не записывать
-#   окно", and the one that ends a recording "Остановить запись", so that the
-#   two cannot be mixed up. "Автозапись" lets the window be recorded by
+#   окно", and the one that ends a recording "Остановить ручную запись", so that
+#   the two cannot be mixed up. "Автозапись" lets the window be recorded by
 #   itself from the next time it opens, and "Убрать автозапись" ends that. The
 #   second needs its verb: the noun alone would read as the state of the window.
 #   The row has no room for a verb in both, or to say when.
@@ -93,8 +96,8 @@ apply_and_clear_buffer = "Применить и очистить буфер"
 apply = "Применить"
 discard_changes = "Отменить изменения"
 save_clip = "Сохранить клип"
-stop_recording = "Остановить запись  {time}"
-start_recording = "Начать запись"
+stop_recording = "Остановить ручную запись  {time}"
+start_recording = "Начать ручную запись"
 esc_cancels_key = "Esc отменяет ввод. Backspace убирает клавишу."
 esc_drops_changes = "Esc закрывает панель и отменяет изменения."
 esc_closes = "Esc закрывает панель."
@@ -171,10 +174,10 @@ the_picture = "В видео"
 a_file_of_its_own = "В отдельный файл"
 color_turns_on_custom = "Если выбрать цвет, включится тема «Своя». В файле конфигурации можно указать и любой другой цвет."
 key_cannot_be_used = "Эту клавишу нельзя назначить."
-key_needs_a_modifier = "Добавьте CTRL, ALT или SUPER либо выберите функциональную клавишу."
+key_needs_a_modifier = "Добавьте CTRL, ALT или SUPER либо выберите клавишу F1–F12."
 key_is_save = "{combo} уже используется для сохранения клипа."
 key_is_overlay = "{combo} уже используется для панели."
-key_is_record = "{combo} уже используется для записи."
+key_is_record = "{combo} уже используется для ручной записи."
 key_is_short = "{combo} уже используется для короткого клипа."
 key_is_medium = "{combo} уже используется для среднего клипа."
 key_is_screenshot = "{combo} уже используется для скриншота."

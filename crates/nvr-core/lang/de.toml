@@ -4,7 +4,10 @@
 # One German for Germany, Austria and Switzerland, with "Sie" as in the Steam
 # client. A phrase that saves a clip is a "Sprachbefehl", because "Phrase" means
 # empty talk. "Ihr Buchstabe" would read as "your letter", so the letters are
-# the ones "darauf", on the keys.
+# the ones "darauf", on the keys. The status is "Aufnahme läuft" whenever the
+# buffer is filled, so the recording that the player starts and ends is the
+# "manuelle Aufnahme", as in Steam, but on the label of its key, which has no room
+# for it.
 
 decimal = ","
 
@@ -64,8 +67,8 @@ apply_and_clear_buffer = "Übernehmen und Puffer leeren"
 apply = "Übernehmen"
 discard_changes = "Änderungen verwerfen"
 save_clip = "Clip speichern"
-stop_recording = "Aufnahme beenden  {time}"
-start_recording = "Aufnehmen"
+stop_recording = "Manuelle Aufnahme beenden  {time}"
+start_recording = "Manuelle Aufnahme starten"
 esc_cancels_key = "Esc bricht ab. Backspace entfernt den Hotkey."
 esc_drops_changes = "Esc schließt das Panel und verwirft die Änderungen."
 esc_closes = "Esc schließt das Panel."
@@ -142,10 +145,10 @@ the_picture = "Im Bild"
 a_file_of_its_own = "In eigener Datei"
 color_turns_on_custom = "Wenn Sie eine Farbe auswählen, wird das benutzerdefinierte Design aktiviert. In der Konfigurationsdatei ist auch jede andere Farbe möglich."
 key_cannot_be_used = "Diese Taste kann nicht als Hotkey verwendet werden."
-key_needs_a_modifier = "Nehmen Sie CTRL, ALT oder SUPER hinzu oder verwenden Sie eine Funktionstaste."
+key_needs_a_modifier = "Nehmen Sie CTRL, ALT oder SUPER hinzu oder wählen Sie eine Funktionstaste."
 key_is_save = "{combo} ist bereits der Hotkey zum Speichern von Clips."
 key_is_overlay = "{combo} ist bereits der Hotkey für das Panel."
-key_is_record = "{combo} ist bereits der Hotkey für die Aufnahme."
+key_is_record = "{combo} ist bereits der Hotkey für die manuelle Aufnahme."
 key_is_short = "{combo} ist bereits der Hotkey für kurze Clips."
 key_is_medium = "{combo} ist bereits der Hotkey für mittlere Clips."
 key_is_screenshot = "{combo} ist bereits der Hotkey für Screenshots."
