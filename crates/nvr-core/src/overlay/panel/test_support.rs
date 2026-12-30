@@ -2533,6 +2533,71 @@ pub(super) fn check_the_slider_from_the_right(panel_in: fn(&'static Texts) -> Pa
     assert_eq!(panel.config.duration_secs, MIN_SECS);
 }
 
+/// Whether `input` had the scene built again: a mark that is put into the scene
+/// is gone from the new one.
+fn builds(panel: &mut Panel, input: Input) -> bool {
+    let mark = Item::Arrow { x: -1.0, y: -1.0, up: true };
+    panel.scene.items.push(mark.clone());
+    panel.input(input);
+    let kept = panel.scene.items.last() == Some(&mark);
+    if kept {
+        panel.scene.items.pop();
+    }
+    !kept
+}
+
+pub(super) fn check_a_movement_that_changes_nothing_builds_nothing(panel_in: fn(&'static Texts) -> Panel) {
+    for lang in [Lang::En, Lang::Ar] {
+        let mut panel = panel_in(Texts::of(lang));
+        let to = |(x, y): (f32, f32), by: f32| Input::PointerMove { x: x + by, y };
+        let (save, slider) = (middle(&panel, Control::Save), middle(&panel, Control::Length));
+        assert!(builds(&mut panel, to(save, 0.0)), "{lang:?}: onto a control");
+        assert!(!builds(&mut panel, to(save, 3.0)), "{lang:?}: over the same control");
+        // The game beside the panel.
+        assert!(builds(&mut panel, to((1.0, 1.0), 0.0)), "{lang:?}: off a control");
+        assert!(!builds(&mut panel, to((1.0, 1.0), 3.0)), "{lang:?}: over the game");
+        // The very middle lies between two lengths.
+        panel.input(Input::Press { x: slider.0 + 3.0, y: slider.1 });
+        assert!(!builds(&mut panel, to(slider, 4.0)), "{lang:?}: a drag to the same length");
+        assert!(builds(&mut panel, to(slider, 60.0)), "{lang:?}: a drag to another length");
+    }
+}
+
+pub(super) fn check_the_scene_follows_the_pointer(panel_in: fn(&'static Texts) -> Panel) {
+    // Moves over the whole panel and past its edges. Gives back how often that
+    // changed the scene, which has to be the one a new build gives each time.
+    let sweep = |panel: &mut Panel, what: &str| {
+        let (fit, origin) = panel.placement();
+        let (width, height) = (WIDTH * fit, panel.scene.height * fit);
+        (0..30).filter(|step| {
+            let (across, down) = ((step * 7 % 24) as f32 / 23.0, *step as f32 / 29.0);
+            let before = panel.scene.clone();
+            panel.input(Input::PointerMove { x: origin.0 - 10.0 + (width + 20.0) * across, y: origin.1 - 10.0 + (height + 20.0) * down });
+            assert!(panel.scene == panel.compose(), "{what}: step {step}");
+            panel.scene != before
+        }).count()
+    };
+    for lang in [Lang::En, Lang::Ar] {
+        for control in [None, Some(Control::More), Some(Control::Languages)] {
+            let mut panel = panel_in(Texts::of(lang));
+            if let Some(control) = control {
+                click(&mut panel, control);
+            }
+            let what = format!("{lang:?} after {control:?}");
+            assert!(sweep(&mut panel, &what) > 2, "{what}");
+        }
+        for control in [Control::Length, Control::Position] {
+            let mut panel = panel_in(Texts::of(lang));
+            panel.config.input_overlay = true;
+            panel.rebuild();
+            let (x, y) = middle(&panel, control);
+            panel.input(Input::Press { x, y });
+            let what = format!("{lang:?} with {control:?} held");
+            assert!(sweep(&mut panel, &what) > 15, "{what}");
+        }
+    }
+}
+
 pub(super) fn check_the_arrows_from_the_right(panel_in: fn(&'static Texts) -> Panel) {
     let [mut left, mut right] = both_ways(panel_in, |panel| panel.config.fps = 60);
     // Left goes to the choice on the left, whichever that is.

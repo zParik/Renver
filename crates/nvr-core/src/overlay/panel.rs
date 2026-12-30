@@ -2871,7 +2871,14 @@ impl Panel {
                     None => false,
                 };
                 apply_soon_if(moved, &mut effects);
+                let before = self.hover;
                 self.hover = self.drag.or_else(|| self.scene.hit(x, y));
+                // The scene would be the one that is there. A mouse can move a
+                // thousand times a second, and to build it takes more than a
+                // millisecond in a language whose letters are joined.
+                if !moved && self.hover == before {
+                    return effects;
+                }
             }
             Input::PointerLeave => self.hover = None,
             Input::Press { x, y } => {
@@ -4496,6 +4503,16 @@ mod tests {
     #[test]
     fn the_slider_runs_from_the_right() {
         check_the_slider_from_the_right(panel_in);
+    }
+
+    #[test]
+    fn a_movement_that_changes_nothing_builds_nothing() {
+        check_a_movement_that_changes_nothing_builds_nothing(panel_in);
+    }
+
+    #[test]
+    fn the_scene_follows_the_pointer() {
+        check_the_scene_follows_the_pointer(panel_in);
     }
 
     #[test]

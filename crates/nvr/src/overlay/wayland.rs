@@ -142,6 +142,15 @@ fn scaled(logical: u32, scale: u32) -> usize {
     ((logical * scale + 60) / 120).max(1) as usize
 }
 
+/// Notes that the pointer or the finger is at `at` now. Of movements that wait
+/// one after another only the last counts, so that a drag does not fall behind.
+fn move_to(inputs: &mut Vec<Input>, at: (f32, f32)) {
+    if let Some(Input::PointerMove { .. }) = inputs.last() {
+        inputs.pop();
+    }
+    inputs.push(Input::PointerMove { x: at.0, y: at.1 });
+}
+
 /// Everything the compositor's events change.
 struct State {
     /// Size of the surface in logical pixels, once the compositor has set it.
@@ -376,12 +385,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     pointer.set_cursor(serial, Some(&image.surface), image.hotspot.0, image.hotspot.1);
                 }
                 state.at = (surface_x as f32, surface_y as f32);
-                state.inputs.push(Input::PointerMove { x: state.at.0, y: state.at.1 });
+                move_to(&mut state.inputs, state.at);
             }
             wl_pointer::Event::Leave { .. } => state.inputs.push(Input::PointerLeave),
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 state.at = (surface_x as f32, surface_y as f32);
-                state.inputs.push(Input::PointerMove { x: state.at.0, y: state.at.1 });
+                move_to(&mut state.inputs, state.at);
             }
             wl_pointer::Event::Button { button: MAIN_BUTTON, state: WEnum::Value(pressed), .. } => {
                 let (x, y) = state.at;
@@ -415,7 +424,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for State {
             }
             wl_touch::Event::Motion { id, x, y, .. } if state.finger == Some(id) => {
                 state.at = (x as f32, y as f32);
-                state.inputs.push(Input::PointerMove { x: state.at.0, y: state.at.1 });
+                move_to(&mut state.inputs, state.at);
             }
             wl_touch::Event::Up { id, .. } if state.finger == Some(id) => {
                 state.finger = None;
@@ -772,6 +781,18 @@ mod tests {
             assert_eq!(wheel.frame(), expected);
         }
         assert_eq!(wheel.frame(), 0);
+    }
+
+    #[test]
+    fn of_movements_that_wait_only_the_last_is_left() {
+        let mut inputs = Vec::new();
+        let to = |x: f32| Input::PointerMove { x, y: 5.0 };
+        (1..=3).for_each(|x| move_to(&mut inputs, (x as f32, 5.0)));
+        assert_eq!(inputs, [to(3.0)]);
+        // A press stays between the movements before and after it.
+        inputs.push(Input::Press { x: 3.0, y: 5.0 });
+        (4..=6).for_each(|x| move_to(&mut inputs, (x as f32, 5.0)));
+        assert_eq!(inputs, [to(3.0), Input::Press { x: 3.0, y: 5.0 }, to(6.0)]);
     }
 
     #[test]

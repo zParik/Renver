@@ -531,6 +531,16 @@ fn the_slider_runs_from_the_right() {
 }
 
 #[test]
+fn a_movement_that_changes_nothing_builds_nothing() {
+    check_a_movement_that_changes_nothing_builds_nothing(panel_in);
+}
+
+#[test]
+fn the_scene_follows_the_pointer() {
+    check_the_scene_follows_the_pointer(panel_in);
+}
+
+#[test]
 fn the_arrows_go_where_they_point_in_a_panel_from_the_right() {
     check_the_arrows_from_the_right(panel_in);
 }
