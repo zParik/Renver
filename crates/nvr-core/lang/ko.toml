@@ -13,9 +13,9 @@
 #   it "나오다".
 # - The buffer is the "버퍼". It is "비우기" (cleared) or "유지" (kept).
 # - The voice phrase is the "문구". It is "녹음" (sound only), never "녹화". One
-#   take is a "녹음" too, counted with "번" ("3번 중 1번째"), the last one "방금
-#   녹음", and one that did not count is "횟수에서 제외". Renver "인식" the phrase
-#   (recognises, not hears).
+#   take is a "녹음" too, counted with "번" ("3번 중 1번째 녹음"), the last one
+#   "방금 녹음", and one that did not count is "인정되지 않음". Renver "인식" the
+#   phrase (recognises, not hears).
 # - The picked window is the "선택한 창". Its button says "창 선택 해제", and the one
 #   that ends a recording "녹화 중지", so that the two cannot be mixed up. It does
 #   not promise that the window is never recorded again, since one that is
@@ -125,7 +125,7 @@ on = "켬"
 drag_to_move = "드래그해서 옮기세요. 클립에만 나오고 화면에는 보이지 않습니다."
 overlay_theme = "오버레이 테마"
 auto_compress = "자동 압축"
-size_warning = "{secs}초 넘는 클립은 {size}MB에서 화질이 뭉개질 수 있습니다."
+size_warning = "{secs}초가 넘는 클립은 {size}MB에서 화질이 깨질 수 있습니다."
 copies_after_game = "압축된 클립은 게임을 종료한 후에 만들어집니다."
 fit_into = "최대 크기"
 megabytes = "{n}MB"
@@ -153,9 +153,9 @@ record_again = "다시 녹음"
 phrase_kept_short = "{secs}초 길이로 녹음되었습니다. 문구가 길수록 의도치 않은 클립 저장이 줄어듭니다."
 phrase_kept = "{secs}초 길이로 녹음되었습니다."
 cancel = "취소"
-take_ready = "{takes}번 중 {take}번째입니다. 준비하세요."
-take_refused = "방금 녹음은 횟수에서 제외되었습니다: {why}."
-take_speak = "{takes}번 중 {take}번째입니다. 지금 문구를 말하세요."
+take_ready = "{takes}번 중 {take}번째 녹음입니다. 준비하세요."
+take_refused = "방금 녹음은 인정되지 않았습니다: {why}."
+take_speak = "{takes}번 중 {take}번째 녹음입니다. 지금 문구를 말하세요."
 phrase_recorded = "녹음되었습니다."
 notifications = "알림"
 keep_out = "영상에서 제외"
@@ -163,7 +163,7 @@ let_in = "영상에 포함"
 notifications_kept_out = "전체 화면 게임 위에 알림이 떠도 영상에는 나오지 않지만, 영상이 잠깐 멈춥니다."
 notifications_let_in = "전체 화면 게임 위에 알림이 뜨면 영상에도 나오고, 영상은 멈추지 않습니다."
 clip_by_voice = "음성으로 클립 저장"
-say_your_phrase = "문구를 말하면 클립이 저장됩니다. 녹화 중에는 Renver가 문구를 인식하기 위해 마이크를 사용합니다."
+say_your_phrase = "직접 녹음한 문구를 말하면 클립이 저장됩니다. 녹화 중에는 Renver가 문구를 인식하기 위해 마이크를 사용합니다."
 experimental = "실험적 기능"
 phrase = "문구"
 strictness = "인식 기준"
@@ -171,7 +171,7 @@ strict = "엄격하게"
 normal = "보통"
 loose = "느슨하게"
 strict_or_loose = "엄격하게 하면 의도치 않은 클립 저장이 줄고, 느슨하게 하면 문구가 더 잘 인식됩니다."
-goes_into = "출력 방식"
+goes_into = "오버레이 출력"
 the_picture = "영상에 합성"
 a_file_of_its_own = "별도 파일"
 color_turns_on_custom = "색상을 선택하면 사용자 지정 테마로 바뀝니다. 설정 파일에서는 다른 색상도 지정할 수 있습니다."
