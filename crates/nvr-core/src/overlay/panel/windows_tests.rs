@@ -401,6 +401,11 @@ fn nothing_waits_for_the_fonts_before_the_first_picture() {
 }
 
 #[test]
+fn a_name_that_is_cut_keeps_its_fonts() {
+    check_a_name_that_is_cut_keeps_its_fonts(quiet(true));
+}
+
+#[test]
 fn the_letters_follow_the_language() {
     check_the_letters_follow_the_language(quiet);
 }

@@ -1228,6 +1228,26 @@ pub(super) fn check_the_list_of_languages_reads_its_fonts_at_once(daemon: Daemon
     assert_eq!(read, families.into_iter().map(|family| (Some(family), Face::SemiBold)).collect(), "and no other font");
 }
 
+/// A Japanese name whose kana are cut off, in every place that a name has.
+pub(super) fn check_a_name_that_is_cut_keeps_its_fonts(daemon: Daemon) {
+    let Daemon::Running(info) = daemon else { unreachable!() };
+    let name = format!("{}セレクション", "逆転裁判".repeat(40));
+    let displays = [("1", name.as_str()), ("2", "2")].map(|(name, label)| Display { name: name.to_string(), label: label.to_string() }).to_vec();
+    let mut panel = Panel::new(Config { record: "always".to_string(), monitor: Some("1".to_string()), ..Config::default() });
+    panel.fonts = Fonts::on_a_shelf_of_their_own().followed_by(Lang::En);
+    panel.resize(1920.0, 1080.0);
+    panel.set_daemon(Daemon::Running(Info { game: name.clone(), status: name.clone(), window: Some((7, name.clone())), displays, monitor: Some("1".to_string()), record: Some("always".to_string()), ..info }));
+    panel.set_note(&name, false);
+    click(&mut panel, Control::Displays);
+    painted(&mut panel, 1.0);
+    let cut: Vec<String> = texts(&panel).into_iter().filter(|text| text.contains('逆') && !text.contains('セ')).collect();
+    // The game, two lines each of the state and the note, the window, and the
+    // display in its row and in the list.
+    assert_eq!(cut.len(), 8, "{cut:?}");
+    let families: HashSet<Family> = panel.fonts.places().into_iter().filter_map(|(source, _)| source.0).collect();
+    assert_eq!(families, [Family::Japanese].into());
+}
+
 /// The daemon answers and the window is made while the fonts are read.
 pub(super) fn check_nothing_waits_for_the_fonts_before_the_first_picture(daemon: Daemon) {
     let mut panel = Panel::with_system(Config::default(), Lang::ZhHans);

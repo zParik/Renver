@@ -169,6 +169,47 @@ fn is_kana(character: char) -> bool {
     matches!(character, '\u{3040}'..='\u{30ff}')
 }
 
+/// A line of a longer text, or what was left of one that was cut. It is set in
+/// the fonts that the whole text is set in, also where it has no kana itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Line {
+    pub text: String,
+    /// Whether the whole text has kana.
+    kana: bool,
+}
+
+impl From<String> for Line {
+    fn from(text: String) -> Self {
+        Self { kana: text.contains(is_kana), text }
+    }
+}
+
+/// A text to measure or to draw: a whole one, or a `Line`.
+#[derive(Debug, Clone, Copy)]
+pub struct Piece<'a> {
+    pub text: &'a str,
+    /// Whether the whole text has kana.
+    pub kana: bool,
+}
+
+impl<'a> From<&'a str> for Piece<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { text, kana: text.contains(is_kana) }
+    }
+}
+
+impl<'a> From<&'a String> for Piece<'a> {
+    fn from(text: &'a String) -> Self {
+        text.as_str().into()
+    }
+}
+
+impl<'a> From<&'a Line> for Piece<'a> {
+    fn from(line: &'a Line) -> Self {
+        Self { text: &line.text, kana: line.kana }
+    }
+}
+
 /// Which font a glyph is from: Archivo for `None`.
 pub type Source = (Option<Family>, Face);
 
@@ -211,7 +252,7 @@ fn place<T>(all: &PerFont<T>, (family, face): Source) -> &T {
 struct Shelf {
     fonts: PerFont<Mutex<Weak<Font>>>,
     #[cfg(test)]
-    gate: Gate,
+    gate: gate::Gate,
 }
 
 static SHELF: Shelf = Shelf::new();
@@ -221,86 +262,12 @@ static SHELF: Shelf = Shelf::new();
 #[cfg(test)]
 static KEPT: Mutex<Vec<Arc<Font>>> = Mutex::new(Vec::new());
 
-/// Where a test holds back the readings of its own shelf, and counts them.
-#[cfg(test)]
-pub(super) struct Gate {
-    state: Mutex<Passing>,
-    changed: std::sync::Condvar,
-}
-
-#[cfg(test)]
-struct Passing {
-    /// The readings that are going on, and the most that ever were at once.
-    now: usize,
-    most: usize,
-    /// How many have to be there at once before any of them goes on.
-    wanted: usize,
-    /// They did not come. All go on then, so that the test ends.
-    gave_up: bool,
-}
-
-#[cfg(test)]
-impl Gate {
-    const fn new() -> Self {
-        Self { state: Mutex::new(Passing { now: 0, most: 0, wanted: 0, gave_up: false }), changed: std::sync::Condvar::new() }
-    }
-
-    /// Holds every reading back until `wanted` of them are there at once.
-    /// Counts from new.
-    pub(super) fn hold_until(&self, wanted: usize) {
-        let mut state = self.state.lock().unwrap();
-        (state.most, state.wanted, state.gave_up) = (state.now, wanted, false);
-    }
-
-    /// Holds every reading back until `open`.
-    pub(super) fn close(&self) {
-        self.hold_until(usize::MAX);
-    }
-
-    pub(super) fn open(&self) {
-        self.state.lock().unwrap().wanted = 0;
-        self.changed.notify_all();
-    }
-
-    /// Whether somebody waited for a font that was held back.
-    pub(super) fn gave_up(&self) -> bool {
-        self.state.lock().unwrap().gave_up
-    }
-
-    /// The most readings that went on at once.
-    pub(super) fn most(&self) -> usize {
-        self.state.lock().unwrap().most
-    }
-
-    /// A reading, which goes on until what this gives is dropped.
-    fn pass(&self) -> impl Drop + '_ {
-        struct Reading<'a>(&'a Gate);
-        impl Drop for Reading<'_> {
-            fn drop(&mut self) {
-                self.0.state.lock().unwrap().now -= 1;
-                self.0.changed.notify_all();
-            }
-        }
-        let mut state = self.state.lock().unwrap();
-        state.now += 1;
-        state.most = state.most.max(state.now);
-        self.changed.notify_all();
-        let (mut state, late) = self.changed.wait_timeout_while(state, std::time::Duration::from_secs(5), |state| state.most < state.wanted).unwrap();
-        if late.timed_out() {
-            (state.wanted, state.gave_up) = (0, true);
-            self.changed.notify_all();
-        }
-        drop(state);
-        Reading(self)
-    }
-}
-
 impl Shelf {
     const fn new() -> Self {
         Self {
             fonts: [const { [const { Mutex::new(Weak::new()) }; 3] }; Family::ALL.len() + 1],
             #[cfg(test)]
-            gate: Gate::new(),
+            gate: gate::Gate::new(),
         }
     }
 
@@ -448,7 +415,7 @@ impl Fonts {
 
     /// Where the readings for these pass.
     #[cfg(test)]
-    pub(super) fn gate(&self) -> &'static Gate {
+    pub(super) fn gate(&self) -> &'static gate::Gate {
         &self.held.shelf.gate
     }
 
@@ -492,14 +459,14 @@ impl Fonts {
     /// time. Their widths would read them one after another.
     pub fn begin(&self, face: Face, texts: &[&str]) {
         for text in texts {
-            text.chars().filter_map(|character| self.find(face, character, self.others_for(text))).for_each(|(source, _)| self.held.begin(source));
+            text.chars().filter_map(|character| self.find(face, character, self.others_for((*text).into()))).for_each(|(source, _)| self.held.begin(source));
         }
     }
 
     /// The fonts for what Archivo lacks of `text`, in the order in which they
     /// are asked.
-    fn others_for(&self, text: &str) -> &[Family] {
-        if text.contains(is_kana) { &self.others_with_kana } else { &self.others }
+    fn others_for(&self, text: Piece) -> &[Family] {
+        if text.kana { &self.others_with_kana } else { &self.others }
     }
 
     /// The families beside Archivo that these have needed so far.
@@ -525,34 +492,34 @@ impl Fonts {
         (source, index, self.held.font(source).metrics_indexed(index, size * self.held.scale(source)).advance_width + wider)
     }
 
-    /// The glyphs for `text` with the first at `start`, and where they end.
-    fn glyphs(&self, face: Face, size: f32, text: &str, start: f32) -> (Vec<Glyph>, f32) {
+    /// The glyphs for `piece` with the first at `start`, and where they end.
+    fn glyphs(&self, face: Face, size: f32, piece: Piece, start: f32) -> (Vec<Glyph>, f32) {
         let mut pen = start;
-        let others = self.others_for(text);
+        let others = self.others_for(piece);
         let place = |(at, character)| {
             let (source, index, advance) = self.set(face, size, character, others);
             let x = pen;
             pen += advance;
             Glyph { source, index, x, y: 0.0, at }
         };
-        let glyphs = text.char_indices().map(place).collect();
+        let glyphs = piece.text.char_indices().map(place).collect();
         (glyphs, pen)
     }
 
     /// `text` set at `size`.
-    pub fn row(&self, face: Face, size: f32, text: &str) -> Row {
-        let (glyphs, width) = self.glyphs(face, size, text, 0.0);
+    pub fn row<'a>(&self, face: Face, size: f32, text: impl Into<Piece<'a>>) -> Row {
+        let (glyphs, width) = self.glyphs(face, size, text.into(), 0.0);
         Row { glyphs, width }
     }
 
     /// Whether every character of `text` is in one of these fonts, in both of
     /// the weights that texts are set in.
     pub fn shows(&self, text: &str) -> bool {
-        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character, self.others_for(text)).is_some()))
+        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character, self.others_for(text.into())).is_some()))
     }
 
     /// Width of `text` set at `size`.
-    pub fn width(&self, face: Face, size: f32, text: &str) -> f32 {
+    pub fn width<'a>(&self, face: Face, size: f32, text: impl Into<Piece<'a>>) -> f32 {
         self.row(face, size, text).width
     }
 
@@ -596,9 +563,11 @@ impl Fonts {
     /// last line then ends in three dots. A no-break space that Archivo has no
     /// sign for becomes the one it has, U+00A0, so that a name of a window
     /// never shows a box for it.
-    pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
+    pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<Line> {
         let text = self.with_held_spaces(face, text);
-        let others = self.others_for(&text);
+        // The fonts are chosen once, for the whole text.
+        let kana = text.contains(is_kana);
+        let others = self.others_for(Piece { text: &text, kana });
         let advance = |character: char| self.set(face, size, character, others).2;
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
@@ -633,7 +602,7 @@ impl Fonts {
         let dots = advance('…');
         for line in &mut out {
             // A single part longer than the line, or a line the dots pushed over.
-            if self.width(face, size, line) > width {
+            if self.width(face, size, Piece { text: line, kana }) > width {
                 let kept = line.trim_end_matches('…').trim_end();
                 // The longest beginning that fits with the dots after it.
                 let (mut end, mut sum) = (0, 0.0);
@@ -646,7 +615,7 @@ impl Fonts {
                 *line = kept[..end].trim_end().to_string() + "…";
             }
         }
-        out
+        out.into_iter().map(|text| Line { text, kana }).collect()
     }
 
     fn picture(&mut self, source: Source, index: u16, pixels: f32) -> &(Metrics, Vec<u8>) {
@@ -886,13 +855,13 @@ impl<'a> Canvas<'a> {
 
     /// Text with its left end at `x` and its baseline at `baseline`.
     #[allow(clippy::too_many_arguments)]
-    pub fn text(&mut self, fonts: &mut Fonts, face: Face, size: f32, x: f32, baseline: f32, color: Color, text: &str) {
+    pub fn text<'t>(&mut self, fonts: &mut Fonts, face: Face, size: f32, x: f32, baseline: f32, color: Color, text: impl Into<Piece<'t>>) {
         let pixels = size * self.scale;
         let start = x * self.scale + self.origin.0;
         let base = (baseline * self.scale + self.origin.1).round() as i64;
         // A row from 0 that is moved to `start` afterwards rounds otherwise, and
         // now and then a letter would be a pixel off.
-        for glyph in fonts.glyphs(face, pixels, text, start).0 {
+        for glyph in fonts.glyphs(face, pixels, text.into(), start).0 {
             let (metrics, cover) = fonts.picture(glyph.source, glyph.index, pixels);
             let left = glyph.x.round() as i64 + metrics.xmin as i64;
             let top = base + glyph.y.round() as i64 - metrics.ymin as i64 - metrics.height as i64;
@@ -909,6 +878,97 @@ impl<'a> Canvas<'a> {
                 }
             }
         }
+    }
+}
+
+/// Holds back the readings of fonts in tests.
+#[cfg(test)]
+mod gate {
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    /// Where a test holds back the readings of its own shelf, and counts them.
+    pub struct Gate {
+        state: Mutex<Passing>,
+        changed: Condvar,
+    }
+
+    struct Passing {
+        /// The readings that are going on, and the most that ever were at once.
+        now: usize,
+        most: usize,
+        /// How many have to be there at once before any of them goes on.
+        wanted: usize,
+        /// They did not come. All go on then, so that the test ends.
+        gave_up: bool,
+    }
+
+    impl Gate {
+        pub const fn new() -> Self {
+            Self { state: Mutex::new(Passing { now: 0, most: 0, wanted: 0, gave_up: false }), changed: Condvar::new() }
+        }
+
+        /// Holds every reading back until `wanted` of them are there at once.
+        /// Counts from new.
+        pub fn hold_until(&self, wanted: usize) {
+            let mut state = self.state.lock().unwrap();
+            (state.most, state.wanted, state.gave_up) = (state.now, wanted, false);
+        }
+
+        /// Holds every reading back until `open`.
+        pub fn close(&self) {
+            self.hold_until(usize::MAX);
+        }
+
+        pub fn open(&self) {
+            self.state.lock().unwrap().wanted = 0;
+            self.changed.notify_all();
+        }
+
+        /// Whether somebody waited for a font that was held back.
+        pub fn gave_up(&self) -> bool {
+            self.state.lock().unwrap().gave_up
+        }
+
+        /// Whether no reading goes on.
+        pub fn is_idle(&self) -> bool {
+            self.state.lock().unwrap().now == 0
+        }
+
+        /// The most readings that went on at once.
+        pub fn most(&self) -> usize {
+            self.state.lock().unwrap().most
+        }
+
+        /// A reading, which goes on until what this gives is dropped.
+        pub fn pass(&self) -> impl Drop + '_ {
+            struct Reading<'a>(&'a Gate);
+            impl Drop for Reading<'_> {
+                fn drop(&mut self) {
+                    self.0.state.lock().unwrap().now -= 1;
+                    self.0.changed.notify_all();
+                }
+            }
+            let mut state = self.state.lock().unwrap();
+            state.now += 1;
+            state.most = state.most.max(state.now);
+            self.changed.notify_all();
+            let (mut state, late) = self.changed.wait_timeout_while(state, Duration::from_secs(5), |state| state.most < state.wanted).unwrap();
+            if late.timed_out() {
+                (state.wanted, state.gave_up) = (0, true);
+                self.changed.notify_all();
+            }
+            drop(state);
+            Reading(self)
+        }
+    }
+}
+
+/// So that tests can name the lines that they expect by their texts.
+#[cfg(test)]
+impl<T: AsRef<str>> PartialEq<T> for Line {
+    fn eq(&self, text: &T) -> bool {
+        self.text == text.as_ref()
     }
 }
 
@@ -1173,7 +1233,7 @@ mod tests {
         assert!(!OWN.gate.gave_up(), "they are there before their files are read");
         let text = "保存 clip";
         let first = std::thread::spawn(move || fonts.width(Face::Regular, 14.0, text));
-        assert!(!first.is_finished(), "the first width waits");
+        assert!(every_source().all(|source| OWN.at_hand(source).is_none()), "no font is there yet, so the first width has to wait");
         OWN.gate.open();
         // The same number as from the files themselves.
         let read = |bytes: &'static [u8]| Font::from_bytes(bytes, FontSettings::default()).unwrap();
@@ -1206,7 +1266,7 @@ mod tests {
         OWN.gate.open();
         let start = std::time::Instant::now();
         let alive = || OWN.fonts.iter().flatten().any(|shared| shared.lock().unwrap().strong_count() > 0);
-        while OWN.gate.state.lock().unwrap().now > 0 || alive() {
+        while !OWN.gate.is_idle() || alive() {
             assert!(start.elapsed().as_secs() < 5, "something keeps a font");
             std::thread::yield_now();
         }
@@ -1225,6 +1285,28 @@ mod tests {
         // 传 is not in the Japanese font.
         assert_eq!(families(&Fonts::for_lang(Lang::Ja), "传说人"), [Family::Chinese, Family::Chinese, Family::Japanese]);
         assert_eq!(families(&Fonts::for_lang(Lang::Ko), "한 の 人"), [Family::Korean, Family::Japanese, Family::Japanese]);
+    }
+
+    #[test]
+    fn a_line_of_a_text_with_kana_is_set_as_the_whole_of_it() {
+        // One name is cut before its kana, the other has them on its first line
+        // only. The Chinese font has 裁 and 世 too.
+        let cases = [("逆転裁判123 成歩堂セレクション", 136.0, 1, vec!["逆転裁判123 成歩堂…"]), ("ファイナル 世界最終決戦", 80.0, 2, vec!["ファイナル", "世界最終決戦"])];
+        for (lang, read) in [(Lang::En, vec![Family::Japanese]), (Lang::ZhHans, vec![Family::Chinese, Family::Japanese])] {
+            for (name, width, most, expected) in &cases {
+                let mut fonts = Fonts::for_lang(lang);
+                let lines = fonts.wrap(Face::Regular, 13.0, name, *width, *most);
+                assert_eq!(lines, *expected);
+                for line in &lines {
+                    assert!(fonts.width(Face::Regular, 13.0, line) <= *width);
+                    Canvas::new(&mut [0; 140 * 20], 140, 20).text(&mut fonts, Face::Regular, 13.0, 0.0, 15.0, WHITE, line);
+                }
+                let drawn: std::collections::HashSet<Family> = fonts.pictures.keys().filter_map(|(source, ..)| source.0).collect();
+                assert_eq!(drawn, [Family::Japanese].into(), "{lang:?}: {name}");
+                // The Chinese one is there for the language alone.
+                assert_eq!(fonts.read(), read, "{lang:?}: {name}");
+            }
+        }
     }
 
     #[test]
@@ -1290,11 +1372,11 @@ mod tests {
         let text = "not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save";
         let lines = fonts.wrap(Face::Regular, 13.0, text, 300.0, 2);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines.join(" "), text);
+        assert_eq!(format!("{} {}", lines[0].text, lines[1].text), text);
         assert!(lines.iter().all(|line| fonts.width(Face::Regular, 13.0, line) <= 300.0));
         let cut = fonts.wrap(Face::Regular, 13.0, text, 300.0, 1);
         assert_eq!(cut.len(), 1);
-        assert!(cut[0].ends_with('…') && fonts.width(Face::Regular, 13.0, &cut[0]) <= 300.0, "{cut:?}");
+        assert!(cut[0].text.ends_with('…') && fonts.width(Face::Regular, 13.0, &cut[0]) <= 300.0, "{cut:?}");
         assert_eq!(fonts.wrap(Face::Regular, 13.0, "short", 300.0, 2), ["short"]);
         assert!(fonts.wrap(Face::Regular, 13.0, "", 300.0, 2).is_empty());
     }
@@ -1307,7 +1389,7 @@ mod tests {
             let lines = wrap(&format!("Démarrez-le avec{space}: nvr daemon"), "Démarrez-le avec");
             assert_eq!(lines[0], "Démarrez-le");
             // Neither face has a sign for the other two.
-            assert!(lines[1].starts_with("avec\u{a0}:"), "{space:?}: {lines:?}");
+            assert!(lines[1].text.starts_with("avec\u{a0}:"), "{space:?}: {lines:?}");
         }
         let question = "Une mise à jour est prête. Continuer\u{a0}?";
         assert_eq!(wrap(question, "Une mise à jour est prête. Continuer"), ["Une mise à jour est prête.", "Continuer\u{a0}?"]);
@@ -1323,7 +1405,7 @@ mod tests {
                 let title = format!("Session 10:30{space}AM");
                 let wide = fonts.wrap(face, 13.0, &title, 300.0, 2);
                 assert_eq!(wide, ["Session 10:30\u{a0}AM"]);
-                assert!(fonts.has(face, &wide[0]));
+                assert!(fonts.has(face, &wide[0].text));
                 let narrow = fonts.wrap(face, 13.0, &title, fonts.width(face, 13.0, "10:30\u{a0}AM") + 1.0, 2);
                 assert_eq!(narrow, ["Session", "10:30\u{a0}AM"]);
             }
@@ -1356,8 +1438,8 @@ mod tests {
         let held = "Clip\u{a0}de\u{a0}30\u{a0}s\u{a0}enregistré";
         let cut = fonts.wrap(Face::Regular, 13.0, held, width("Clip\u{a0}de\u{a0}30") + 1.0, 2);
         assert_eq!(cut.len(), 1, "{cut:?}");
-        assert!(cut[0].ends_with('…') && held.starts_with(cut[0].trim_end_matches('…')), "{cut:?}");
-        assert!(width(&cut[0]) <= width("Clip\u{a0}de\u{a0}30") + 1.0, "{cut:?}");
+        assert!(cut[0].text.ends_with('…') && held.starts_with(cut[0].text.trim_end_matches('…')), "{cut:?}");
+        assert!(width(&cut[0].text) <= width("Clip\u{a0}de\u{a0}30") + 1.0, "{cut:?}");
         // Out of lines: the held words are dropped together.
         let room = width("Durée de 30 …") + 1.0;
         assert_eq!(fonts.wrap(Face::Regular, 13.0, "Durée de 30\u{a0}secondes", room, 1), ["Durée de …"]);
@@ -1395,7 +1477,7 @@ mod tests {
     }
 
     /// The lines of `text` in the fonts of `lang`, as wide as `held` is.
-    fn wrapped(lang: Lang, text: &str, held: &str, lines: usize) -> Vec<String> {
+    fn wrapped(lang: Lang, text: &str, held: &str, lines: usize) -> Vec<Line> {
         let fonts = Fonts::for_lang(lang);
         fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.5, lines)
     }

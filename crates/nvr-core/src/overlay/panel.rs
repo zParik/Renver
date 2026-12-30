@@ -3,7 +3,7 @@
 //! config file or the daemon, so all of it runs in tests. Only a layout of the
 //! input overlay is read, if the config names one.
 
-use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, PALE_PINK, PINK, Rect, Stencil, WHITE};
+use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, Line, PALE_PINK, Piece, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Strictness, Theme, Track};
@@ -618,7 +618,9 @@ enum Item {
     Screen { rect: Rect, color: Color },
     /// The outline of a pill.
     Ring { rect: Rect, thickness: f32, color: Color },
-    Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String },
+    /// `kana` says whether there are any in the whole text, of which `text` can
+    /// be a line.
+    Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String, kana: bool },
     /// The horse beside the name.
     Horse { rect: Rect },
     /// The two letters on the button for the languages.
@@ -674,10 +676,11 @@ impl Sketch<'_> {
     }
 
     /// Text starting at `x`, centred on the height `middle`. Returns its width.
-    fn text(&mut self, face: Face, size: f32, x: f32, middle: f32, color: Color, text: &str) -> f32 {
+    fn text<'t>(&mut self, face: Face, size: f32, x: f32, middle: f32, color: Color, text: impl Into<Piece<'t>>) -> f32 {
+        let Piece { text, kana } = text.into();
         let baseline = middle + self.fonts.cap_height(face, size) / 2.0;
-        self.scene.items.push(Item::Text { face, size, x, baseline, color, text: text.to_string() });
-        self.fonts.width(face, size, text)
+        self.scene.items.push(Item::Text { face, size, x, baseline, color, text: text.to_string(), kana });
+        self.fonts.width(face, size, Piece { text, kana })
     }
 
     /// Text ending at `right`. Returns its width.
@@ -686,7 +689,8 @@ impl Sketch<'_> {
         self.text(face, size, right - width, middle, color, text)
     }
 
-    fn centered(&mut self, face: Face, size: f32, rect: Rect, color: Color, text: &str) {
+    fn centered<'t>(&mut self, face: Face, size: f32, rect: Rect, color: Color, text: impl Into<Piece<'t>>) {
+        let text = text.into();
         let width = self.fonts.width(face, size, text);
         self.text(face, size, rect.x + (rect.w - width) / 2.0, rect.middle(), color, text);
     }
@@ -748,7 +752,7 @@ impl Sketch<'_> {
 
     /// An open list at `list` over everything else, with its rows. A press on
     /// its edge is one on `button`, which opened it.
-    fn open_list(&mut self, list: Rect, button: Control, rows: Vec<(Control, &str, Mark)>) {
+    fn open_list(&mut self, list: Rect, button: Control, rows: Vec<(Control, Piece, Mark)>) {
         self.scene.items.push(Item::List { rect: list });
         let mut hits = Vec::new();
         for (index, (control, label, mark)) in rows.into_iter().enumerate() {
@@ -773,7 +777,7 @@ impl Sketch<'_> {
     /// `x` on. Each of `texts` starts a line.
     fn beside(&mut self, x: f32, y: f32, texts: &[(&str, Color)]) {
         let width = WIDTH - PAD - x;
-        let lines: Vec<(String, Color)> = texts.iter().flat_map(|(text, color)| self.fonts.wrap(Face::Regular, 13.0, text, width, 3 - texts.len()).into_iter().map(|line| (line, *color))).collect();
+        let lines: Vec<(Line, Color)> = texts.iter().flat_map(|(text, color)| self.fonts.wrap(Face::Regular, 13.0, text, width, 3 - texts.len()).into_iter().map(|line| (line, *color))).collect();
         for (line, (text, color)) in lines.iter().enumerate() {
             let middle = y + CONTROL / 2.0 + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
             self.text(Face::Regular, 13.0, x, middle, *color, text);
@@ -1646,10 +1650,10 @@ impl Panel {
         let Some(below) = sketch.scene.stop(Stop::Display) else { return };
         let displays = self.displays();
         let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, &self.applied));
-        let labels: Vec<String> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - sketch.texts.labels() - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
+        let labels: Vec<Line> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - sketch.texts.labels() - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
         let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(below.w, f32::max);
         let list = Rect::new(below.x, below.bottom() + 6.0, width, labels.len() as f32 * CONTROL + 12.0);
-        let rows = labels.iter().enumerate().map(|(index, label)| (Control::Display(index), label.as_str(), Mark::of(chosen == Some(index), runs == Some(index))));
+        let rows = labels.iter().enumerate().map(|(index, label)| (Control::Display(index), label.into(), Mark::of(chosen == Some(index), runs == Some(index))));
         sketch.open_list(list, Control::Displays, rows.collect());
     }
 
@@ -1668,9 +1672,9 @@ impl Panel {
         }
         let labels: Vec<&str> = std::iter::once(sketch.texts.get(Text::SystemLanguage)).chain(Lang::ALL.iter().map(|lang| lang.own_name())).collect();
         self.fonts.begin(Face::SemiBold, &labels);
-        let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(0.0, f32::max);
+        let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, *label) + 40.0).fold(0.0, f32::max);
         let chosen = Self::language_row(&self.config);
-        let rows = labels.iter().enumerate().map(|(row, label)| (Control::Language(row), *label, if chosen == Some(row) { Mark::On } else { Mark::Off }));
+        let rows = labels.iter().enumerate().map(|(row, label)| (Control::Language(row), (*label).into(), if chosen == Some(row) { Mark::On } else { Mark::Off }));
         sketch.open_list(below(width, labels.len()), Control::Languages, rows.collect());
     }
 
@@ -1926,7 +1930,7 @@ impl Panel {
         // and both are cut at last.
         let room = KEY_BUTTON - 16.0;
         let (size, text) = match self.fonts.width(Face::SemiBold, 14.0, &text) <= room {
-            true => (14.0, text),
+            true => (14.0, Line::from(text)),
             false => (12.0, self.fonts.wrap(Face::SemiBold, 12.0, &short, room, 1).into_iter().next().unwrap_or_default()),
         };
         match waiting {
@@ -2156,7 +2160,7 @@ impl Panel {
                 Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
                 Item::Screen { rect, color } => canvas.ring(*rect, 6.0, 1.5, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
-                Item::Text { face, size, x, baseline, color, text } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, text),
+                Item::Text { face, size, x, baseline, color, text, kana } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, Piece { text, kana: *kana }),
                 Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
                 Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
                 Item::List { rect } => {
@@ -4012,6 +4016,11 @@ mod tests {
     #[test]
     fn nothing_waits_for_the_fonts_before_the_first_picture() {
         check_nothing_waits_for_the_fonts_before_the_first_picture(quiet(true));
+    }
+
+    #[test]
+    fn a_name_that_is_cut_keeps_its_fonts() {
+        check_a_name_that_is_cut_keeps_its_fonts(quiet(true));
     }
 
     #[test]
