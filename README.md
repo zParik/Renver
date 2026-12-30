@@ -728,6 +728,29 @@ stay as they are.
 If the panel cannot open, `nvr overlay` sends the reason as a desktop
 notification.
 
+### Languages
+
+The settings panel is in 13 languages: English (`en`), Spanish (`es`), German
+(`de`), French (`fr`), Brazilian Portuguese (`pt-BR`), Italian (`it`), Polish
+(`pl`), Turkish (`tr`), Russian (`ru`), Simplified Chinese (`zh-Hans`), Japanese
+(`ja`), Korean (`ko`) and Arabic (`ar`). In Arabic the panel runs from right to
+left.
+
+It follows the language of the system: the display language on Windows, and on
+Linux the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set. If that
+language is not in the list, the panel is in English. To choose another, click
+the icon with 文 and A in the top row, or set `language` in `config.toml` to one
+of the codes above. After an update from a version before 0.2.5 the list reads
+"Restart the daemon to use this" until the daemon is started again.
+
+Only the panel is translated. Notifications, the tray menu on Windows, the
+command line, the log and the config file are in English, and so is the reason
+that the panel gives when Renver cannot record.
+
+Each language is one file in [crates/nvr-core/lang](crates/nvr-core/lang), named
+after its code. Corrections are welcome, as an issue or a pull request. The top
+of [en.toml](crates/nvr-core/lang/en.toml) says how the files work.
+
 ### Hotkeys
 
 Wayland gives applications no global hotkeys, so the compositor has to run
@@ -1079,6 +1102,7 @@ voice_clip_strictness = "normal"   # strict, normal or loose
 # monitor = "HDMI-A-1"    # the display to record; default: the largest active one
 fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
 notifications_in_clips = false   # Hyprland: let those over a fullscreen game into clips
+language = "system"       # of the settings panel: "system", or a code such as "de", see "Languages"
 ```
 
 The buffer lives in RAM. Its size in megabytes is
@@ -1135,6 +1159,12 @@ settings.
 
 GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
 
-The settings panel is set in Archivo, which is built into the `nvr` program
-under the SIL Open Font License 1.1. That licence is in
-[crates/nvr-core/assets/Archivo-OFL.txt](crates/nvr-core/assets/Archivo-OFL.txt).
+The fonts of the settings panel are built into the program, all of them under
+the SIL Open Font License 1.1:
+
+| Font | Used for | Licence |
+|------|----------|---------|
+| Archivo | Latin letters, digits | [Archivo-OFL.txt](crates/nvr-core/assets/Archivo-OFL.txt) |
+| Noto Sans | Cyrillic letters | [NotoSans-OFL.txt](crates/nvr-core/assets/NotoSans-OFL.txt) |
+| Noto Sans Arabic | Arabic letters | [NotoSansArabic-OFL.txt](crates/nvr-core/assets/NotoSansArabic-OFL.txt) |
+| Noto Sans CJK SC, JP and KR | Chinese, Japanese and Korean characters | [NotoSansCJK-OFL.txt](crates/nvr-core/assets/NotoSansCJK-OFL.txt) |
