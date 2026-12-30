@@ -451,8 +451,10 @@ impl Status {
             Self::Begins => texts.get(Text::StatusBegins).to_string(),
             Self::Cannot(why) => texts.fill(Text::StatusCannot, &[("why", why)]),
             Self::Recording { output, size: (width, height), fps, codec, of, mib } => {
-                let [width, height, fps, secs, of] = [*width, *height, *fps, buffered?, *of].map(|number| number.to_string());
-                let mut values = vec![("width", width.as_str()), ("height", height.as_str()), ("fps", fps.as_str()), ("secs", secs.as_str()), ("of", of.as_str())];
+                // One value, so that its order is its own in a line from the right.
+                let size = format!("{width}x{height}");
+                let [fps, secs, of] = [*fps, buffered?, *of].map(|number| number.to_string());
+                let mut values = vec![("size", size.as_str()), ("fps", fps.as_str()), ("secs", secs.as_str()), ("of", of.as_str())];
                 match (output, codec, mib.map(|mib| mib.to_string())) {
                     (Some(output), Some(codec), Some(mib)) => {
                         values.extend([("output", output.as_str()), ("codec", codec.as_str()), ("mib", mib.as_str())]);
@@ -3976,6 +3978,21 @@ mod tests {
         old.set_daemon(Daemon::Running(Info::parse(lines)));
         new.set_daemon(Daemon::Running(Info::parse(&format!("{lines}{codes}"))));
         assert_eq!(texts(&old), texts(&new));
+    }
+
+    #[test]
+    fn a_display_keeps_the_letters_of_its_name() {
+        let line = "state=recording\nstatus=recording eDP-1 1920x1080 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nbuffered=42";
+        let codes = "\nstatus_code=recording\nstatus_output=eDP-1\nstatus_size=1920x1080\nstatus_fps=60\nstatus_codec=h264\nstatus_of=300\nstatus_mib=96";
+        let status = |reply: &str| {
+            let mut panel = panel();
+            panel.set_daemon(Daemon::Running(Info::parse(reply)));
+            panel.status().2
+        };
+        assert_eq!(status(&format!("{line}{codes}")), "eDP-1 1920x1080 at 60 fps, h264, buffered 42 of 300 s, 96 MiB");
+        // The line of a daemon without the codes begins with a capital letter,
+        // whatever it begins with.
+        assert_eq!(status(line), "EDP-1 1920x1080 at 60 fps, h264, buffered 42 of 300 s, 96 MiB");
     }
 
     #[test]

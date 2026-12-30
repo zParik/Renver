@@ -254,28 +254,79 @@ pub(super) fn check_lines_without_codes(panel_in: fn(&'static Texts) -> Panel, c
     }
 }
 
-/// The panel is as tall as the English one while something is wrong with a key,
-/// so no language may need a line more for that, whatever the keys are.
-pub(super) fn check_key_notes_take_no_more_lines() {
+/// Every key that Windows can register, by the names in `keys.rs`: the letters,
+/// the digits, F1 to F24 and those with a name.
+const COMMON_KEYS: &str = "a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 \
+    F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 F14 F15 F16 F17 F18 F19 F20 F21 F22 F23 F24 \
+    space Return Tab Escape BackSpace Insert Delete Home End Prior Next Left Up Right Down Print Pause Scroll_Lock \
+    minus equal bracketleft bracketright backslash semicolon apostrophe grave comma period slash \
+    XF86AudioPlay XF86AudioStop XF86AudioPrev XF86AudioNext XF86AudioMute XF86AudioLowerVolume XF86AudioRaiseVolume";
+
+/// The keys `name` with each set of modifiers.
+fn with_all_mods(name: &str) -> impl Iterator<Item = Combo> {
     let mods = (0..16).map(|held| Mods { ctrl: held & 1 != 0, alt: held & 2 != 0, shift: held & 4 != 0, logo: held & 8 != 0 });
-    let combos: Vec<Combo> = mods.flat_map(|mods| ["Z", "F1", "F10", "Print", "Scroll_Lock", "XF86AudioPlay", "XF86AudioLowerVolume"].map(|key| Combo::new(mods, key).unwrap())).chain([widest_combo()]).collect();
-    let names = Action::ALL.into_iter().zip(["Hyprland", "GNOME", "Cinnamon", "KDE", "Hyprland", "Cinnamon"]);
-    let states: Vec<(String, KeyState)> = combos.iter().flat_map(|combo| names.clone().flat_map(move |(action, desktop)| problems_of(combo, desktop, &format!("nvr {}", action.subcommand())).map(|state| (combo.to_string(), state)))).collect();
-    let lines = |lang: Lang| -> Vec<usize> {
-        let (fonts, texts) = (Fonts::for_lang(lang), Texts::of(lang));
-        states.iter().map(|(combo, state)| fonts.wrap(Face::Regular, 13.0, &state.problem(texts, combo).unwrap(), SIDE, 9).len()).collect()
+    mods.filter_map(move |mods| Combo::new(mods, name).ok())
+}
+
+/// What a daemon can say about the keys `combo`: that each desktop has them
+/// taken, the line for Sway and the command for each action, and reasons to
+/// refuse them. The reasons are those that Renver writes itself, with the
+/// longest file and the longest error of the system that are likely, and one of
+/// `gsettings`. Others are free text from a desktop.
+fn all_problems_of(combo: &Combo) -> Vec<KeyState> {
+    let named = |text: &str| text.to_string();
+    let key = combo.key();
+    let refused = [
+        ("Hyprland", named("the bind is missing from its bind list")),
+        ("Hyprland", named("its bind list is unreadable: expected value at line 1 column 1")),
+        ("GNOME", named("cannot run gsettings: No such file or directory (os error 2)")),
+        ("GNOME", named("No such schema “org.gnome.settings-daemon.plugins.media-keys”")),
+        ("Cinnamon", named("cannot run gsettings: No such file or directory (os error 2)")),
+        ("KDE", named("it did not take the key")),
+        ("KDE", format!("KDE has no key {key}")),
+        ("KDE", format!("no SHIFT together with {key}")),
+        ("KDE", named("cannot run busctl: No such file or directory (os error 2)")),
+        ("KDE", named("cannot write renver-save-medium.desktop: No such file or directory (os error 2)")),
+    ];
+    let taken = ["Hyprland", "GNOME", "Cinnamon", "KDE"].map(|desktop| KeyState::Taken(named(desktop)));
+    let commands = Action::ALL.map(|action| format!("nvr {}", action.subcommand()));
+    let to_do = commands.into_iter().flat_map(|command| [KeyState::Sway(format!("bindsym {} exec {command}", combo.sway())), KeyState::Manual(command)]);
+    taken.into_iter().chain(refused.map(|(desktop, reason)| KeyState::Refused(named(desktop), reason))).chain(to_do).collect()
+}
+
+/// The panel is as tall as the English one while something is wrong with a key,
+/// so no language may need a line more for that. This goes through every key of
+/// `COMMON_KEYS` and `WIDEST_KEYS` with every set of modifiers, and for each
+/// through `all_problems_of`. `Used` comes only from Windows, so it is held to
+/// the keys that Windows has. Linux knows more names of keys than these, and a
+/// desktop can give a reason that is not here: neither is held to anything.
+pub(super) fn check_key_notes_take_no_more_lines() {
+    #[cfg(windows)]
+    for name in (0..=255).filter_map(Combo::name_of) {
+        assert!(COMMON_KEYS.split_whitespace().any(|key| key == name), "{name}");
+    }
+    let common: Vec<Combo> = COMMON_KEYS.split_whitespace().flat_map(with_all_mods).collect();
+    let used = common.iter().map(|combo| (combo.to_string(), KeyState::Used));
+    let widest = WIDEST_KEYS.into_iter().flat_map(with_all_mods).collect::<Vec<_>>();
+    let others = common.iter().chain(&widest).flat_map(|combo| all_problems_of(combo).into_iter().map(|state| (combo.to_string(), state)));
+    let states: Vec<(String, KeyState)> = used.chain(others).collect();
+    let look = |states: &[(String, KeyState)]| -> Vec<String> {
+        let lines = |lang: Lang| -> Vec<usize> {
+            let (fonts, texts) = (Fonts::for_lang(lang), Texts::of(lang));
+            states.iter().map(|(combo, state)| fonts.wrap(Face::Regular, 13.0, &state.problem(texts, combo).unwrap(), SIDE, 9).len()).collect()
+        };
+        let english = lines(Lang::En);
+        assert!(english.iter().all(|lines| *lines <= 3), "a note has no more lines");
+        let longer = |lang: &Lang| lines(*lang).into_iter().zip(&english).zip(states).filter(|((theirs, english), _)| theirs > english).map(|(_, state)| format!("{} {state:?}", lang.code())).collect::<Vec<_>>();
+        Lang::ALL.iter().flat_map(longer).collect()
     };
-    let english = lines(Lang::En);
-    assert!(english.iter().all(|lines| *lines <= 3), "a note has no more lines");
+    // Arabic is slow to measure, so every processor takes a part.
+    let part = states.len().div_ceil(std::thread::available_parallelism().map_or(4, usize::from));
     let longer: Vec<String> = std::thread::scope(|scope| {
-        let looks: Vec<_> = Lang::ALL.iter().map(|lang| (lang, scope.spawn(|| lines(*lang)))).collect();
-        looks.into_iter().flat_map(|(lang, look)| {
-            let theirs = look.join().unwrap();
-            let (states, english) = (&states, &english);
-            (0..states.len()).filter(move |at| theirs[*at] > english[*at]).map(move |at| format!("{} {:?}", lang.code(), states[at])).collect::<Vec<_>>()
-        }).collect()
+        let looks: Vec<_> = states.chunks(part).map(|states| scope.spawn(move || look(states))).collect();
+        looks.into_iter().flat_map(|look| look.join().unwrap()).collect()
     });
-    assert!(longer.is_empty(), "\n{}", longer.join("\n"));
+    assert!(longer.is_empty(), "{} of {} need a line more:\n{}", longer.len(), states.len(), longer.join("\n"));
 }
 
 /// A note that is shorter than the English one leaves its lines free.
@@ -488,7 +539,7 @@ fn widest_status(fonts: &Fonts, full: bool) -> (Status, u32) {
 fn problems_of(combo: &Combo, desktop: &str, command: &str) -> [KeyState; 5] {
     [
         KeyState::Taken(desktop.to_string()),
-        // As long as the longest reason that Renver has itself.
+        // A reason of usual length. `all_problems_of` has the long ones.
         KeyState::Refused(desktop.to_string(), "1234 5678 9012 3456 7890 1234 5678".to_string()),
         KeyState::Sway(format!("bindsym {} exec {command}", combo.sway())),
         KeyState::Manual(command.to_string()),
