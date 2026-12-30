@@ -3,7 +3,7 @@
 //! config file or the daemon, so all of it runs in tests. Only a layout of the
 //! input overlay is read, if the config names one.
 
-use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, Line, PALE_PINK, Piece, PINK, Rect, Stencil, WHITE};
+use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, Level, Line, PALE_PINK, Piece, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
 use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Strictness, Theme, Track};
@@ -618,9 +618,9 @@ enum Item {
     Screen { rect: Rect, color: Color },
     /// The outline of a pill.
     Ring { rect: Rect, thickness: f32, color: Color },
-    /// `kana` says whether there are any in the whole text, of which `text` can
-    /// be a line.
-    Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String, kana: bool },
+    /// `text` can be a line of a longer one. `kana` and `levels` are those of a
+    /// `Piece`, which come from the whole.
+    Text { face: Face, size: f32, x: f32, baseline: f32, color: Color, text: String, kana: bool, levels: Option<Vec<Level>> },
     /// The horse beside the name.
     Horse { rect: Rect },
     /// The two letters on the button for the languages.
@@ -677,10 +677,10 @@ impl Sketch<'_> {
 
     /// Text starting at `x`, centred on the height `middle`. Returns its width.
     fn text<'t>(&mut self, face: Face, size: f32, x: f32, middle: f32, color: Color, text: impl Into<Piece<'t>>) -> f32 {
-        let Piece { text, kana } = text.into();
+        let piece @ Piece { text, kana, levels } = text.into();
         let baseline = middle + self.fonts.cap_height(face, size) / 2.0;
-        self.scene.items.push(Item::Text { face, size, x, baseline, color, text: text.to_string(), kana });
-        self.fonts.width(face, size, Piece { text, kana })
+        self.scene.items.push(Item::Text { face, size, x, baseline, color, text: text.to_string(), kana, levels: levels.map(<[Level]>::to_vec) });
+        self.fonts.width(face, size, piece)
     }
 
     /// Text ending at `right`. Returns its width.
@@ -2160,7 +2160,7 @@ impl Panel {
                 Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
                 Item::Screen { rect, color } => canvas.ring(*rect, 6.0, 1.5, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
-                Item::Text { face, size, x, baseline, color, text, kana } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, Piece { text, kana: *kana }),
+                Item::Text { face, size, x, baseline, color, text, kana, levels } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, Piece { text, kana: *kana, levels: levels.as_deref() }),
                 Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
                 Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
                 Item::List { rect } => {

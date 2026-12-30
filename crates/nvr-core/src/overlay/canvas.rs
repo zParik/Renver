@@ -3,11 +3,15 @@
 
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
 use fontdue::{Font, FontSettings, Metrics};
+use harfrust::{Buffer, ShapeOptions, ShapePlan, ShaperFont};
 use ttf_parser::{RawFace, Tag, cmap};
+pub use unicode_bidi::Level;
+use unicode_bidi::{BidiInfo, Direction};
 
 use crate::lang::Lang;
 
@@ -161,7 +165,8 @@ fn is_wide(character: char) -> bool {
 pub(super) fn may_part(before: char, after: char) -> bool {
     // Asked first, because it says no to every pair of a Latin text.
     let wide = is_wide(before) || is_wide(after);
-    wide && !(holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after))
+    // Nobody sees a mark for the order, so it stays with what it is beside.
+    wide && !(steers(before) || steers(after) || holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after))
 }
 
 /// Whether `character` is a kana, which only Japanese has.
@@ -169,18 +174,52 @@ fn is_kana(character: char) -> bool {
     matches!(character, '\u{3040}'..='\u{30ff}')
 }
 
+/// Whether `character` is of a script that is written from the right.
+fn runs_from_the_right(character: char) -> bool {
+    matches!(character, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+}
+
+/// Whether `character` is a mark that steers the order of a text from both
+/// sides. It is never drawn and has no width.
+fn steers(character: char) -> bool {
+    matches!(character, '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
+}
+
+/// Whether `text` could have a character of one of these two kinds. It says no
+/// at once to the many texts whose characters all come before U+0590.
+fn may_run_both_ways(text: &str) -> bool {
+    // The first byte of U+0590. Those that go on with a character are lower.
+    text.bytes().any(|byte| byte >= 0xd6)
+}
+
+/// Whether `character` is a letter of Arabic, or a mark over or under one. The
+/// digits and the signs between the words are not.
+fn joins(character: char) -> bool {
+    matches!(character, '\u{610}'..='\u{61a}' | '\u{620}'..='\u{65f}' | '\u{66e}'..='\u{6d3}' | '\u{6d5}'..='\u{6dc}' | '\u{6df}'..='\u{6e8}' | '\u{6ea}'..='\u{6ef}' | '\u{6fa}'..='\u{6fc}' | '\u{6ff}')
+}
+
+/// What is drawn for `character` where the text runs from the right: for a
+/// bracket its partner, so that it still opens towards what it holds.
+fn turned(character: char) -> char {
+    const BRACKETS: [char; 10] = ['(', ')', '[', ']', '{', '}', '<', '>', '«', '»'];
+    BRACKETS.iter().position(|bracket| *bracket == character).map_or(character, |at| BRACKETS[at ^ 1])
+}
+
 /// A line of a longer text, or what was left of one that was cut. It is set in
-/// the fonts that the whole text is set in, also where it has no kana itself.
+/// the fonts that the whole text is set in, also where it has no kana itself,
+/// and in the order that it has as a part of the whole.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Line {
     pub text: String,
     /// Whether the whole text has kana.
     kana: bool,
+    /// As in `Piece`.
+    levels: Option<Vec<Level>>,
 }
 
 impl From<String> for Line {
     fn from(text: String) -> Self {
-        Self { kana: text.contains(is_kana), text }
+        Self { kana: text.contains(is_kana), text, levels: None }
     }
 }
 
@@ -190,11 +229,31 @@ pub struct Piece<'a> {
     pub text: &'a str,
     /// Whether the whole text has kana.
     pub kana: bool,
+    /// How deep each byte of a line lies in the runs from the left and from the
+    /// right of the whole text (UAX 9). A whole text has none here, and nor has
+    /// a line of one without a character that runs from the right.
+    pub levels: Option<&'a [Level]>,
+}
+
+impl Piece<'_> {
+    /// This part of it, and three dots if `dots`. They stand where the text
+    /// would go on.
+    fn line(self, part: Range<usize>, dots: bool) -> Line {
+        let mut line = Line { text: self.text[part.clone()].to_string(), kana: self.kana, levels: self.levels.map(|levels| levels[part.clone()].to_vec()) };
+        if dots {
+            line.text.push('…');
+            if let (Some(levels), Some(whole)) = (&mut line.levels, self.levels) {
+                let next = whole.get(part.end).or(whole.last()).copied().unwrap_or(Level::ltr());
+                levels.resize(line.text.len(), next);
+            }
+        }
+        line
+    }
 }
 
 impl<'a> From<&'a str> for Piece<'a> {
     fn from(text: &'a str) -> Self {
-        Self { text, kana: text.contains(is_kana) }
+        Self { text, kana: text.contains(is_kana), levels: None }
     }
 }
 
@@ -206,7 +265,7 @@ impl<'a> From<&'a String> for Piece<'a> {
 
 impl<'a> From<&'a Line> for Piece<'a> {
     fn from(line: &'a Line) -> Self {
-        Self { text: &line.text, kana: line.kana }
+        Self { text: &line.text, kana: line.kana, levels: line.levels.as_deref() }
     }
 }
 
@@ -304,6 +363,16 @@ struct Held {
     coming: PerFont<Cell<Option<JoinHandle<Arc<Font>>>>>,
     /// The height of their capital letters as a share of the font size.
     capitals: PerFont<OnceCell<f32>>,
+    /// What joins the letters of the Arabic font, for each face.
+    joiners: [OnceCell<Joiner>; 3],
+}
+
+/// The Arabic font as the crate reads it that joins letters.
+struct Joiner {
+    font: harfrust::Font,
+    /// The rules of the font for Arabic, for text from the left and from the
+    /// right. Letters only ever run from the left where a mark forces them to.
+    plans: [ShapePlan; 2],
 }
 
 impl Held {
@@ -345,6 +414,14 @@ impl Held {
         *place(&self.capitals, source).get_or_init(|| self.font(source).metrics(letter, 1000.0).height as f32 / 1000.0)
     }
 
+    fn joiner(&self, face: Face) -> &Joiner {
+        self.joiners[face as usize].get_or_init(|| {
+            let font = harfrust::Font::new(Family::Arabic.bytes(face), 0).expect("the built-in font is valid");
+            let plans = [harfrust::Direction::LeftToRight, harfrust::Direction::RightToLeft].map(|direction| ShapePlan::new(&font, direction, Some(harfrust::Script::ARABIC), None, &[]));
+            Joiner { font, plans }
+        })
+    }
+
     /// How large the glyphs of `source` are drawn, as a share of the size asked
     /// for. The capital letters of the Cyrillic font are taller than those of
     /// Archivo, which stand beside them.
@@ -356,6 +433,14 @@ impl Held {
     }
 }
 
+/// Glyphs that stay beside each other in a row: one, or a stretch of joined
+/// letters. Their places count from where the stretch starts.
+struct Unit {
+    level: Level,
+    glyphs: Vec<Glyph>,
+    advance: f32,
+}
+
 /// A glyph with its place in a row, counted from where the row starts on its
 /// baseline, to the right and down, in units of the size asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -365,11 +450,12 @@ pub struct Glyph {
     pub index: u16,
     pub x: f32,
     pub y: f32,
-    /// The byte of the text at which the character that it stands for begins.
+    /// The byte of the text at which the character that it stands for begins,
+    /// or the first of them: a letter and the marks on it count as one.
     pub at: usize,
 }
 
-/// A text as the glyphs that show it.
+/// A text as the glyphs that show it, in the order in which they are seen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub glyphs: Vec<Glyph>,
@@ -383,6 +469,8 @@ pub struct Fonts {
     /// The same for a text with kana. It is Japanese whatever the panel speaks,
     /// so the Japanese font comes before the Chinese one.
     others_with_kana: Vec<Family>,
+    /// Whether the language runs from the right.
+    rtl: bool,
     /// Rendered glyphs by font, number and the size asked for.
     pictures: HashMap<(Source, u16, u32), (Metrics, Vec<u8>)>,
 }
@@ -436,12 +524,13 @@ impl Fonts {
     }
 
     fn on(shelf: &'static Shelf) -> Self {
-        let held = Held { shelf, fonts: Default::default(), coming: Default::default(), capitals: Default::default() };
-        Self { held, others: Vec::new(), others_with_kana: Vec::new(), pictures: HashMap::new() }
+        let held = Held { shelf, fonts: Default::default(), coming: Default::default(), capitals: Default::default(), joiners: Default::default() };
+        Self { held, others: Vec::new(), others_with_kana: Vec::new(), rtl: false, pictures: HashMap::new() }
     }
 
     fn speaking(mut self, lang: Lang) -> Self {
         let own = Family::of(lang);
+        self.rtl = lang.rtl();
         self.others = own.into_iter().chain(Family::ALL.into_iter().filter(|family| Some(*family) != own)).collect();
         // Japanese goes to where Chinese is, unless it is before that anyway.
         let mut with_kana: Vec<Family> = self.others.iter().copied().filter(|family| *family != Family::Japanese).collect();
@@ -459,7 +548,7 @@ impl Fonts {
     /// time. Their widths would read them one after another.
     pub fn begin(&self, face: Face, texts: &[&str]) {
         for text in texts {
-            text.chars().filter_map(|character| self.find(face, character, self.others_for((*text).into()))).for_each(|(source, _)| self.held.begin(source));
+            text.chars().filter(|character| !steers(*character)).filter_map(|character| self.find(face, character, self.others_for((*text).into()))).for_each(|(source, _)| self.held.begin(source));
         }
     }
 
@@ -494,6 +583,10 @@ impl Fonts {
 
     /// The glyphs for `piece` with the first at `start`, and where they end.
     fn glyphs(&self, face: Face, size: f32, piece: Piece, start: f32) -> (Vec<Glyph>, f32) {
+        let own = if piece.levels.is_none() { self.levels(piece.text) } else { None };
+        if let Some(levels) = piece.levels.or(own.as_deref()) {
+            return self.ordered(face, size, piece, levels, start);
+        }
         let mut pen = start;
         let others = self.others_for(piece);
         let place = |(at, character)| {
@@ -502,8 +595,86 @@ impl Fonts {
             pen += advance;
             Glyph { source, index, x, y: 0.0, at }
         };
-        let glyphs = piece.text.char_indices().map(place).collect();
+        let mut glyphs = Vec::with_capacity(piece.text.len());
+        if may_run_both_ways(piece.text) {
+            glyphs.extend(piece.text.char_indices().filter(|(_, character)| !steers(*character)).map(place));
+        } else {
+            glyphs.extend(piece.text.char_indices().map(place));
+        }
         (glyphs, pen)
+    }
+
+    /// How deep each byte of the whole `text` lies in its runs from the left
+    /// and from the right, by UAX 9. None for a text that has nothing from the
+    /// right, which is set as it is written. Archivo alone sets every text so.
+    fn levels(&self, text: &str) -> Option<Vec<Level>> {
+        if self.others.is_empty() || !may_run_both_ways(text) || !text.contains(runs_from_the_right) {
+            return None;
+        }
+        let base = match unicode_bidi::get_base_direction_full(text) {
+            Direction::Ltr => Level::ltr(),
+            Direction::Rtl => Level::rtl(),
+            // It has no letter that says so.
+            Direction::Mixed if self.rtl => Level::rtl(),
+            Direction::Mixed => Level::ltr(),
+        };
+        Some(BidiInfo::new(text, Some(base)).levels)
+    }
+
+    /// `glyphs` for a text that has `levels`.
+    fn ordered(&self, face: Face, size: f32, piece: Piece, levels: &[Level], start: f32) -> (Vec<Glyph>, f32) {
+        let others = self.others_for(piece);
+        let is_joined = |character: char| joins(character) && matches!(self.find(face, character, others), Some(((Some(Family::Arabic), _), _)));
+        let mut units: Vec<Unit> = Vec::new();
+        let mut rest = piece.text.char_indices().filter(|(_, character)| !steers(*character)).peekable();
+        while let Some((at, character)) = rest.next() {
+            let level = levels[at];
+            if is_joined(character) {
+                let mut end = at + character.len_utf8();
+                // A mark for the order between two letters parts them.
+                while let Some((next, character)) = rest.next_if(|(next, character)| *next == end && levels[*next] == level && is_joined(*character)) {
+                    end = next + character.len_utf8();
+                }
+                units.push(self.joined(face, size, piece.text, at..end, level));
+            } else {
+                let drawn = if level.is_rtl() { turned(character) } else { character };
+                let (source, index, advance) = self.set(face, size, drawn, others);
+                units.push(Unit { level, glyphs: vec![Glyph { source, index, x: 0.0, y: 0.0, at }], advance });
+            }
+        }
+        let mut pen = start;
+        let mut glyphs = Vec::with_capacity(piece.text.len());
+        for unit in BidiInfo::reorder_visual(&units.iter().map(|unit| unit.level).collect::<Vec<_>>()) {
+            let unit = &units[unit];
+            glyphs.extend(unit.glyphs.iter().map(|glyph| Glyph { x: pen + glyph.x, ..*glyph }));
+            pen += unit.advance;
+        }
+        // Added up as it is written, so that the same text is as wide in every
+        // order.
+        (glyphs, units.iter().fold(start, |sum, unit| sum + unit.advance))
+    }
+
+    /// The letters of Arabic in this `part` of `text`, joined.
+    fn joined(&self, face: Face, size: f32, text: &str, part: Range<usize>, level: Level) -> Unit {
+        let source = (Some(Family::Arabic), face);
+        let Joiner { font, plans } = self.held.joiner(face);
+        let plan = &plans[usize::from(level.is_rtl())];
+        let mut buffer = Buffer::new();
+        buffer.push_str(&text[part.clone()]);
+        buffer.set_direction(plan.direction());
+        buffer.set_script(plan.script());
+        harfrust::shape(&ShaperFont::new(font), &mut buffer, ShapeOptions::new().plan(Some(plan))).expect("the plan is for this text");
+        // It counts in the units of the font, and up from the baseline.
+        let unit = size * self.held.scale(source) / self.held.font(source).units_per_em();
+        let mut pen = 0;
+        let place = |(info, position): (&harfrust::GlyphInfo, &harfrust::GlyphPosition)| {
+            let (x, y) = ((pen + position.x_offset) as f32 * unit, -position.y_offset as f32 * unit);
+            pen += position.x_advance;
+            // The cluster is the first byte of what the glyph stands for.
+            Glyph { source, index: info.glyph_id as u16, x, y, at: part.start + info.cluster as usize }
+        };
+        let glyphs = buffer.glyph_infos().iter().zip(buffer.glyph_positions()).map(place).collect();
+        Unit { level, glyphs, advance: pen as f32 * unit }
     }
 
     /// `text` set at `size`.
@@ -515,7 +686,7 @@ impl Fonts {
     /// Whether every character of `text` is in one of these fonts, in both of
     /// the weights that texts are set in.
     pub fn shows(&self, text: &str) -> bool {
-        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character, self.others_for(text.into())).is_some()))
+        text.chars().filter(|character| !steers(*character)).all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character, self.others_for(text.into())).is_some()))
     }
 
     /// Width of `text` set at `size`.
@@ -564,58 +735,82 @@ impl Fonts {
     /// sign for becomes the one it has, U+00A0, so that a name of a window
     /// never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<Line> {
-        let text = self.with_held_spaces(face, text);
-        // The fonts are chosen once, for the whole text.
-        let kana = text.contains(is_kana);
-        let others = self.others_for(Piece { text: &text, kana });
-        let advance = |character: char| self.set(face, size, character, others).2;
-        let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
-        let mut out: Vec<String> = Vec::new();
+        // With one space between its words, every line is a part of the text.
+        let text = self.with_held_spaces(face, text).split(may_end_a_line).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        // The fonts and the order are chosen once, for the whole text.
+        let levels = self.levels(&text);
+        let whole = Piece { levels: levels.as_deref(), ..text.as_str().into() };
+        let others = self.others_for(whole);
+        let advance = |character: char| if steers(character) { 0.0 } else { self.set(face, size, character, others).2 };
+        // Letters that join are only as wide as the line that they are in.
+        let measured = |line: Range<usize>, dots: bool| self.width(face, size, &whole.line(line, dots));
+        // Where each line is in the text, and whether three dots follow it.
+        let mut out: Vec<(Range<usize>, bool)> = Vec::new();
         // Width of the last line, added to as the line grows.
         let mut last = 0.0;
-        let words = text.split(may_end_a_line).filter(|word| !word.is_empty());
-        // Each part with what is before it on the same line: a space, if it
-        // begins a word.
-        let mut parts = words.flat_map(|word| self.parts(word).into_iter().enumerate().map(|(index, part)| (if index == 0 { " " } else { "" }, part)));
-        while let Some((space, part)) = parts.next() {
-            let longer = add(add(last, space), part);
-            let fits = !out.is_empty() && longer <= width;
+        let mut at = 0;
+        // Each part ends where the next one begins, or at the space before it.
+        let words = text.split(' ').filter(|word| !word.is_empty());
+        let parts = words.flat_map(|word| self.parts(word).into_iter().enumerate()).map(|(index, part)| {
+            let start = if index == 0 && at > 0 { at + 1 } else { at };
+            at = start + part.len();
+            start..at
+        });
+        for part in parts {
+            let from = out.last().map_or(part.start, |(line, _)| line.end);
+            let added = |start: f32, range: Range<usize>| text[range].chars().fold(start, |sum, character| sum + advance(character));
+            let longer = match (&levels, out.last()) {
+                (Some(_), Some((line, _))) => measured(line.start..part.end, false),
+                _ => added(last, from..part.end),
+            };
             let full = out.len() >= lines;
             match out.last_mut() {
-                Some(line) if fits => {
-                    line.push_str(space);
-                    line.push_str(part);
+                Some((line, _)) if longer <= width => {
+                    line.end = part.end;
                     last = longer;
                 }
-                Some(line) if full => {
-                    // Out of lines: `part` and the rest are dropped.
-                    line.push_str(space);
-                    line.push('…');
-                    parts.by_ref().for_each(drop);
+                Some((line, dots)) if full => {
+                    // Out of lines: `part` and the rest are dropped. A space
+                    // before it stays.
+                    line.end = part.start;
+                    *dots = true;
+                    break;
                 }
                 _ => {
-                    out.push(part.to_string());
-                    last = add(0.0, part);
+                    last = added(0.0, part.clone());
+                    out.push((part, false));
                 }
             }
         }
-        let dots = advance('…');
-        for line in &mut out {
+        let three = advance('…');
+        for (line, dots) in &mut out {
             // A single part longer than the line, or a line the dots pushed over.
-            if self.width(face, size, Piece { text: line, kana }) > width {
-                let kept = line.trim_end_matches('…').trim_end();
+            if measured(line.clone(), *dots) > width {
+                let kept = text[line.clone()].trim_end_matches('…').trim_end();
                 // The longest beginning that fits with the dots after it.
-                let (mut end, mut sum) = (0, 0.0);
-                for (at, character) in kept.char_indices() {
-                    sum += advance(character);
-                    if sum + dots <= width {
-                        end = at + character.len_utf8();
+                let end = if levels.is_some() {
+                    let ends: Vec<usize> = kept.char_indices().map(|(at, _)| at).chain([kept.len()]).collect();
+                    let (mut fits, mut over) = (0, ends.len());
+                    while over - fits > 1 {
+                        let middle = (fits + over) / 2;
+                        if measured(line.start..line.start + ends[middle], true) <= width { fits = middle } else { over = middle }
                     }
-                }
-                *line = kept[..end].trim_end().to_string() + "…";
+                    ends[fits]
+                } else {
+                    let (mut end, mut sum) = (0, 0.0);
+                    for (at, character) in kept.char_indices() {
+                        sum += advance(character);
+                        if sum + three <= width {
+                            end = at + character.len_utf8();
+                        }
+                    }
+                    end
+                };
+                line.end = line.start + kept[..end].trim_end().len();
+                *dots = true;
             }
         }
-        out.into_iter().map(|text| Line { text, kana }).collect()
+        out.into_iter().map(|(line, dots)| whole.line(line, dots)).collect()
     }
 
     fn picture(&mut self, source: Source, index: u16, pixels: f32) -> &(Metrics, Vec<u8>) {
@@ -975,7 +1170,7 @@ impl<T: AsRef<str>> PartialEq<T> for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::Lang;
+    use crate::lang::{Lang, Text, Texts};
 
     #[test]
     fn a_pill_is_solid_inside_and_leaves_its_corners_out() {
@@ -1545,6 +1740,209 @@ mod tests {
         assert_eq!(fonts.wrap(Face::Regular, 13.0, "下一个剪辑从这里开始。", width, 3), ["下一个剪辑…"]);
     }
 
+    /// The bytes of the text that the glyphs stand for, from the left, each once.
+    fn order(fonts: &Fonts, text: &str) -> Vec<usize> {
+        order_of(&fonts.row(Face::Regular, 14.0, text))
+    }
+
+    fn order_of(row: &Row) -> Vec<usize> {
+        let mut order: Vec<usize> = row.glyphs.iter().map(|glyph| glyph.at).collect();
+        order.dedup();
+        order
+    }
+
+    #[test]
+    fn a_key_name_inside_arabic_keeps_its_own_order() {
+        let arabic = Fonts::for_lang(Lang::Ar);
+        // The word is 6 bytes, the space is byte 6, and the key is 7 to 13.
+        let text = "حفظ ALT+F10";
+        assert_eq!(order(&arabic, text), [7, 8, 9, 10, 11, 12, 13, 6, 4, 2, 0]);
+    }
+
+    #[test]
+    fn an_arabic_name_in_the_english_panel_stays_where_it_is_in_the_line() {
+        let english = Fonts::for_lang(Lang::En);
+        assert_eq!(order(&english, "A لعب B"), [0, 1, 6, 4, 2, 8, 9]);
+    }
+
+    #[test]
+    fn a_number_with_its_unit_reads_from_the_right() {
+        assert_eq!(order(&Fonts::for_lang(Lang::Ar), "30 ث"), [3, 2, 0, 1]);
+    }
+
+    #[test]
+    fn a_text_without_a_direction_has_that_of_the_language() {
+        // A digit of Arabic does not say which way the text goes.
+        assert_eq!(order(&Fonts::for_lang(Lang::Ar), "٣!"), [2, 0]);
+        assert_eq!(order(&Fonts::for_lang(Lang::En), "٣!"), [0, 2]);
+    }
+
+    #[test]
+    fn a_path_inside_arabic_stays_whole() {
+        let texts = Texts::made_up(Lang::Ar, "decimal = \".\"\n[text]\nclose = \"حفظ في {path} الآن\"\n");
+        let path = "/home/a/b.mp4";
+        let text = texts.fill(Text::Close, &[("path", path)]);
+        assert_eq!(text, format!("حفظ في \u{2068}{path}\u{2069} الآن"));
+        let first = text.find('/').unwrap();
+        let order = order(&Fonts::for_lang(Lang::Ar), &text);
+        let place = order.iter().position(|at| *at == first).unwrap();
+        assert_eq!(order[place..place + path.len()], (first..first + path.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_latin_name_alone_keeps_its_order_in_the_arabic_set() {
+        assert_eq!(order(&Fonts::for_lang(Lang::Ar), "Game!"), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn arabic_letters_join() {
+        let arabic = Fonts::for_lang(Lang::Ar);
+        for face in [Face::Regular, Face::SemiBold] {
+            let apart: f32 = ["ب", "ي", "ت"].into_iter().map(|letter| arabic.width(face, 14.0, letter)).sum();
+            assert!(arabic.width(face, 14.0, "بيت") < apart * 0.9);
+        }
+        // The mark over a letter stands for the byte at which the letter begins.
+        assert_eq!(order(&arabic, "سَلَام"), [10, 8, 4, 0]);
+        // Everything is as large as the size asks for.
+        let (small, large) = (arabic.row(Face::Regular, 14.0, "سَلَام"), arabic.row(Face::Regular, 28.0, "سَلَام"));
+        assert!((large.width - 2.0 * small.width).abs() < 0.01);
+        for (small, large) in small.glyphs.iter().zip(&large.glyphs) {
+            assert!((large.x - 2.0 * small.x).abs() < 0.01 && (large.y - 2.0 * small.y).abs() < 0.01);
+        }
+        assert!(small.glyphs.iter().any(|glyph| glyph.y < 0.0), "a mark is above its letter");
+    }
+
+    #[test]
+    fn a_bracket_that_runs_from_the_right_is_turned() {
+        let arabic = Fonts::for_lang(Lang::Ar);
+        let sign = |bracket: &str| Fonts::new().row(Face::Regular, 14.0, bracket).glyphs[0].index;
+        let row = arabic.row(Face::Regular, 14.0, "(نص)");
+        // The closing one stands on the left and looks like an opening one.
+        assert_eq!((row.glyphs[0].at, row.glyphs[0].index), (5, sign("(")));
+        for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("«", "»")] {
+            let row = arabic.row(Face::Regular, 14.0, &format!("{open}نص{close}"));
+            assert_eq!((row.glyphs[0].index, row.glyphs.last().unwrap().index), (sign(open), sign(close)));
+            let row = arabic.row(Face::Regular, 14.0, &format!("نص A{open}B{close}C"));
+            let latin: Vec<u16> = row.glyphs[..5].iter().map(|glyph| glyph.index).collect();
+            assert_eq!((latin[1], latin[3]), (sign(open), sign(close)), "not inside a name from the left");
+        }
+    }
+
+    /// The marks that steer the order, as UAX 9 has them.
+    const STEERING: [char; 7] = ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', '\u{61c}'];
+
+    #[test]
+    fn marks_for_the_order_are_never_drawn() {
+        for mark in STEERING {
+            for text in ["Save clip", "保存", "حفظ ALT+F10"] {
+                for fonts in [Fonts::new(), Fonts::for_lang(Lang::En), Fonts::for_lang(Lang::Ar)] {
+                    let with = format!("{mark}{text}{mark}");
+                    let (bare, row) = (fonts.row(Face::Regular, 14.0, text), fonts.row(Face::Regular, 14.0, &with));
+                    assert_eq!(row.width, bare.width, "{mark:?} {text}");
+                    assert_eq!(row.glyphs.len(), bare.glyphs.len(), "{mark:?} {text}");
+                    assert_eq!(fonts.shows(&with), fonts.shows(text), "{mark:?} {text}");
+                    let line = &fonts.wrap(Face::Regular, 14.0, &with, bare.width + 0.01, 1)[0];
+                    assert_eq!(line.text, with);
+                }
+            }
+        }
+        let fonts = Fonts::for_lang(Lang::En);
+        fonts.begin(Face::Regular, &["a\u{200f}b\u{200e}"]);
+        assert_eq!((fonts.width(Face::Regular, 14.0, "\u{2068}\u{200f}\u{2069}"), fonts.read()), (0.0, vec![]));
+    }
+
+    #[test]
+    fn a_mark_for_the_order_parts_no_sign_from_its_word() {
+        // The full stop may not start a line, and the mark before it does not
+        // change that.
+        assert_eq!(wrapped(Lang::En, "\u{2068}保存录像\u{2069}。好", "保存录像", 3), ["\u{2068}保存录", "像\u{2069}。好"]);
+    }
+
+    #[test]
+    fn a_hebrew_title_does_not_crash() {
+        let mut fonts = Fonts::for_lang(Lang::En);
+        let text = "שלום (Game)\n\u{202b}א\u{202c}";
+        // No font has these letters, so they are boxes, from the right.
+        assert_eq!(order(&fonts, "שלום"), [6, 4, 2, 0]);
+        assert!(!fonts.shows(text) && fonts.width(Face::Regular, 14.0, text) > 0.0);
+        assert!(!fonts.wrap(Face::Regular, 14.0, text, 40.0, 2).is_empty());
+        Canvas::new(&mut [0; 100 * 20], 100, 20).text(&mut fonts, Face::Regular, 14.0, 0.0, 15.0, WHITE, text);
+        assert_eq!(fonts.read(), []);
+    }
+
+    #[test]
+    fn an_arabic_line_is_cut_with_dots_at_a_letter() {
+        let fonts = Fonts::for_lang(Lang::Ar);
+        for text in ["لعبة طويلة الاسم جدا", "لعبةطويلةالاسمجدا", "لعبة C:/games/long/name.exe"] {
+            let half = fonts.width(Face::Regular, 13.0, text) / 2.0;
+            let lines = fonts.wrap(Face::Regular, 13.0, text, half, 1);
+            assert_eq!(lines.len(), 1);
+            let line = &lines[0];
+            assert!(line.text.ends_with('…') && text.starts_with(line.text.trim_end_matches('…')) && line.text.chars().count() > 4, "{line:?}");
+            assert!(fonts.width(Face::Regular, 13.0, line) <= half, "{line:?}");
+            assert!(fonts.shows(&line.text));
+        }
+        // The whole word fits once the space before the dots is gone.
+        let width = fonts.width(Face::Regular, 13.0, "حفظ…") + 0.01;
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, "حفظ المقطع", width, 1), ["حفظ…"]);
+    }
+
+    #[test]
+    fn an_arabic_text_breaks_at_spaces_by_its_joined_widths() {
+        let fonts = Fonts::for_lang(Lang::Ar);
+        let text = "اضغط على المفتاح لحفظ آخر مقطع من اللعبة";
+        let width = fonts.width(Face::Regular, 13.0, "اضغط على المفتاح لحفظ") + 0.01;
+        let lines = fonts.wrap(Face::Regular, 13.0, text, width, 3);
+        assert_eq!(lines, ["اضغط على المفتاح لحفظ", "آخر مقطع من اللعبة"]);
+        // A hair less, and the last word goes down.
+        assert_eq!(fonts.wrap(Face::Regular, 13.0, text, width - 0.02, 3)[0], "اضغط على المفتاح");
+    }
+
+    #[test]
+    fn a_line_of_an_arabic_text_is_ordered_as_a_part_of_the_whole() {
+        let fonts = Fonts::for_lang(Lang::Ar);
+        let set = |line: &Line| order_of(&fonts.row(Face::Regular, 13.0, line));
+        let wrap = |text: &str, held: &str| fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.01, 2);
+        // The second line begins with a Latin word and still runs from the
+        // right, and so does one without an Arabic letter.
+        let lines = wrap("احفظ المقطع ALT حفظ", "احفظ المقطع");
+        assert_eq!(lines, ["احفظ المقطع", "ALT حفظ"]);
+        assert_eq!(set(&lines[1]), [8, 6, 4, 3, 0, 1, 2]);
+        let lines = wrap("احفظ المقطع ALT!", "احفظ المقطع");
+        assert_eq!(set(&lines[1]), [3, 0, 1, 2]);
+        // A name between its two marks keeps its order on both lines.
+        let lines = wrap("احفظ المقطع \u{2068}Game 3 (DX)\u{2069} الآن", "احفظ المقطع Game");
+        assert_eq!(lines, ["احفظ المقطع \u{2068}Game", "3 (DX)\u{2069} الآن"]);
+        assert_eq!(set(&lines[1])[4..], [9, 0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn dots_stand_where_the_text_goes_on() {
+        let dots = |lang: Lang, text: &str, held: &str| {
+            let fonts = Fonts::for_lang(lang);
+            let line = fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.01, 1).remove(0);
+            let place = order_of(&fonts.row(Face::Regular, 13.0, &line)).iter().position(|at| *at == line.text.len() - '…'.len_utf8()).unwrap();
+            (line.text.clone(), place)
+        };
+        assert_eq!(dots(Lang::Ar, "حفظ المقطع", "حفظ …"), ("حفظ …".to_string(), 0));
+        // After a Latin word that goes on, and after an Arabic one.
+        assert_eq!(dots(Lang::Ar, "حفظ Minecraft", "حفظ Mine…"), ("حفظ …".to_string(), 0));
+        assert_eq!(dots(Lang::Ar, "Minecraft لعبة", "Mine…"), ("Mine…".to_string(), 4));
+        assert_eq!(dots(Lang::En, "A لعبةلعبة", "A لع…"), ("A …".to_string(), 2));
+    }
+
+    #[test]
+    fn only_a_text_from_the_right_needs_the_arabic_font() {
+        let fonts = Fonts::for_lang(Lang::En);
+        fonts.wrap(Face::Regular, 13.0, "Playing Game (2) \u{2068}x\u{2069}", 60.0, 2);
+        assert_eq!(fonts.read(), []);
+        assert!(fonts.held.joiners.iter().all(|joiner| joiner.get().is_none()));
+        fonts.row(Face::Regular, 14.0, "Playing لعبة");
+        assert_eq!(fonts.read(), [Family::Arabic]);
+        // Archivo alone sets every text as it is written.
+        assert_eq!(order(&Fonts::new(), "ab حفظ"), [0, 1, 2, 3, 5, 7]);
+    }
+
     /// Says how long the panel waits for the fonts of its language, with
     /// `cargo test --release -- --ignored --nocapture`.
     #[test]
@@ -1562,6 +1960,29 @@ mod tests {
                 fonts.width(face, 14.0, text);
             }
             eprintln!("{:?}: {:.1} ms", Family::of(lang).unwrap(), start.elapsed().as_secs_f32() * 1000.0);
+        }
+    }
+
+    /// Says how long a row takes, the first one and one of many, with
+    /// `cargo test --release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures"]
+    fn a_row_is_measured() {
+        for (lang, text) in [(Lang::En, "Say your phrase to save a clip. It is on now."), (Lang::Ar, "اضغط على ALT+F10 لحفظ آخر 30 ثانية من اللعبة.")] {
+            let fonts = Fonts::for_lang(lang);
+            // The fonts are read before.
+            fonts.places();
+            let start = std::time::Instant::now();
+            fonts.row(Face::Regular, 13.0, text);
+            let first = start.elapsed();
+            let round = || {
+                let start = std::time::Instant::now();
+                (0..1000).for_each(|_| drop(std::hint::black_box(fonts.row(Face::Regular, 13.0, std::hint::black_box(text)))));
+                start.elapsed().as_nanos() / 1000
+            };
+            let mut rounds: Vec<_> = (0..200).map(|_| round()).collect();
+            rounds.sort_unstable();
+            eprintln!("{lang:?}: {} ns the first time, then {} ns ({} to {})", first.as_nanos(), rounds[100], rounds[10], rounds[190]);
         }
     }
 

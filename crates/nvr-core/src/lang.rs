@@ -519,7 +519,18 @@ impl Texts {
 
     /// The text with each `{name}` replaced by its value.
     pub fn fill(&self, text: Text, values: &[(&str, &str)]) -> String {
-        filled(self.get(text), values)
+        self.with_values(self.get(text), values)
+    }
+
+    /// `text` with its values. In a language that runs from the right each is
+    /// put between U+2068 and U+2069, so that a path, a key or the name of a
+    /// game has an order of its own. The panel never draws these marks.
+    fn with_values(&self, text: &str, values: &[(&str, &str)]) -> String {
+        if !self.lang.rtl() {
+            return filled(text, values);
+        }
+        let apart: Vec<String> = values.iter().map(|(_, value)| format!("\u{2068}{value}\u{2069}")).collect();
+        filled(text, &values.iter().zip(&apart).map(|((name, _), value)| (*name, value.as_str())).collect::<Vec<_>>())
     }
 
     /// Every form of an entry; one for an entry that does not count.
@@ -535,7 +546,7 @@ impl Texts {
         let number = n.to_string();
         let mut all = vec![("n", number.as_str())];
         all.extend_from_slice(values);
-        filled(self.entries[text as usize].form(form(self.lang, n)), &all)
+        self.with_values(self.entries[text as usize].form(form(self.lang, n)), &all)
     }
 
     /// A number with so many places, with the decimal sign of the language.
@@ -906,6 +917,29 @@ mod tests {
         assert_eq!(Texts::of(Lang::En).fill(Text::MemoryGb, &[("m", "2")]), "about {n} GB of memory");
         // The number of a count is the one that was counted.
         assert_eq!(Texts::of(Lang::En).count(Text::CopiesLeft, 2, &[("n", "7")]), "2 clips left");
+    }
+
+    #[test]
+    fn fill_sets_values_apart_in_a_language_from_the_right() {
+        let source = "decimal = \".\"\n[text]\nmemory_gb = \"حوالي {n} غ\"\ncopies_left = { other = \"بقي {n}\" }\nclose = \"{n}\"\n";
+        let arabic = Texts::made_up(Lang::Ar, source);
+        assert_eq!(arabic.fill(Text::MemoryGb, &[("n", "1.5")]), "حوالي \u{2068}1.5\u{2069} غ");
+        assert_eq!(arabic.count(Text::CopiesLeft, 3, &[]), "بقي \u{2068}3\u{2069}");
+        assert_eq!(arabic.get(Text::MemoryGb), "حوالي {n} غ");
+        // A value may hold a text that was filled already.
+        assert_eq!(arabic.fill(Text::Close, &[("n", &arabic.fill(Text::Close, &[("n", "a")]))]), "\u{2068}\u{2068}a\u{2069}\u{2069}");
+        // Also while the language has no file and shows the English texts.
+        assert_eq!(Texts::of(Lang::En).in_place_of(Lang::Ar).fill(Text::MemoryGb, &[("n", "2")]), "about \u{2068}2\u{2069} GB of memory");
+    }
+
+    #[test]
+    fn fill_leaves_values_bare_in_a_language_from_the_left() {
+        for lang in EVERY.into_iter().filter(|lang| !lang.rtl()) {
+            let texts = Texts::of(lang);
+            let filled = [texts.fill(Text::MemoryGb, &[("n", "2")]), texts.count(Text::CopiesLeft, 3, &[])];
+            assert!(filled.iter().all(|text| !text.contains(['\u{2068}', '\u{2069}'])), "{lang:?}: {filled:?}");
+            assert!(filled[0].contains('2') && filled[1].contains('3'), "{lang:?}: {filled:?}");
+        }
     }
 
     #[test]

@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 fontdue = "0.9.5"
+# Joins the letters of Arabic.
+harfrust = "0.16"
 libc = "0.2.192"
 # Only for the list of inputs that the overlay knows. The program in it is for
 # Linux.
@@ -18,6 +20,8 @@ toml = "1.2.3"
 toml_edit = "0.25.22"
 # What `fontdue` reads the fonts with. Here it says which characters one has.
 ttf-parser = { version = "0.25.1", default-features = false }
+# The order in which text is seen that runs from the right, or both ways.
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 
 [target.'cfg(not(windows))'.dependencies]
 xkbcommon = "0.9.0"
