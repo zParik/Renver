@@ -2416,9 +2416,12 @@ impl Panel {
     /// The way that the left or the right arrow goes along the focused stop:
     /// back (-1) or on (1). In a language that runs from the right, what comes
     /// next is on the left. The small screen and a row of colours are not turned
-    /// inside, and there both arrows go where they point.
+    /// inside, and there both arrows go where they point. The rows of the two
+    /// lists stand below each other and have no side to turn. A step in the list
+    /// of languages can turn the panel, and the next one has to go on from there.
     fn way(&self, key: Key) -> i32 {
-        let turned = self.lang().rtl() && !matches!(self.focus, Some(Stop::Position | Stop::Color(_)));
+        let stays = matches!(self.focus, Some(Stop::Position | Stop::Color(_) | Stop::Display | Stop::Language));
+        let turned = self.lang().rtl() && !stays;
         if (key == Key::Right) != turned { 1 } else { -1 }
     }
 
@@ -4120,6 +4123,16 @@ mod tests {
     #[test]
     fn the_arrows_go_where_they_point_on_a_row_of_colours_that_is_not_turned() {
         check_the_arrows_on_a_row_of_colours(panel_in);
+    }
+
+    #[test]
+    fn left_and_right_go_on_in_the_list_of_languages_when_the_panel_is_turned() {
+        check_left_and_right_in_the_list_of_languages(running(true));
+    }
+
+    #[test]
+    fn left_and_right_go_the_same_way_in_the_list_of_displays_of_a_turned_panel() {
+        check_left_and_right_in_the_list_of_displays(panel_in, quiet);
     }
 
     #[test]

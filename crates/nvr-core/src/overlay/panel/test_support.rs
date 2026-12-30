@@ -1874,6 +1874,60 @@ pub(super) fn check_the_arrows_on_a_row_of_colours(panel_in: fn(&'static Texts) 
     }
 }
 
+/// Each step in the list of languages takes the language at once, and the panel
+/// can turn round with it. The rows stand below each other all the same: Left is
+/// the row before, and Right the one after.
+pub(super) fn check_left_and_right_in_the_list_of_languages(daemon: Daemon) {
+    let rows = Lang::ALL.len();
+    // One press more than there are rows, at either end too.
+    let presses: Vec<Key> = [(Key::Left, 3), (Key::Right, rows + 1), (Key::Left, rows + 1)].into_iter().flat_map(|(key, times)| std::iter::repeat_n(key, times)).collect();
+    let wanted: Vec<usize> = std::iter::repeat_n(0, 3).chain(1..=rows).chain([rows]).chain((0..rows).rev()).chain([0]).collect();
+    for open in [false, true] {
+        let mut panel = over(daemon.clone(), Lang::Ar);
+        panel.focus = Some(Stop::Language);
+        if open {
+            strike(&mut panel, Key::Enter);
+        }
+        let (mut found, mut turns) = (Vec::new(), 0);
+        for key in &presses {
+            let (row, right) = (Panel::language_row(&panel.config), panel.lang().rtl());
+            let effects = strike(&mut panel, *key);
+            let next = Panel::language_row(&panel.config);
+            assert_eq!(effects, if next == row { vec![] } else { vec![Effect::Apply(Scope::InPlace)] });
+            assert_eq!((lists_languages(&panel), panel.focus), (open, Some(Stop::Language)));
+            turns += usize::from(panel.lang().rtl() != right);
+            found.push(next.unwrap());
+        }
+        assert_eq!(found, wanted, "open: {open}");
+        assert!(turns >= 2, "the panel turned round on the way there and on the way back");
+    }
+}
+
+/// The displays stand below each other too.
+pub(super) fn check_left_and_right_in_the_list_of_displays(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    for texts in [Texts::of(Lang::En), english_from_the_right()] {
+        for open in [false, true] {
+            let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
+            info.record = Some("always".to_string());
+            info.displays = ["12", "34", "56"].map(|name| Display { name: name.to_string(), label: name.to_string() }).to_vec();
+            let mut panel = panel_in(texts);
+            panel.set_daemon(Daemon::Running(info));
+            panel.focus = Some(Stop::Display);
+            if open {
+                strike(&mut panel, Key::Enter);
+                let [first, second] = [0, 1].map(|row| panel.scene.hit_of(Control::Display(row)).unwrap());
+                assert!(first.x == second.x && first.bottom() <= second.y, "{first:?} and {second:?}");
+            }
+            let found = [Key::Left, Key::Right, Key::Right, Key::Right, Key::Left, Key::Left, Key::Left].map(|key| {
+                strike(&mut panel, key);
+                assert_eq!((panel.listing, panel.focus), (open, Some(Stop::Display)));
+                Panel::display_of(panel.displays(), &panel.config).unwrap()
+            });
+            assert_eq!(found, [0, 1, 2, 2, 1, 0, 0], "{:?}, open: {open}", texts.lang());
+        }
+    }
+}
+
 /// Where the parts of a picture stand from the left edge of `block`, which has
 /// to be the same in both panels.
 fn inside(panel: &Panel, block: Rect) -> Vec<(f32, f32)> {

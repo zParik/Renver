@@ -436,6 +436,16 @@ fn the_arrows_go_where_they_point_on_a_row_of_colours_that_is_not_turned() {
 }
 
 #[test]
+fn left_and_right_go_on_in_the_list_of_languages_when_the_panel_is_turned() {
+    check_left_and_right_in_the_list_of_languages(running(true));
+}
+
+#[test]
+fn left_and_right_go_the_same_way_in_the_list_of_displays_of_a_turned_panel() {
+    check_left_and_right_in_the_list_of_displays(panel_in, quiet);
+}
+
+#[test]
 fn the_sample_keys_and_the_small_screen_keep_their_inside() {
     check_what_keeps_its_inside(panel_in);
 }
