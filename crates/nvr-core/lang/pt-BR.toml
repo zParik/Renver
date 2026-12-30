@@ -8,9 +8,11 @@
 # names the theme first. "O buffer é limpo" would read as "is clean", so the
 # warnings say what applying does. A take of the phrase is an "amostra", as
 # "gravação" is the recording of the game. No-break spaces keep the lines of
-# `drag_to_move` whole. The status is "Gravando" whenever the buffer is filled,
-# so the recording that the player starts and stops is the "gravação manual", but
-# on the label of its key, which has no room for it.
+# `drag_to_move` whole and hold together the last words of `key_is_save`,
+# `key_is_record` and `key_is_screenshot`, so that no word stands alone on a last
+# line. The status is "Gravando" whenever the buffer is filled, so the recording
+# that the player starts and stops is the "gravação manual", but on the label of
+# its key, which has no room for it.
 
 decimal = ","
 
@@ -96,7 +98,7 @@ restart_daemon_for_discord = "Reinicie o daemon para ter o Discord em faixa pró
 input_overlay = "Overlay de teclas"
 off = "Desativado"
 on = "Ativado"
-drag_to_move = "Arraste para mover. Aparece só nos seus clipes, não na sua tela."
+drag_to_move = "Arraste para mover. Aparece só nos clipes, não na sua tela."
 overlay_theme = "Tema do overlay"
 auto_compress = "Comprimir clipes"
 size_warning = "Clipes acima de {secs} s podem ficar feios com {size} MB."
@@ -129,14 +131,14 @@ phrase_kept = "Frase gravada: {secs} s."
 cancel = "Cancelar"
 take_ready = "Amostra {take} de {takes}. Prepare-se."
 take_refused = "A última amostra não valeu: {why}."
-refused_short = "A última amostra não valeu: ela é curta demais."
+refused_short = "A última amostra não valeu: foi curta demais."
 refused_quiet = "A última amostra não valeu: nada nela foi mais alto que o ruído de fundo."
 refused_length = "A última amostra não valeu: a frase durou {secs} s, e deve durar de {least} a {most} s."
 refused_unlike = "A última amostra não valeu: ela durou {secs} s, e a primeira, {first} s. Diga a frase sempre do mesmo jeito."
-refused_unlike_again = "A última amostra não valeu: ela durou {secs} s de novo, e a primeira, {first} s, então é preciso refazer todas."
+refused_unlike_again = "A última amostra não valeu: de novo, {secs} s contra {first} s da primeira, então é preciso refazer todas."
 refused_few = "A última amostra não valeu: a frase exige pelo menos duas amostras, então é preciso refazer todas."
 refused_uneven = "A última amostra não valeu: uma amostra durou {shortest} s e outra, {longest} s, então é preciso refazer todas."
-refused_twice = "A última amostra não valeu: uma amostra dura mais que o dobro de outra, então é preciso refazer todas."
+refused_twice = "A última amostra não valeu: uma amostra durou mais que o dobro de outra, então é preciso refazer todas."
 take_speak = "Amostra {take} de {takes}. Diga a frase agora."
 phrase_recorded = "Frase gravada."
 notifications = "Notificações"
@@ -172,23 +174,23 @@ status_starting = "Iniciando o Renver"
 status_begins = "A gravação está começando"
 status_cannot = "Não é possível gravar: {why}"
 key_taken = "{combo} não está ativo: sua configuração do {desktop} já usa esse atalho"
-key_refused = "{combo} não está ativo, {desktop} diz: {reason}"
-key_sway = "Na config do Sway: {line}"
+key_refused = "{combo} foi recusado pelo {desktop}: {reason}"
+key_sway = "Adicione ao Sway: {line}"
 key_manual = "Associe {combo} a este comando nos atalhos do sistema: {command}"
 key_used = "Outro programa já usa {combo}"
 said_saving = "Salvando o clipe"
 said_saved = "Salvo: {path}"
-said_saved_still = "Salvo: {name}. A imagem do jogo está congelada. Coloque o jogo em modo de janela sem bordas para que o Renver possa gravá-lo."
+said_saved_still = "Salvo: {name}. O jogo aparece congelado no arquivo. Coloque o jogo em modo janela sem bordas para que o Renver possa gravá-lo."
 said_applied = "Alterações aplicadas"
 said_applied_except_restart = "Alterações aplicadas, exceto as que reiniciam a gravação"
-said_applied_restarted = "Alterações aplicadas, a gravação foi reiniciada com o buffer vazio"
-said_applied_stopped = "Alterações aplicadas, a gravação foi interrompida até um jogo começar"
+said_applied_restarted = "Alterações aplicadas, gravação reiniciada com o buffer vazio"
+said_applied_stopped = "Alterações aplicadas, gravação interrompida até um jogo começar"
 said_applied_except_restart_or_stop = "Alterações aplicadas, exceto as que reiniciam ou interrompem a gravação"
 said_applied_except_stop = "Alterações aplicadas, exceto as que interrompem a gravação"
 said_capturing = "Capturando {name} até fechar"
-said_released = "Captura interrompida: {name}"
-said_remembered = "Captura automática ativada para {name}, a partir da próxima abertura"
-said_forgotten = "Captura automática desativada para {name}"
+said_released = "Captura encerrada: {name}"
+said_remembered = "Detecção ativada para {name}, a partir da próxima vez que abrir"
+said_forgotten = "Detecção desativada para {name}"
 said_no_window = "Nenhuma janela estava sendo capturada"
 said_copies_none = "Não havia mais nenhum clipe para comprimir"
 said_copies_cancelled = { one = "Compressão de {n} clipe cancelada, o clipe foi mantido", other = "Compressão de {n} clipes cancelada, os clipes foram mantidos" }
@@ -196,5 +198,5 @@ said_film_to = "Gravação manual em andamento: {path}"
 said_film_stopped = "Gravação manual encerrada, salvando o vídeo"
 said_film_started = "Gravação manual iniciada"
 said_small_copy = "Cópia salva: {path} ({size} MB)"
-said_small_copy_kept = "Original mantido, em parte ilegível. Cópia: {path} ({size} MB)"
-said_small_copy_deleted = "Cópia salva, original apagado: {path} ({size} MB)"
+said_small_copy_kept = "Original mantido por erros de leitura. Cópia: {path} ({size} MB)"
+said_small_copy_deleted = "Original apagado. Cópia salva: {path} ({size} MB)"
