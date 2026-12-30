@@ -30,10 +30,11 @@ use nvr_core::still::Still;
 pub struct VideoInfo {
     pub params: CodecParams,
     pub fps: u32,
-    pub description: String,
+    /// The name it has in the config.
+    pub codec: String,
     /// The connector of the monitor whose size the frame has.
     pub output: String,
-    pub height: u32,
+    pub size: (u32, u32),
 }
 
 /// How long the graphics card may take to copy a picture of the screen. A
@@ -131,9 +132,9 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     let info = VideoInfo {
         params: encoder.params()?,
         fps,
+        codec: config.codec.clone(),
         output: name.clone(),
-        height: size.1,
-        description: format!("{name} {}x{} at {fps} fps, {}", size.0, size.1, config.codec),
+        size,
     };
     if let Some(ready) = ready.take() {
         let _ = ready.send(Ok(info));

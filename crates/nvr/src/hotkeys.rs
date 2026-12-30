@@ -14,6 +14,7 @@ mod kde;
 use crate::keys::Combo;
 use nvr_core::log;
 pub use nvr_core::hotkeys::Action;
+use nvr_core::overlay::panel::KeyState;
 
 /// What became of a hotkey that a backend was asked to register.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +58,19 @@ impl Desktop {
 
     /// What the user has to do themselves to get the hotkey.
     fn manual(self, combo: &Combo, action: Action) -> String {
+        let what = self.missing(combo, action);
+        match self {
+            Desktop::Sway => format!("add to your Sway config: {what}"),
+            Desktop::Other => format!("bind {combo} to this command in your desktop's shortcut settings: {what}"),
+        }
+    }
+
+    /// The line for the config of Sway, or the command to bind elsewhere.
+    fn missing(self, combo: &Combo, action: Action) -> String {
         let command = format!("nvr {}", action.subcommand());
         match self {
-            Desktop::Sway => format!("add to your Sway config: bindsym {} exec {command}", combo.sway()),
-            Desktop::Other => format!("bind {combo} to this command in your desktop's shortcut settings: {command}"),
+            Desktop::Sway => format!("bindsym {} exec {command}", combo.sway()),
+            Desktop::Other => command,
         }
     }
 }
@@ -154,6 +164,22 @@ impl Hotkeys {
         Self::describe(backend, self.desktop, action, self.keys[index].as_ref(), self.outcomes[index].as_ref())
     }
 
+    /// The same as a code, for a panel that has words of its own.
+    pub fn state(&self, action: Action) -> KeyState {
+        let index = action as usize;
+        let Some(combo) = &self.keys[index] else { return KeyState::Unset };
+        let backend = self.backend.as_ref().map(|backend| backend.name().to_string());
+        match (backend, &self.outcomes[index]) {
+            (Some(_), Some(Outcome::Registered)) => KeyState::Registered,
+            (Some(name), Some(Outcome::Taken)) => KeyState::Taken(name),
+            (Some(name), Some(Outcome::Failed(reason))) => KeyState::Refused(name, reason.clone()),
+            _ => {
+                let what = self.desktop.missing(combo, action);
+                if self.desktop == Desktop::Sway { KeyState::Sway(what) } else { KeyState::Manual(what) }
+            }
+        }
+    }
+
     fn describe(backend: Option<&str>, desktop: Desktop, action: Action, combo: Option<&Combo>, outcome: Option<&Outcome>) -> String {
         let label = action.label();
         let Some(combo) = combo else {
@@ -175,7 +201,8 @@ mod tests {
 
     use super::*;
 
-    /// A compositor that records what it is asked, and has one key taken.
+    /// A compositor that records what it is asked, has one key taken and
+    /// refuses ALT+Q.
     struct Fake {
         log: Arc<Mutex<Vec<String>>>,
         taken: &'static str,
@@ -188,7 +215,11 @@ mod tests {
 
         fn register(&mut self, action: Action, combo: &Combo, command: &str) -> Outcome {
             self.log.lock().unwrap().push(format!("register {} {combo} {command}", action.subcommand()));
-            if combo.to_string() == self.taken { Outcome::Taken } else { Outcome::Registered }
+            match combo.to_string() {
+                keys if keys == self.taken => Outcome::Taken,
+                keys if keys == "ALT+Q" => Outcome::Failed("no such key".to_string()),
+                _ => Outcome::Registered,
+            }
         }
 
         fn unregister(&mut self, action: Action) {
@@ -232,6 +263,7 @@ mod tests {
         assert_eq!(drain(&log), ["unregister overlay"]);
         assert_eq!(hotkeys.line(Action::Overlay), "overlay key: not set");
         assert_eq!(hotkeys.line(Action::Save), "save key ALT+F10: registered with Fake");
+        assert_eq!((hotkeys.state(Action::Overlay), hotkeys.state(Action::Save)), (KeyState::Unset, KeyState::Registered));
     }
 
     #[test]
@@ -248,9 +280,18 @@ mod tests {
         let (mut hotkeys, log) = fake();
         hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+Z")]));
         assert_eq!(hotkeys.line(Action::Overlay), "overlay key ALT+Z: not registered, your Fake config already binds ALT+Z");
+        assert_eq!(hotkeys.state(Action::Overlay), KeyState::Taken("Fake".to_string()));
         drain(&log);
         hotkeys.refresh();
         assert_eq!(drain(&log), ["register save ALT+F10 /bin/nvr save", "register overlay ALT+Z /bin/nvr overlay"]);
+    }
+
+    #[test]
+    fn a_refused_key_is_reported_with_the_reason() {
+        let (mut hotkeys, _) = fake();
+        hotkeys.apply(keys([combo("ALT+Q"), None]));
+        assert_eq!(hotkeys.line(Action::Save), "save key ALT+Q: not registered, Fake answered: no such key");
+        assert_eq!(hotkeys.state(Action::Save), KeyState::Refused("Fake".to_string(), "no such key".to_string()));
     }
 
     #[test]
@@ -269,11 +310,14 @@ mod tests {
         let line = |desktop| {
             let mut hotkeys = Hotkeys::with(None, desktop, "/bin/nvr".to_string());
             hotkeys.apply(keys([combo("ALT+F10"), combo("ALT+Z")]));
-            (hotkeys.line(Action::Save), hotkeys.line(Action::Overlay))
+            assert_eq!(hotkeys.state(Action::Record), KeyState::Unset);
+            (hotkeys.line(Action::Save), hotkeys.line(Action::Overlay), hotkeys.state(Action::Save))
         };
         assert_eq!(line(Desktop::Sway).0, "save key ALT+F10: not registered, add to your Sway config: bindsym Mod1+F10 exec nvr save");
         assert_eq!(line(Desktop::Sway).1, "overlay key ALT+Z: not registered, add to your Sway config: bindsym Mod1+z exec nvr overlay");
         assert_eq!(line(Desktop::Other).0, "save key ALT+F10: not registered, bind ALT+F10 to this command in your desktop's shortcut settings: nvr save");
+        assert_eq!(line(Desktop::Sway).2, KeyState::Sway("bindsym Mod1+F10 exec nvr save".to_string()));
+        assert_eq!(line(Desktop::Other).2, KeyState::Manual("nvr save".to_string()));
     }
 
     #[test]

@@ -44,6 +44,7 @@ use compress::Compressor;
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use nvr_core::hotkeys::Clip;
 use nvr_core::inputs::layout::Layout;
+use nvr_core::overlay::panel::{KeyState, Status};
 use nvr_core::voice::Listening;
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
@@ -109,6 +110,54 @@ fn idle_reason(failure: &Option<String>) -> String {
         Some(error) => format!("cannot record: {error}"),
         None => "not recording, no game is running".to_string(),
     }
+}
+
+/// The same as a code.
+fn idle_state(failure: &Option<String>) -> Status {
+    failure.clone().map_or(Status::Idle, Status::Cannot)
+}
+
+/// `text` without line breaks and tabs. A line break would end the line of the
+/// reply that it is in, and what follows would be read as another line.
+fn one_line(text: &str) -> String {
+    let parts: Vec<&str> = text.split(char::is_control).filter(|part| !part.is_empty()).collect();
+    parts.join(" ")
+}
+
+/// The lines of `info` that say as codes what its lines in English say, each
+/// after a line break. `Info::parse` reads them.
+fn codes(status: &Status, keys: &[KeyState; Action::COUNT]) -> String {
+    let mut lines = String::new();
+    // The keys go first: `ipc::request` cuts blanks off the end of a reply,
+    // and a refusal without a reason ends in a tab that has to stay.
+    for (name, key) in ["save", "overlay", "record_key", "short_clip_key", "medium_clip_key", "screenshot_key"].into_iter().zip(keys) {
+        let value = match key {
+            KeyState::Unset => "unset".to_string(),
+            KeyState::Registered => "registered".to_string(),
+            KeyState::Used => "used".to_string(),
+            KeyState::Taken(desktop) => format!("taken {}", one_line(desktop)),
+            KeyState::Refused(desktop, reason) => format!("refused {}\t{}", one_line(desktop), one_line(reason)),
+            KeyState::Sway(line) => format!("sway {}", one_line(line)),
+            KeyState::Manual(command) => format!("manual {}", one_line(command)),
+        };
+        lines += &format!("\n{name}_state={value}");
+    }
+    lines += "\nstatus_code=";
+    match status {
+        Status::Idle => lines += "idle",
+        Status::Starting => lines += "starting",
+        Status::Begins => lines += "begins",
+        Status::Cannot(why) => lines += &format!("cannot\nstatus_why={}", one_line(why)),
+        Status::Recording { output, size: (width, height), fps, codec, of, mib } => {
+            lines += &format!("recording\nstatus_size={width}x{height}\nstatus_fps={fps}\nstatus_of={of}");
+            for (name, value) in [("output", output.clone()), ("codec", codec.clone()), ("mib", mib.map(|mib| mib.to_string()))] {
+                if let Some(value) = value {
+                    lines += &format!("\nstatus_{name}={}", one_line(&value));
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// Write end of the pipe that `on_signal` wakes the daemon through.
@@ -504,6 +553,11 @@ impl Daemon {
         }
     }
 
+    /// The same as a code.
+    fn state(&self) -> Status {
+        self.recorder.as_ref().map_or_else(|| idle_state(&self.failure), Recorder::state)
+    }
+
     /// What a running recording holds: the game's window or the whole
     /// screen.
     fn source(&self) -> Option<Source> {
@@ -646,7 +700,10 @@ impl Daemon {
                         info += &format!("\nremembered={}", self.remembered.has(&window.name));
                     }
                 }
-                info
+                // The status and the hotkeys once more, for a panel that says
+                // them in its own language. It takes the keys themselves from
+                // the lines above, and the seconds from `buffered`.
+                info + &codes(&self.state(), &Action::ALL.map(|action| self.hotkeys.state(action)))
             }
             // `reload` may start the recording over or stop it. `retune`
             // never does, which is what the panel asks for until the user
@@ -862,6 +919,8 @@ fn finish(result: Result<(), String>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use nvr_core::overlay::panel::Info;
+
     use super::*;
 
     fn mode(record: &str) -> Config {
@@ -872,6 +931,62 @@ mod tests {
     fn planned(recording: bool, game: bool, restart: bool, old: &Config, file: &Config) -> (String, bool, bool, bool) {
         let Reload { config, held, kept, stops } = plan(false, recording, game, restart, old, file.clone());
         (config.record, held, kept, stops)
+    }
+
+    #[test]
+    fn the_state_without_a_recording_is_idle_or_why_there_is_none() {
+        assert_eq!((idle_reason(&None).as_str(), idle_state(&None)), ("not recording, no game is running", Status::Idle));
+        let why = "no screen: HDMI A 1 is off".to_string();
+        let failure = Some(why.clone());
+        assert_eq!((idle_reason(&failure).as_str(), idle_state(&failure)), ("cannot record: no screen: HDMI A 1 is off", Status::Cannot(why)));
+    }
+
+    /// What the panel reads in a reply that ends with these codes.
+    fn read_back(status: &Status, keys: [KeyState; Action::COUNT]) -> Info {
+        // As it comes out of `ipc::request`.
+        Info::parse(format!("state=idle\nstatus=in English\nsave=save key: not set{}\n", codes(status, &keys)).trim())
+    }
+
+    #[test]
+    fn the_panel_reads_the_codes_as_they_were_meant() {
+        let said = |text: &str| text.to_string();
+        let states = [
+            Status::Idle,
+            Status::Cannot(said("no card: a = b, and no \"c d\"")),
+            Status::Cannot(String::new()),
+            Status::Recording { output: Some(said("test pattern")), size: (2560, 1440), fps: 60, codec: Some(said("h264")), of: 300, mib: Some(0) },
+        ];
+        let keys = [
+            KeyState::Unset,
+            KeyState::Registered,
+            KeyState::Taken(said("KDE Plasma")),
+            KeyState::Refused(said("KDE Plasma"), said("no: such = key")),
+            KeyState::Sway(said("bindsym Mod1+F10 exec nvr save")),
+            KeyState::Manual(said("nvr save-short")),
+        ];
+        for state in states {
+            // Each key is in each state once.
+            for turn in 0..keys.len() {
+                let mut keys = keys.clone();
+                keys.rotate_left(turn);
+                let info = read_back(&state, keys.clone());
+                assert_eq!((info.state.as_ref(), info.key_states), (Some(&state), keys.map(Some)));
+                assert_eq!((info.status.as_str(), info.keys[0].as_str()), ("in English", "save key: not set"));
+            }
+        }
+        // A compositor that gives no reason has still refused.
+        let silent = std::array::from_fn(|_| KeyState::Refused(said("Hyprland"), String::new()));
+        assert_eq!(read_back(&Status::Idle, silent.clone()).key_states, silent.map(Some));
+    }
+
+    #[test]
+    fn a_reason_over_several_lines_stays_in_its_own_line_of_the_reply() {
+        let reason = "bad argument\r\n\tstatus_code=idle\n\nstate=recording\n";
+        let refused = |reason: &str| std::array::from_fn(|_| KeyState::Refused("Hyprland".to_string(), reason.to_string()));
+        let info = read_back(&Status::Cannot(reason.to_string()), refused(reason));
+        let line = "bad argument status_code=idle state=recording";
+        assert_eq!((info.state, info.key_states), (Some(Status::Cannot(line.to_string())), refused(line).map(Some)));
+        assert!(!info.recording);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use nvr_core::film::Film;
 use nvr_core::files::free_path;
 use nvr_core::inputs::track;
 use nvr_core::log;
+use nvr_core::overlay::panel::Status;
 use nvr_core::png::{self, Picture};
 use crate::video;
 use crate::window::{Aim, Source};
@@ -146,9 +147,20 @@ impl Recorder {
     }
 
     pub fn status(&self) -> String {
-        let buffered = self.buffered_secs();
-        let megabytes = self.shared.ring.lock().unwrap().bytes() / (1024 * 1024);
-        format!("recording {}, buffered {buffered} of {} s, {megabytes} MiB", self.streams.video.description, self.window_secs)
+        let video::VideoInfo { output, size: (width, height), fps, codec, .. } = &self.streams.video;
+        let (buffered, megabytes) = (self.buffered_secs(), self.megabytes());
+        format!("recording {output} {width}x{height} at {fps} fps, {codec}, buffered {buffered} of {} s, {megabytes} MiB", self.window_secs)
+    }
+
+    /// The same as a code, without the seconds in the buffer.
+    pub fn state(&self) -> Status {
+        let video = &self.streams.video;
+        Status::Recording { output: Some(video.output.clone()), size: video.size, fps: video.fps, codec: Some(video.codec.clone()), of: self.window_secs, mib: Some(self.megabytes()) }
+    }
+
+    /// The memory that the buffer takes.
+    fn megabytes(&self) -> u32 {
+        (self.shared.ring.lock().unwrap().bytes() / (1024 * 1024)) as u32
     }
 
     /// Seconds of video that a clip saved now would hold: what is lost when
@@ -182,7 +194,7 @@ impl Recorder {
                     let audio: Vec<_> = streams.audio.iter().map(|(track, params)| mux::AudioTrack { title: track.title(), params }).collect();
                     mux::write(&snapshot, &streams.video.params, streams.video.fps, &audio, &path)?;
                     // The clip is worth more than this file.
-                    if let Err(error) = track::save(&snapshot, streams.video.fps, streams.video.height, &layout, colors, &path) {
+                    if let Err(error) = track::save(&snapshot, streams.video.fps, streams.video.size.1, &layout, colors, &path) {
                         log!("the clip has no file with the keys: {error}");
                     }
                     Ok(path)
@@ -337,7 +349,46 @@ fn file_path(dir: &Path, name: &std::ffi::CStr, kind: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_name, give_back_memory};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    use super::{Recorder, Shared, Status, Streams, folder_name, give_back_memory};
+    use crate::mux::CodecParams;
+    use crate::ring::{Packet, Ring};
+    use crate::video::VideoInfo;
+    use crate::window::{Aim, Source};
+
+    #[test]
+    fn the_state_holds_the_values_of_the_status_line() {
+        let mut ring = Ring::new(300, 0);
+        for secs in [0, 42] {
+            ring.push_video(Packet { time_us: secs * 1_000_000, pts: secs * 60, duration: 1, key: true, data: Arc::from(vec![0; 3 << 19]) });
+        }
+        let size = (2560, 1440);
+        let video = VideoInfo { params: CodecParams::of("hevc", size, 0, &[]).unwrap(), fps: 60, codec: "hevc".to_string(), output: "test pattern".to_string(), size };
+        let recorder = Recorder {
+            shared: Arc::new(Shared {
+                ring: Mutex::new(ring),
+                stop: AtomicBool::new(false),
+                start: Instant::now(),
+                aim: Mutex::new(Aim { one_window: false, picked: None, notifications: false }),
+                input_overlay: Mutex::new(None),
+                input_problem: Mutex::new(None),
+                source: Mutex::new(Source::Screen),
+                wanted: Mutex::default(),
+            }),
+            streams: Arc::new(Streams { video, audio: Vec::new() }),
+            threads: Vec::new(),
+            output_dir: Default::default(),
+            window_secs: 300,
+            film: None,
+            ending: Vec::new(),
+        };
+        assert_eq!(recorder.status(), "recording test pattern 2560x1440 at 60 fps, hevc, buffered 42 of 300 s, 3 MiB");
+        let said = |text: &str| Some(text.to_string());
+        assert_eq!(recorder.state(), Status::Recording { output: said("test pattern"), size, fps: 60, codec: said("hevc"), of: 300, mib: Some(3) });
+    }
 
     /// Says what memory a buffer leaves behind, with `cargo test -- --ignored`.
     #[test]

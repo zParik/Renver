@@ -27,7 +27,7 @@ use crate::{displays, language, log, shell, tray};
 use nvr_core::lang;
 use nvr_core::overlay::{panel, surface};
 use nvr_core::voice::{self, Dictation, Microphone, Recording, Told};
-use panel::{Daemon, Display, Effect, Info, Panel, Spoken};
+use panel::{Daemon, Display, Effect, Info, KeyState, Panel, Spoken};
 use surface::{App, Damage, Flow, Frame, Input};
 pub use win32::CLASS;
 
@@ -406,16 +406,19 @@ fn info(state: &State, front: Option<&Front>, taken: [bool; Action::COUNT]) -> (
         (!found).then_some(known)
     });
     let key = |action: Action, combo: Option<Combo>| match combo {
-        None => format!("{}: not set", action.label()),
-        Some(combo) if taken[action as usize] => format!("{} {combo}: used by another program", action.label()),
-        Some(combo) => format!("{} {combo}: registered with Windows", action.label()),
+        None => (format!("{}: not set", action.label()), KeyState::Unset),
+        Some(combo) if taken[action as usize] => (format!("{} {combo}: used by another program", action.label()), KeyState::Used),
+        Some(combo) => (format!("{} {combo}: registered with Windows", action.label()), KeyState::Registered),
     };
+    let keys = Action::ALL.map(|action| key(action, state.config.key(action)));
     let info = Info {
         recording: state.buffered.is_some(),
         game: program.map(|program| program.name.clone()).unwrap_or_default(),
         // The headline says it already.
         status: state.detail.strip_prefix("Recording ").unwrap_or(&state.detail).to_string(),
-        keys: Action::ALL.map(|action| key(action, state.config.key(action))),
+        state: state.status.clone(),
+        key_states: keys.each_ref().map(|(_, state)| Some(state.clone())),
+        keys: keys.map(|(line, _)| line),
         clips: true,
         // The panel and what reads the config file are one program.
         language: true,
@@ -516,7 +519,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use super::panel::Effect;
+    use super::panel::{Effect, KeyState, Status};
     use super::surface::{App, Flow, Input, Key, KeyPress};
     use super::{Front, Link, News, Overlay, info, trouble};
     use crate::config::{Config, Scope, Track};
@@ -533,7 +536,8 @@ mod tests {
 
     fn recorded(exe: &str, by_hand: bool, in_games: bool) -> State {
         let program = Some(Recorded { name: "Paint".to_string(), exe: exe.to_string(), by_hand, in_games, from_games: in_games });
-        State { detail: "Recording 1920x1080 at 60 FPS, 12 of 60 s".to_string(), buffered: Some(12), program, ..State::default() }
+        let status = Some(Status::Recording { output: None, size: (1920, 1080), fps: 60, codec: None, of: 60, mib: None });
+        State { detail: "Recording 1920x1080 at 60 FPS, 12 of 60 s".to_string(), status, buffered: Some(12), program, ..State::default() }
     }
 
     fn overlay(front: Option<Front>, state: State) -> (Overlay, Receiver<Event>) {
@@ -648,6 +652,8 @@ mod tests {
         // What the file says, or a change of something else would replace it.
         assert_eq!(info.record.as_deref(), Some("always"));
         assert_eq!(info.keys, ["save key CTRL+F10: registered with Windows", "overlay key CTRL+F9: used by another program", "record key CTRL+F11: registered with Windows", "short clip key: not set", "medium clip key: not set", "screenshot key CTRL+F8: registered with Windows"]);
+        assert_eq!(info.key_states, [KeyState::Registered, KeyState::Used, KeyState::Registered, KeyState::Unset, KeyState::Unset, KeyState::Registered].map(Some));
+        assert_eq!(info.state, state.status);
         assert!(info.clips);
         assert!(info.language);
         assert_eq!((info.capture, info.picked, info.window), (Some(true), None, Some((0, "Paint".to_string()))));
@@ -656,10 +662,11 @@ mod tests {
         state.voice_problem = Some("the microphone cannot be used: none is connected".to_string());
         assert_eq!(super::info(&state, None, [false; Action::COUNT]).0.voice_problem, state.voice_problem);
 
-        let quiet = State { detail: "Not recording, no game is running".to_string(), config: Config { save_key: String::new(), ..Config::default() }, ..State::default() };
+        let quiet = State { detail: "Not recording, no game is running".to_string(), status: Some(Status::Idle), config: Config { save_key: String::new(), ..Config::default() }, ..State::default() };
         let (info, _) = super::info(&quiet, None, [false; Action::COUNT]);
         assert!(!info.recording && info.game.is_empty());
         assert_eq!((info.status.as_str(), info.keys[0].as_str()), ("Not recording, no game is running", "save key: not set"));
+        assert_eq!((info.state, &info.key_states[0]), (Some(Status::Idle), &Some(KeyState::Unset)));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::settings::{Settings, one_line};
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
 use crate::{front, libraries, log, paths, voice};
+use nvr_core::overlay::panel::Status;
 use nvr_core::voice::Listening;
 
 /// How often to look for games and at the config file.
@@ -85,6 +86,9 @@ pub struct State {
     pub text: String,
     /// The same without the name of the game.
     pub detail: String,
+    /// `detail` as a code, for the panel. `None` until the session has said
+    /// how things are.
+    pub status: Option<Status>,
     /// Seconds in the buffer, while something is recorded.
     pub buffered: Option<u32>,
     /// Seconds in the file that the player records, if there is one.
@@ -784,6 +788,7 @@ impl Session {
         State {
             text: self.describe(),
             detail: self.detail(),
+            status: Some(self.status()),
             buffered: recorder.map(Recorder::buffered),
             filmed: recorder.and_then(Recorder::filmed),
             config: config.clone(),
@@ -808,13 +813,23 @@ impl Session {
     }
 
     fn detail(&self) -> String {
+        match (&self.stage, self.status()) {
+            (Stage::Running(recorder), _) => recorder.status(),
+            (_, Status::Starting) => "Starting".to_string(),
+            (_, Status::Cannot(error)) => format!("Cannot record: {error}"),
+            (_, Status::Begins) => "the recording starts".to_string(),
+            (_, Status::Idle | Status::Recording { .. }) => format!("Not recording, {NO_GAME}"),
+        }
+    }
+
+    fn status(&self) -> Status {
         match (&self.stage, self.follow.game(), &self.attempts.failure) {
-            (Stage::Running(recorder), ..) => recorder.status(),
+            (Stage::Running(recorder), ..) => recorder.state(),
             // Before the first look nobody knows whether a game runs.
-            (_, None, _) if self.libraries_at.is_none() => "Starting".to_string(),
-            (_, _, Some(error)) if self.wanted() => format!("Cannot record: {error}"),
-            (_, _, None) if self.wanted() => "the recording starts".to_string(),
-            (..) => format!("Not recording, {NO_GAME}"),
+            (_, None, _) if self.libraries_at.is_none() => Status::Starting,
+            (_, _, Some(error)) if self.wanted() => Status::Cannot(error.clone()),
+            (_, _, None) if self.wanted() => Status::Begins,
+            (..) => Status::Idle,
         }
     }
 
@@ -1114,7 +1129,7 @@ mod tests {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Step, Ui, answer, chosen, in_front, members, run_with, running};
+    use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Status, Step, Ui, answer, chosen, in_front, members, run_with, running};
     use crate::compress::{self, Compressor};
     use crate::config::{Config, Scope};
     use crate::detectable::List;
@@ -1706,14 +1721,20 @@ mod tests {
     #[test]
     fn the_state_says_what_the_panel_shows() {
         let (mut session, _) = idle();
+        let state = session.state();
+        assert_eq!((state.detail.as_str(), state.status), ("Starting", Some(Status::Starting)));
         session.libraries_at = Some(Instant::now());
         let state = session.state();
         assert_eq!((state.detail.as_str(), state.buffered), ("Not recording, no game is running", None));
+        assert_eq!(state.status, Some(Status::Idle));
         assert_eq!((state.text.as_str(), state.config, state.applied), (state.detail.as_str(), Config::default(), Config::default()));
         session.follow.scan(Instant::now(), &[game("a")]);
         let state = session.state();
         assert_eq!((state.text.as_str(), state.detail.as_str()), ("a: the recording starts", "the recording starts"));
-        assert_eq!(state.program.unwrap().name, "a");
+        assert_eq!((state.status, state.program.unwrap().name.as_str()), (Some(Status::Begins), "a"));
+        session.attempts.failure = Some("no card".to_string());
+        let state = session.state();
+        assert_eq!((state.detail.as_str(), state.status), ("Cannot record: no card", Some(Status::Cannot("no card".to_string()))));
     }
 
     #[test]

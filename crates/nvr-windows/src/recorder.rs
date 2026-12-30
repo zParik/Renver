@@ -15,6 +15,7 @@ use crate::video::VideoInfo;
 use nvr_core::files::free_path;
 use nvr_core::png::{self, Picture};
 use nvr_core::film::Film;
+use nvr_core::overlay::panel::Status;
 use nvr_core::inputs::track;
 use crate::{audio, log, mux, paths, video};
 
@@ -176,6 +177,11 @@ impl Recorder {
     pub fn status(&self) -> String {
         let (width, height) = self.video.size;
         format!("Recording {width}x{height} at {} FPS, {} of {} s", self.video.fps, self.buffered(), self.window_secs)
+    }
+
+    /// The same as a code, without the seconds in the buffer.
+    pub fn state(&self) -> Status {
+        Status::Recording { output: None, size: self.video.size, fps: self.video.fps, codec: None, of: self.window_secs, mib: None }
     }
 
     /// Seconds in the buffer.
@@ -357,7 +363,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::mux::AUDIO_SAMPLE_RATE;
-    use super::{CodecParams, Recorder, Shared, file_path, folder_name, free_path};
+    use super::{CodecParams, Recorder, Shared, Status, file_path, folder_name, free_path};
     use crate::config::Track;
     use crate::ring::Packet;
     use crate::video::VideoInfo;
@@ -556,6 +562,7 @@ mod tests {
         let recorder = recorder(&folder);
         recorder.shared.ring.lock().unwrap().push_video(Packet { time_us: 12_000_000, pts: 360, duration: 1, key: true, data: Arc::from([0u8; 64]) });
         assert_eq!(recorder.status(), "Recording 320x240 at 30 FPS, 12 of 300 s");
+        assert_eq!(recorder.state(), Status::Recording { output: None, size: (320, 240), fps: 30, codec: None, of: 300, mib: None });
     }
 
     #[test]
