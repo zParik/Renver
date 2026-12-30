@@ -104,6 +104,11 @@ impl Lang {
     }
 }
 
+/// Whether `character` is of a script that is written from the right.
+pub(crate) fn runs_from_the_right(character: char) -> bool {
+    matches!(character, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+}
+
 /// The language that a locale names, with or without a file.
 fn language_of(locale: &str) -> Option<Lang> {
     // The character set and the variant after it say nothing about the words.
@@ -420,6 +425,13 @@ fn parse(source: &str) -> Result<File, String> {
     Ok(file)
 }
 
+/// `text` with U+200F in front, if it is in a language that runs from the right
+/// and has a character that does. The mark makes the whole text run from there,
+/// also one that begins with a word such as GPU. The panel never draws it.
+fn from_its_side(lang: Lang, text: String) -> String {
+    if lang.rtl() && text.contains(runs_from_the_right) && !text.starts_with('\u{200f}') { format!("\u{200f}{text}") } else { text }
+}
+
 /// The texts live as long as the program: each file is read only once.
 fn kept(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
@@ -433,7 +445,8 @@ enum Entry {
 }
 
 impl Entry {
-    fn read(written: Written) -> Entry {
+    fn read(lang: Lang, written: Written) -> Entry {
+        let kept = |text: String| kept(from_its_side(lang, text));
         match written {
             Written::Plain(text) => Entry::Plain(kept(text)),
             Written::Counted(forms) => {
@@ -501,7 +514,7 @@ impl Texts {
         let entries = Text::ALL
             .iter()
             .map(|&text| match file.text.remove(text.name()) {
-                Some(written) => Ok(Entry::read(written)),
+                Some(written) => Ok(Entry::read(lang, written)),
                 None => english.map(|english| english.entries[text as usize].clone()).ok_or_else(|| format!("{} is missing", text.name())),
             })
             .collect::<Result<_, _>>()?;
@@ -923,13 +936,56 @@ mod tests {
     fn fill_sets_values_apart_in_a_language_from_the_right() {
         let source = "decimal = \".\"\n[text]\nmemory_gb = \"حوالي {n} غ\"\ncopies_left = { other = \"بقي {n}\" }\nclose = \"{n}\"\n";
         let arabic = Texts::made_up(Lang::Ar, source);
-        assert_eq!(arabic.fill(Text::MemoryGb, &[("n", "1.5")]), "حوالي \u{2068}1.5\u{2069} غ");
-        assert_eq!(arabic.count(Text::CopiesLeft, 3, &[]), "بقي \u{2068}3\u{2069}");
-        assert_eq!(arabic.get(Text::MemoryGb), "حوالي {n} غ");
+        assert_eq!(arabic.fill(Text::MemoryGb, &[("n", "1.5")]), "\u{200f}حوالي \u{2068}1.5\u{2069} غ");
+        assert_eq!(arabic.count(Text::CopiesLeft, 3, &[]), "\u{200f}بقي \u{2068}3\u{2069}");
+        assert_eq!(arabic.get(Text::MemoryGb), "\u{200f}حوالي {n} غ");
         // A value may hold a text that was filled already.
         assert_eq!(arabic.fill(Text::Close, &[("n", &arabic.fill(Text::Close, &[("n", "a")]))]), "\u{2068}\u{2068}a\u{2069}\u{2069}");
         // Also while the language has no file and shows the English texts.
         assert_eq!(Texts::of(Lang::En).in_place_of(Lang::Ar).fill(Text::MemoryGb, &[("n", "2")]), "about \u{2068}2\u{2069} GB of memory");
+    }
+
+    #[test]
+    fn a_text_from_the_right_begins_with_the_mark_that_says_so() {
+        let source = "decimal = \".\"\n[text]\nclose = \"Renver يحفظ\"\nback = \"\u{200f}GPU سريع\"\ncodec = \"H.264\"\ndisplay = \"GPU\"\ncopies_left = { one = \"مقطع\", few = \"{n} مقاطع\", other = \"{n} MB\" }\n";
+        let arabic = Texts::made_up(Lang::Ar, source);
+        assert_eq!(arabic.get(Text::Close), "\u{200f}Renver يحفظ");
+        assert_eq!(arabic.get(Text::Back), "\u{200f}GPU سريع", "never twice");
+        assert_eq!([arabic.get(Text::Codec), arabic.get(Text::Display)], ["H.264", "GPU"], "nothing in it runs from the right");
+        assert_eq!(arabic.forms(Text::CopiesLeft), ["\u{200f}مقطع", "\u{200f}{n} مقاطع", "{n} MB"]);
+        assert_eq!(arabic.count(Text::CopiesLeft, 1, &[]), "\u{200f}مقطع");
+        assert_eq!(arabic.count(Text::CopiesLeft, 4, &[]), "\u{200f}\u{2068}4\u{2069} مقاطع");
+        // What the file lacks is English.
+        assert_eq!(arabic.get(Text::Cancel), Texts::of(Lang::En).get(Text::Cancel));
+
+        let german = Texts::made_up(Lang::De, source);
+        assert_eq!(german.get(Text::Close), "Renver يحفظ");
+        assert_eq!(german.forms(Text::CopiesLeft), ["مقطع", "{n} مقاطع", "{n} MB"]);
+    }
+
+    /// The texts with a character from the right that would not run from there,
+    /// as they are written and with their values.
+    fn run_from_the_left(texts: &Texts) -> Vec<String> {
+        let forms = Text::ALL.iter().flat_map(|&text| texts.forms(text)).filter(|text| text.contains(runs_from_the_right));
+        let shown = forms.flat_map(|text| {
+            let values: Vec<(&str, &str)> = places(text).into_iter().map(|name| (name, "ALT+F10")).collect();
+            [text.to_string(), texts.with_values(text, &values)]
+        });
+        shown.filter(|text| unicode_bidi::get_base_direction_full(text.as_str()) != unicode_bidi::Direction::Rtl).collect()
+    }
+
+    #[test]
+    fn every_text_of_a_language_from_the_right_runs_from_there() {
+        for &lang in Lang::ALL.iter().filter(|lang| lang.rtl()) {
+            assert_eq!(run_from_the_left(Texts::of(lang)), [""; 0], "{lang:?}");
+        }
+        // It would find one without the mark, also while no language is from
+        // the right.
+        let source = "decimal = \".\"\n[text]\nclose = \"Renver يحفظ {n}\"\nback = \"{n} يحفظ\"\n";
+        assert_eq!(run_from_the_left(Texts::made_up(Lang::Ar, source)), [""; 0]);
+        let mut bare = Texts::read(Lang::Ar, Some(source), Some(Texts::of(Lang::En))).unwrap();
+        bare.entries[Text::Close as usize] = Entry::Plain("Renver يحفظ {n}");
+        assert_eq!(run_from_the_left(&bare), ["Renver يحفظ {n}", "Renver يحفظ \u{2068}ALT+F10\u{2069}"]);
     }
 
     #[test]

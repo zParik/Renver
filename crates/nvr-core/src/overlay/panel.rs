@@ -4019,6 +4019,11 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_drawn_in_the_order_of_the_whole_text() {
+        check_a_line_is_drawn_in_the_order_of_the_whole_text(quiet(true));
+    }
+
+    #[test]
     fn a_name_that_is_cut_keeps_its_fonts() {
         check_a_name_that_is_cut_keeps_its_fonts(quiet(true));
     }

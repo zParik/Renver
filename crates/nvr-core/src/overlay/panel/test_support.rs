@@ -1248,6 +1248,23 @@ pub(super) fn check_a_name_that_is_cut_keeps_its_fonts(daemon: Daemon) {
     assert_eq!(families, [Family::Japanese].into());
 }
 
+/// A line of an Arabic text runs from the right, also where it has nothing but
+/// Latin words itself.
+pub(super) fn check_a_line_is_drawn_in_the_order_of_the_whole_text(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    panel.set_note(&format!("احفظ{}", " ALT!".repeat(40)), false);
+    let with = painted(&mut panel, 1.0).2;
+    let mut found = 0;
+    for item in &mut panel.scene.items {
+        if let Item::Text { text, levels, .. } = item && text.starts_with("ALT!") {
+            assert!(levels.take().is_some(), "{text}");
+            found += 1;
+        }
+    }
+    assert_eq!(found, 1, "the second line of the note");
+    assert!(painted(&mut panel, 1.0).2 != with, "the last mark is on the left");
+}
+
 /// The daemon answers and the window is made while the fonts are read.
 pub(super) fn check_nothing_waits_for_the_fonts_before_the_first_picture(daemon: Daemon) {
     let mut panel = Panel::with_system(Config::default(), Lang::ZhHans);

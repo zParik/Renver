@@ -13,7 +13,7 @@ use ttf_parser::{RawFace, Tag, cmap};
 pub use unicode_bidi::Level;
 use unicode_bidi::{BidiInfo, Direction};
 
-use crate::lang::Lang;
+use crate::lang::{Lang, runs_from_the_right};
 
 /// A colour as 0xRRGGBB. The config file has it as `"#rrggbb"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -174,15 +174,10 @@ fn is_kana(character: char) -> bool {
     matches!(character, '\u{3040}'..='\u{30ff}')
 }
 
-/// Whether `character` is of a script that is written from the right.
-fn runs_from_the_right(character: char) -> bool {
-    matches!(character, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
-}
-
 /// Whether `character` is a mark that steers the order of a text from both
 /// sides. It is never drawn and has no width.
 fn steers(character: char) -> bool {
-    matches!(character, '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
+    matches!(character, '\u{2066}'..='\u{2069}' | '\u{202a}'..='\u{202e}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
 }
 
 /// Whether `text` could have a character of one of these two kinds. It says no
@@ -746,7 +741,8 @@ impl Fonts {
         let measured = |line: Range<usize>, dots: bool| self.width(face, size, &whole.line(line, dots));
         // Where each line is in the text, and whether three dots follow it.
         let mut out: Vec<(Range<usize>, bool)> = Vec::new();
-        // Width of the last line, added to as the line grows.
+        // Width of the last line, added to as the line grows. A text with levels
+        // is measured by the line and does not need it.
         let mut last = 0.0;
         let mut at = 0;
         // Each part ends where the next one begins, or at the space before it.
@@ -757,11 +753,12 @@ impl Fonts {
             start..at
         });
         for part in parts {
-            let from = out.last().map_or(part.start, |(line, _)| line.end);
             let added = |start: f32, range: Range<usize>| text[range].chars().fold(start, |sum, character| sum + advance(character));
             let longer = match (&levels, out.last()) {
                 (Some(_), Some((line, _))) => measured(line.start..part.end, false),
-                _ => added(last, from..part.end),
+                (None, Some((line, _))) => added(last, line.end..part.end),
+                // It begins the first line, however wide it is.
+                (_, None) => 0.0,
             };
             let full = out.len() >= lines;
             match out.last_mut() {
@@ -777,7 +774,9 @@ impl Fonts {
                     break;
                 }
                 _ => {
-                    last = added(0.0, part.clone());
+                    if levels.is_none() {
+                        last = added(0.0, part.clone());
+                    }
                     out.push((part, false));
                 }
             }
@@ -1782,11 +1781,28 @@ mod tests {
         let texts = Texts::made_up(Lang::Ar, "decimal = \".\"\n[text]\nclose = \"حفظ في {path} الآن\"\n");
         let path = "/home/a/b.mp4";
         let text = texts.fill(Text::Close, &[("path", path)]);
-        assert_eq!(text, format!("حفظ في \u{2068}{path}\u{2069} الآن"));
+        assert_eq!(text, format!("\u{200f}حفظ في \u{2068}{path}\u{2069} الآن"));
         let first = text.find('/').unwrap();
         let order = order(&Fonts::for_lang(Lang::Ar), &text);
         let place = order.iter().position(|at| *at == first).unwrap();
         assert_eq!(order[place..place + path.len()], (first..first + path.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_arabic_sentence_that_begins_with_a_latin_word_runs_from_the_right() {
+        let arabic = Fonts::for_lang(Lang::Ar);
+        let entry = |written: &str| Texts::made_up(Lang::Ar, &format!("decimal = \".\"\n[text]\nclose = \"{written}\"\n")).fill(Text::Close, &[("combo", "ALT+F10")]);
+        for (written, word, last) in [("Renver يحفظ المقطع.", "Renver", "."), ("GPU: أسرع", "GPU", "ع"), ("{combo} يحفظ", "ALT+F10", "ظ")] {
+            let text = entry(written);
+            let order = order(&arabic, &text);
+            let first = text.find(word).unwrap();
+            assert_eq!(order[0], text.rfind(last).unwrap(), "{written}: it ends on the left");
+            assert_eq!(order[order.len() - word.len()..], (first..first + word.len()).collect::<Vec<_>>(), "{written}: and begins on the right");
+            assert_eq!(arabic.width(Face::Regular, 14.0, &text), arabic.width(Face::Regular, 14.0, text.trim_start_matches('\u{200f}')));
+        }
+        for name in ["H.264", "Game!"] {
+            assert_eq!(order(&arabic, &entry(name)), (0..name.len()).collect::<Vec<_>>());
+        }
     }
 
     #[test]
@@ -1829,7 +1845,7 @@ mod tests {
     }
 
     /// The marks that steer the order, as UAX 9 has them.
-    const STEERING: [char; 7] = ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', '\u{61c}'];
+    const STEERING: [char; 12] = ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', '\u{61c}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}'];
 
     #[test]
     fn marks_for_the_order_are_never_drawn() {
@@ -1838,24 +1854,37 @@ mod tests {
                 for fonts in [Fonts::new(), Fonts::for_lang(Lang::En), Fonts::for_lang(Lang::Ar)] {
                     let with = format!("{mark}{text}{mark}");
                     let (bare, row) = (fonts.row(Face::Regular, 14.0, text), fonts.row(Face::Regular, 14.0, &with));
-                    assert_eq!(row.width, bare.width, "{mark:?} {text}");
+                    // U+202D forces the letters of Arabic to run from the left.
+                    // They join otherwise then, which changes how wide they are.
+                    if mark != '\u{202d}' || !text.contains(runs_from_the_right) {
+                        assert_eq!(row.width, bare.width, "{mark:?} {text}");
+                    }
                     assert_eq!(row.glyphs.len(), bare.glyphs.len(), "{mark:?} {text}");
                     assert_eq!(fonts.shows(&with), fonts.shows(text), "{mark:?} {text}");
-                    let line = &fonts.wrap(Face::Regular, 14.0, &with, bare.width + 0.01, 1)[0];
+                    let line = &fonts.wrap(Face::Regular, 14.0, &with, row.width + 0.01, 1)[0];
                     assert_eq!(line.text, with);
                 }
             }
         }
-        let fonts = Fonts::for_lang(Lang::En);
-        fonts.begin(Face::Regular, &["a\u{200f}b\u{200e}"]);
-        assert_eq!((fonts.width(Face::Regular, 14.0, "\u{2068}\u{200f}\u{2069}"), fonts.read()), (0.0, vec![]));
+        // Nothing else in the text, U+061C among them, which is of Arabic.
+        let alone: String = STEERING.iter().collect();
+        for fonts in [Fonts::new(), Fonts::for_lang(Lang::En)] {
+            fonts.begin(Face::Regular, &[&alone, "a\u{200f}b\u{202e}"]);
+            for text in STEERING.map(String::from).iter().chain([&alone]) {
+                assert_eq!(fonts.row(Face::Regular, 14.0, text), Row { glyphs: vec![], width: 0.0 }, "{text:?}");
+                assert_eq!(fonts.wrap(Face::Regular, 14.0, text, 0.0, 1), [text], "{text:?}");
+            }
+            assert_eq!(fonts.read(), []);
+        }
     }
 
     #[test]
     fn a_mark_for_the_order_parts_no_sign_from_its_word() {
         // The full stop may not start a line, and the mark before it does not
         // change that.
-        assert_eq!(wrapped(Lang::En, "\u{2068}保存录像\u{2069}。好", "保存录像", 3), ["\u{2068}保存录", "像\u{2069}。好"]);
+        for mark in STEERING {
+            assert_eq!(wrapped(Lang::En, &format!("{mark}保存录像{mark}。好"), "保存录像", 3), [format!("{mark}保存录"), format!("像{mark}。好")], "{mark:?}");
+        }
     }
 
     #[test]
