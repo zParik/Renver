@@ -4,6 +4,7 @@ use super::super::canvas::{Family, may_end_a_line, may_part};
 use super::*;
 use crate::said::tests::samples;
 use crate::said::{Original, Rest};
+use crate::voice::EVEN;
 use std::collections::HashSet;
 
 /// The surface position of the middle of a control.
@@ -380,6 +381,11 @@ pub(super) fn check_values_read_from_the_left_in_every_line() {
         for said in widest_said(&fonts, texts) {
             has(said.sentence(texts), &[value_of(&said)]);
         }
+        for refusal in widest_refusals(&fonts, texts) {
+            let numbers: Vec<String> = numbers_of(&refusal).into_iter().map(|secs| texts.number(secs, 1)).collect();
+            has(refused_take(texts, &refusal), &numbers.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        has(shown_name(texts, &format!("{BUILT_IN_SCREEN} (eDP-1)")).into_owned(), &["eDP-1"]);
     }
 }
 
@@ -495,6 +501,137 @@ pub(super) fn check_notes_of_actions_take_no_more_lines(panel_in: fn(&'static Te
     let longer = |lang: &Lang| lines(*lang).into_iter().zip(&most).zip(&every).filter(|((theirs, most), _)| theirs > most).map(|(_, said)| format!("{} {said:?}", lang.code())).collect::<Vec<_>>();
     let longer: Vec<String> = Lang::ALL.iter().flat_map(longer).collect();
     assert!(longer.is_empty(), "these need a line more:\n{}", longer.join("\n"));
+}
+
+/// Every reason that a take does not count for, with the numbers that need the
+/// most room. The takes that are measured against each other are phrases, which
+/// last from 0.3 to 2 seconds.
+fn widest_refusals(fonts: &Fonts, texts: &Texts) -> [Refusal; 8] {
+    let secs = |tenths: u32| tenths as f32 / 10.0;
+    let length = widest(fonts, Face::Regular, 13.0, 1..=30, |tenths| texts.number(secs(tenths), 1));
+    let uneven = (3..=20).flat_map(|short| (3..=20).map(move |long| (short, long))).filter(|(short, long)| secs(*long) > secs(*short) * EVEN);
+    let (short, long) = widest(fonts, Face::Regular, 13.0, uneven, |(short, long)| format!("{} {}", texts.number(secs(short), 1), texts.number(secs(long), 1)));
+    let (short, long) = (secs(short), secs(long));
+    [
+        Refusal::Short,
+        Refusal::Quiet,
+        Refusal::Length { secs: secs(length), least: 0.3, most: 2.0 },
+        Refusal::Unlike { secs: long, first: short },
+        Refusal::UnlikeAgain { secs: long, first: short },
+        Refusal::Few,
+        Refusal::Uneven { shortest: short, longest: long },
+        Refusal::Twice,
+    ]
+}
+
+/// The numbers in a reason, but for the longest that a phrase may be, which has
+/// no parts.
+fn numbers_of(refusal: &Refusal) -> Vec<f32> {
+    match *refusal {
+        Refusal::Length { secs, least, .. } => vec![secs, least],
+        Refusal::Unlike { secs, first } | Refusal::UnlikeAgain { secs, first } => vec![secs, first],
+        Refusal::Uneven { shortest, longest } => vec![shortest, longest],
+        Refusal::Short | Refusal::Quiet | Refusal::Few | Refusal::Twice | Refusal::Other(_) => Vec::new(),
+    }
+}
+
+/// `panel_in` with the page of the phrase open, after a take that was refused.
+fn after_refusal(texts: &'static Texts, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon, refusal: &Refusal) -> Panel {
+    let mut panel = panel_in(texts);
+    (panel.config, panel.applied) = (quiet_config(), quiet_config());
+    (panel.more, panel.config.voice_clip) = (true, true);
+    panel.set_daemon(quiet(true));
+    panel.set_phrase(Spoken::Recording(Step::Ready { take: 1, refused: Some(refusal.clone()) }));
+    panel
+}
+
+pub(super) fn check_a_refused_take_is_said_in_the_language(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let (english, german, pseudo) = (Texts::of(Lang::En), Texts::of(Lang::De), Texts::pseudo());
+    for refusal in widest_refusals(&Fonts::new(), english) {
+        // What English said before there were codes.
+        let said = format!("The last take did not count: {}.", refusal.english());
+        assert_eq!(refused_take(english, &refusal), said);
+        assert!(shows(&texts(&after_refusal(english, panel_in, quiet, &refusal)), &said), "{said}");
+
+        let shown = texts(&after_refusal(pseudo, panel_in, quiet, &refusal));
+        assert!(shows(&shown, &refused_take(pseudo, &refusal)), "{refusal:?}: {shown:?}");
+        for text in &shown {
+            assert!(!written_in_code(text, false), "{refusal:?}: {text:?}");
+        }
+        let numbers: Vec<String> = numbers_of(&refusal).into_iter().map(|secs| german.number(secs, 1)).collect();
+        let sentence = refused_take(german, &refusal);
+        assert!(numbers.iter().all(|number| number.contains(',') && sentence.contains(number)), "{sentence}");
+    }
+    // A reason without a code stays in its English.
+    let other = Refusal::Other("the sound is gone".to_string());
+    let shown = texts(&after_refusal(german, panel_in, quiet, &other));
+    assert!(shows(&shown, &german.fill(Text::TakeRefused, &[("why", "the sound is gone")])), "{shown:?}");
+}
+
+/// Beside the button that cancels, where a refusal has the line that the English
+/// one takes.
+pub(super) fn check_refused_takes_take_no_more_lines(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let refusals = widest_refusals(&Fonts::new(), Texts::of(Lang::En));
+    let lines = |lang: Lang| -> Vec<usize> {
+        let texts = Texts::of(lang);
+        let panel = after_refusal(texts, panel_in, quiet, &Refusal::Short);
+        let button = panel.scene.stop(Stop::Phrase).unwrap();
+        // The light stands between the button and the text.
+        let room = (button.x - PAD).max(WIDTH - PAD - button.right()) - 36.0;
+        refusals.iter().map(|refusal| panel.fonts.wrap(Face::Regular, 13.0, &refused_take(texts, refusal), room, 9).len()).collect()
+    };
+    let english = lines(Lang::En);
+    let longer = |lang: &Lang| lines(*lang).into_iter().zip(&english).zip(&refusals).filter(|((theirs, english), _)| theirs > english).map(|(_, refusal)| format!("{} {refusal:?}", lang.code())).collect::<Vec<_>>();
+    let longer: Vec<String> = Lang::ALL.iter().flat_map(longer).collect();
+    assert!(longer.is_empty(), "these need a line more:\n{}", longer.join("\n"));
+}
+
+/// Both daemons send the two names in English, and the panel says them in its
+/// language wherever a name stands.
+pub(super) fn check_the_two_names_of_the_daemon(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let over = |texts: &'static Texts, change: &dyn Fn(&mut Info)| {
+        let mut panel = panel_in(texts);
+        let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
+        change(&mut info);
+        panel.set_daemon(Daemon::Running(info));
+        panel
+    };
+    let window = || "Unnamed window".to_string();
+    for words in [Texts::of(Lang::En), Texts::of(Lang::De), Texts::pseudo()] {
+        let (unnamed, built_in) = (words.get(Text::UnnamedWindow), format!("{} (left)", words.get(Text::BuiltInScreen)));
+        let count = |panel: &Panel, wanted: &str| texts(panel).iter().filter(|text| *text == wanted).count();
+
+        let below = over(words, &|info| info.window = Some((7, window())));
+        assert_eq!(count(&below, unnamed), 1, "{:?}", texts(&below));
+        // The daemon calls the game what it calls the window that it captures.
+        let mut picked = over(words, &|info| (info.game, info.picked) = (window(), Some(window())));
+        assert_eq!(count(&picked, unnamed), 2, "{:?}", texts(&picked));
+        for said in [Said::Capturing, Said::Released] {
+            picked.set_note(&said(window()).english(), false);
+            let sentence = said(unnamed.to_string()).sentence(words);
+            assert_eq!(note_words(&picked), Some(sentence));
+        }
+
+        let mut displays = over(words, &|info| {
+            info.record = Some("always".to_string());
+            info.displays = ["left", "right"].map(|place| Display { name: place.to_string(), label: format!("Built-in screen ({place})") }).to_vec();
+        });
+        displays.config.record = "always".to_string();
+        displays.rebuild();
+        assert_eq!(count(&displays, &built_in), 1, "{:?}", texts(&displays));
+        click(&mut displays, Control::Displays);
+        assert_eq!(count(&displays, &built_in), 2, "{:?}", texts(&displays));
+        click(&mut displays, Control::Display(1));
+        assert_eq!(displays.config.monitor.as_deref(), Some("right"));
+    }
+    // Any other name is the one that it is.
+    let german = Texts::of(Lang::De);
+    for name in ["mpv", "Unnamed windows", "My Unnamed window", "Built-in screen 2", "Built-in screen (left", ""] {
+        assert_eq!(shown_name(german, name), name);
+    }
+    // What is sent back is what came.
+    let named = over(german, &|info| (info.window, info.remembered) = (Some((7, window())), Some(false)));
+    assert_eq!(named.next_offer(), Some(Effect::Remember(window())));
 }
 
 /// The first letter of an entry is as its translator wrote it.
@@ -730,6 +867,17 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     check("no picking here", true, &|info| info.capture = Some(false), &same, &says(&[Text::HyprlandOnly]));
     check("a mode that is set", true, &|info| info.always = true, &same, &says(&[Text::AllTheTime, Text::SetByAlways]));
     check("a daemon from before the mode", true, &|info| info.record = None, &same, &says(&[Text::RestartDaemonToChange]));
+    // The names that the daemon makes up itself.
+    let unnamed = || UNNAMED_WINDOW.to_string();
+    check("a window without a name", true, &|info| info.window = Some((7, unnamed())), &same, &says(&[Text::UnnamedWindow]));
+    check("a picked window without a name", true, &|info| (info.game, info.picked, info.remembered) = (unnamed(), Some(unnamed()), None), &same, &says(&[Text::UnnamedWindow, Text::StopCapturing]));
+    for (name, open) in [("a built-in screen", false), ("a built-in screen in the list", true)] {
+        let built_in = |info: &mut Info| {
+            info.record = Some("always".to_string());
+            info.displays = ["1234", "5678"].map(|place| Display { name: place.to_string(), label: format!("{BUILT_IN_SCREEN} ({place})") }).to_vec();
+        };
+        check(name, true, &built_in, &|panel| panel.listing = open, &|texts| ["1234", "5678"][..if open { 2 } else { 1 }].iter().map(|place| texts.placed(Text::BuiltInScreen, place)).collect());
+    }
     check("a display that is gone", true, &|info| (info.record, info.monitor) = (Some("always".to_string()), Some("9".to_string())), &|panel| panel.config.monitor = Some("9".to_string()), &says(&[Text::ChooseADisplay]));
 
     // Where a text takes a value, it is the one that needs the most room in the
@@ -832,7 +980,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     let long = |fonts: &Fonts, texts: &Texts| widest(fonts, Face::Regular, 13.0, (6..=20).map(|tenths| tenths as f32 / 10.0), |length| secs(texts, Text::PhraseKept, length));
     let take = |texts: &Texts, text: Text, take: usize| texts.fill(text, &[("take", &take.to_string()), ("takes", &TAKES.to_string())]);
     let takes = |fonts: &Fonts, texts: &Texts, text: Text| widest(fonts, Face::Regular, 13.0, 1..=TAKES, |number| take(texts, text, number));
-    let ready = |fonts: &Fonts, texts: &Texts, refused: Option<&str>| Spoken::Recording(Step::Ready { take: takes(fonts, texts, Text::TakeReady), refused: refused.map(str::to_string) });
+    let ready = |fonts: &Fonts, texts: &Texts, refused: Option<Refusal>| Spoken::Recording(Step::Ready { take: takes(fonts, texts, Text::TakeReady), refused });
     let get_ready = |texts: &Texts| take(texts, Text::TakeReady, takes(&fonts(texts), texts, Text::TakeReady));
     type Phrased<'a> = &'a dyn Fn(&Fonts, &'static Texts) -> Spoken;
     let phrases: [(&str, Phrased, Text, Shown); 8] = [
@@ -840,7 +988,7 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         ("short", &|fonts, texts| Spoken::Kept(short(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKeptShort, short(&fonts(texts), texts))]),
         ("kept", &|fonts, texts| Spoken::Kept(long(fonts, texts)), Text::RecordAgain, &|texts| vec![secs(texts, Text::PhraseKept, long(&fonts(texts), texts))]),
         ("a take comes", &|fonts, texts| ready(fonts, texts, None), Text::Cancel, &|texts| vec![get_ready(texts)]),
-        ("a take was refused", &|fonts, texts| ready(fonts, texts, Some("1234")), Text::Cancel, &|texts| vec![get_ready(texts), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
+        ("a take was refused", &|fonts, texts| ready(fonts, texts, Some(Refusal::Other("1234".to_string()))), Text::Cancel, &|texts| vec![get_ready(texts), texts.fill(Text::TakeRefused, &[("why", "1234")])]),
         ("a take runs", &|fonts, texts| Spoken::Recording(Step::Speak { take: takes(fonts, texts, Text::TakeSpeak) }), Text::Cancel, &|texts| vec![take(texts, Text::TakeSpeak, takes(&fonts(texts), texts, Text::TakeSpeak))]),
         ("every take is kept", &|_, _| Spoken::Recording(Step::Done), Text::Cancel, &says(&[Text::PhraseRecorded])),
         ("failed", &|_, _| Spoken::Failed("1234".to_string()), Text::RecordPhrase, &|_| vec!["1234.".to_string()]),
@@ -848,6 +996,18 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
     for (name, phrase, button, lines) in phrases {
         let shown = |texts: &'static Texts| [vec![texts.get(button).to_string()], lines(texts)].concat();
         check(&format!("the phrase, {name}"), true, &|_| {}, &|panel| (panel.more, panel.config.voice_clip, panel.phrase) = (true, true, phrase(&panel.fonts, panel.texts)), &shown);
+    }
+
+    // Each reason that a take does not count for. The number of them is the same
+    // in every language.
+    for (index, sample) in widest_refusals(&Fonts::new(), Texts::of(Lang::En)).iter().enumerate() {
+        let refusal = |fonts: &Fonts, texts: &Texts| widest_refusals(fonts, texts)[index].clone();
+        let name = format!("{sample:?}").split(' ').next().unwrap().to_string();
+        let change = |panel: &mut Panel| {
+            (panel.more, panel.config.voice_clip) = (true, true);
+            panel.phrase = ready(&panel.fonts, panel.texts, Some(refusal(&panel.fonts, panel.texts)));
+        };
+        check(&format!("the phrase, a take was refused, {name}"), true, &|_| {}, &change, &|texts| vec![get_ready(texts), refused_take(texts, &refusal(&fonts(texts), texts))]);
     }
 
     // What stands beside the button that saves a clip.

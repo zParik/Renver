@@ -4,6 +4,7 @@
 
 use crate::compress::SAVED;
 use crate::lang::{Text, Texts};
+use crate::overlay::panel::shown_name;
 
 /// What the daemon says after an action that went well. One place makes the
 /// English line and reads it back.
@@ -142,6 +143,7 @@ impl Said {
     /// The sentence for it in the words of `texts`.
     pub fn sentence(&self, texts: &Texts) -> String {
         let get = |text| texts.get(text).to_string();
+        let of_window = |text, name: &str| texts.fill(text, &[("name", &shown_name(texts, name))]);
         match self {
             Said::Saving => get(Text::SaidSaving),
             Said::Saved(path) => texts.fill(Text::SaidSaved, &[("path", path)]),
@@ -154,10 +156,10 @@ impl Said {
                 Rest::ExceptRestartOrStop => Text::SaidAppliedExceptRestartOrStop,
                 Rest::ExceptStop => Text::SaidAppliedExceptStop,
             }),
-            Said::Capturing(name) => texts.fill(Text::SaidCapturing, &[("name", name)]),
-            Said::Released(name) => texts.fill(Text::SaidReleased, &[("name", name)]),
-            Said::Remembered(name) => texts.fill(Text::SaidRemembered, &[("name", name)]),
-            Said::Forgotten(name) => texts.fill(Text::SaidForgotten, &[("name", name)]),
+            Said::Capturing(name) => of_window(Text::SaidCapturing, name),
+            Said::Released(name) => of_window(Text::SaidReleased, name),
+            Said::Remembered(name) => of_window(Text::SaidRemembered, name),
+            Said::Forgotten(name) => of_window(Text::SaidForgotten, name),
             Said::NoWindow => get(Text::SaidNoWindow),
             Said::CopiesNone => get(Text::SaidCopiesNone),
             Said::CopiesCancelled(count) => texts.count(Text::SaidCopiesCancelled, u64::from(*count), &[]),

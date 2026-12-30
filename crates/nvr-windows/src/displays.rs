@@ -1,7 +1,7 @@
 //! The displays of this computer: how Windows and their makers call them, and
 //! which one is recorded.
 
-use nvr_core::overlay::panel::{Display, tell_apart};
+use nvr_core::overlay::panel::{BUILT_IN_SCREEN, Display, tell_apart};
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
@@ -175,7 +175,7 @@ fn device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<Device> {
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
     ];
-    let label = if built_in.contains(&target.outputTechnology) { "Built-in screen".to_string() } else { text(&target.monitorFriendlyDeviceName).trim().to_string() };
+    let label = if built_in.contains(&target.outputTechnology) { BUILT_IN_SCREEN.to_string() } else { text(&target.monitorFriendlyDeviceName).trim().to_string() };
     Some(Device { source: text(&source.viewGdiDeviceName), path: text(&target.monitorDevicePath), label: Some(label).filter(|label| !label.is_empty()) })
 }
 

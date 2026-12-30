@@ -13,7 +13,8 @@ use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 use crate::lang::{self, Lang, Text, Texts};
 use crate::said::{self, Said};
-use crate::voice::{Phrase, Step, TAKES};
+use crate::voice::{Phrase, Refusal, Step, TAKES};
+use std::borrow::Cow;
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
 /// the screen is too small for the panel.
@@ -389,6 +390,27 @@ pub struct Display {
     pub label: String,
 }
 
+/// The names that a daemon makes up itself: for a window whose program gives
+/// none, and for the display that is a part of the computer. It sends them in
+/// English, and the panel shows the ones of its language.
+pub const UNNAMED_WINDOW: &str = "Unnamed window";
+pub const BUILT_IN_SCREEN: &str = "Built-in screen";
+
+/// A name that the daemon sent, as the panel shows it. One of the two above can
+/// have a place after it, from `tell_apart`.
+pub(crate) fn shown_name<'a>(texts: &Texts, name: &'a str) -> Cow<'a, str> {
+    for (english, text) in [(UNNAMED_WINDOW, Text::UnnamedWindow), (BUILT_IN_SCREEN, Text::BuiltInScreen)] {
+        let Some(rest) = name.strip_prefix(english) else { continue };
+        if rest.is_empty() {
+            return texts.get(text).into();
+        }
+        if let Some(place) = rest.strip_prefix(" (").and_then(|rest| rest.strip_suffix(')')) {
+            return texts.placed(text, place).into();
+        }
+    }
+    name.into()
+}
+
 /// Adds to the names of displays of the same model where each of them is, from
 /// `places`.
 pub fn tell_apart(displays: &mut [Display], places: &[String]) {
@@ -685,6 +707,23 @@ impl Note {
             Self::Key(text, None) => texts.get(*text).to_string(),
             Self::Key(text, Some(combo)) => texts.fill(*text, &[("combo", &combo.to_string())]),
         }
+    }
+}
+
+/// Why the last take of the phrase did not count, as a whole sentence.
+fn refused_take(texts: &Texts, refusal: &Refusal) -> String {
+    let plain = |text: Text| texts.get(text).to_string();
+    let number = |secs: f32| texts.number(secs, 1);
+    match refusal {
+        Refusal::Short => plain(Text::RefusedShort),
+        Refusal::Quiet => plain(Text::RefusedQuiet),
+        Refusal::Length { secs, least, most } => texts.fill(Text::RefusedLength, &[("secs", &number(*secs)), ("least", &number(*least)), ("most", &texts.number(*most, 0))]),
+        Refusal::Unlike { secs, first } => texts.fill(Text::RefusedUnlike, &[("secs", &number(*secs)), ("first", &number(*first))]),
+        Refusal::UnlikeAgain { secs, first } => texts.fill(Text::RefusedUnlikeAgain, &[("secs", &number(*secs)), ("first", &number(*first))]),
+        Refusal::Few => plain(Text::RefusedFew),
+        Refusal::Uneven { shortest, longest } => texts.fill(Text::RefusedUneven, &[("shortest", &number(*shortest)), ("longest", &number(*longest))]),
+        Refusal::Twice => plain(Text::RefusedTwice),
+        Refusal::Other(why) => texts.fill(Text::TakeRefused, &[("why", why)]),
     }
 }
 
@@ -1388,7 +1427,7 @@ impl Panel {
             Spoken::Kept(secs) if *secs < SHORT_PHRASE => (Text::RecordAgain, vec![(kept(Text::PhraseKeptShort, *secs), GREY)]),
             Spoken::Kept(secs) => (Text::RecordAgain, vec![(kept(Text::PhraseKept, *secs), GREY)]),
             Spoken::Recording(Step::Ready { take: number, refused: None }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE)]),
-            Spoken::Recording(Step::Ready { take: number, refused: Some(why) }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE), (texts.fill(Text::TakeRefused, &[("why", why)]), PALE_PINK)]),
+            Spoken::Recording(Step::Ready { take: number, refused: Some(refusal) }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE), (refused_take(texts, refusal), PALE_PINK)]),
             Spoken::Recording(Step::Speak { take: number }) => (Text::Cancel, vec![(take(Text::TakeSpeak, *number), WHITE)]),
             Spoken::Recording(Step::Done) => (Text::Cancel, vec![(plain(Text::PhraseRecorded), WHITE)]),
             Spoken::Failed(why) => (Text::RecordPhrase, vec![(format!("{}.", capitalized(why)), PALE_PINK)]),
@@ -1398,16 +1437,17 @@ impl Panel {
 
     /// What pressing the capture button does and the text beside it, or only
     /// a text while there is nothing to press.
-    fn capture_offer(&self) -> (Option<Effect>, &str) {
+    fn capture_offer(&self) -> (Option<Effect>, Cow<'_, str>) {
+        let only = |text: Text| (None, self.texts.get(text).into());
         match &self.daemon {
-            Daemon::Unknown => (None, ""),
-            Daemon::NotRunning => (None, self.texts.get(Text::StartDaemonToUse)),
+            Daemon::Unknown => (None, "".into()),
+            Daemon::NotRunning => only(Text::StartDaemonToUse),
             Daemon::Running(info) => match (info.capture, &info.picked, &info.window) {
-                (None, ..) => (None, self.texts.get(Text::RestartDaemonToUse)),
-                (_, Some(name), _) => (Some(Effect::Release), name),
-                (Some(false), ..) => (None, self.texts.get(Text::HyprlandOnly)),
-                (_, _, Some((id, name))) => (Some(Effect::Capture(*id)), name),
-                _ => (None, self.texts.get(Text::NoWindowToCapture)),
+                (None, ..) => only(Text::RestartDaemonToUse),
+                (_, Some(name), _) => (Some(Effect::Release), shown_name(self.texts, name)),
+                (Some(false), ..) => only(Text::HyprlandOnly),
+                (_, _, Some((id, name))) => (Some(Effect::Capture(*id)), shown_name(self.texts, name)),
+                _ => only(Text::NoWindowToCapture),
             },
         }
     }
@@ -1681,7 +1721,7 @@ impl Panel {
                 let said = info.state.as_ref().and_then(|state| state.sentence(texts, info.buffered));
                 // The line of a daemon from before the codes, in its English.
                 let detail = said.unwrap_or_else(|| capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status)));
-                (texts.get(if info.recording { Text::Recording } else { Text::Idle }), info.game.clone(), detail)
+                (texts.get(if info.recording { Text::Recording } else { Text::Idle }), shown_name(texts, &info.game).into_owned(), detail)
             }
         }
     }
@@ -1884,7 +1924,7 @@ impl Panel {
         let Some(below) = sketch.scene.stop(Stop::Display) else { return };
         let displays = self.displays();
         let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, &self.applied));
-        let labels: Vec<Line> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &display.label, SIDE - sketch.texts.labels() - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
+        let labels: Vec<Line> = displays.iter().map(|display| self.fonts.wrap(Face::SemiBold, 14.0, &shown_name(sketch.texts, &display.label), SIDE - sketch.texts.labels() - 40.0, 1).into_iter().next().unwrap_or_default()).collect();
         let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(below.w, f32::max);
         let list = Rect::new(below.x, below.bottom() + 6.0, width, labels.len() as f32 * CONTROL + 12.0);
         let rows = labels.iter().enumerate().map(|(index, label)| (Control::Display(index), label.into(), Mark::of(chosen == Some(index), runs == Some(index))));
@@ -1951,8 +1991,8 @@ impl Panel {
         if !displays.is_empty() {
             sketch.label(y, texts.get(Text::Display));
             let (chosen, runs) = (Self::display_of(displays, &self.config), Self::display_of(displays, running));
-            let text = chosen.map_or(texts.get(Text::ChooseADisplay), |index| displays[index].label.as_str());
-            let text = fonts.wrap(Face::SemiBold, 14.0, text, SIDE - texts.labels() - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
+            let text = chosen.map_or(texts.get(Text::ChooseADisplay).into(), |index| shown_name(texts, &displays[index].label));
+            let text = fonts.wrap(Face::SemiBold, 14.0, &text, SIDE - texts.labels() - LIST_EDGES, 1).into_iter().next().unwrap_or_default();
             let rect = Rect::new(column, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
             let mark = Mark::of(true, chosen == runs);
             match mark {
@@ -1970,7 +2010,7 @@ impl Panel {
         if let Some(offer) = offer {
             // The two buttons fill the row, so the name goes below the label.
             sketch.label(y - 9.0, texts.get(Text::ThisWindow));
-            if let Some(name) = fonts.wrap(Face::Regular, 13.0, text, texts.labels() - 12.0, 1).first() {
+            if let Some(name) = fonts.wrap(Face::Regular, 13.0, &text, texts.labels() - 12.0, 1).first() {
                 sketch.text(Face::Regular, 13.0, PAD, y + CONTROL / 2.0 + 10.0, GREY, name);
             }
             let label = texts.get(if offer == Effect::Release { Text::StopCapturing } else { Text::CaptureUntilItCloses });
@@ -1982,7 +2022,7 @@ impl Panel {
             }
         } else {
             sketch.label(y, texts.get(Text::ThisWindow));
-            sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, text);
+            sketch.text(Face::Regular, 13.0, column, y + CONTROL / 2.0, GREY, &*text);
         }
         y += ROW;
 
@@ -3421,7 +3461,7 @@ mod tests {
         assert!(texts(&panel).contains(&"Take 1 of 3. Say the phrase now.".to_string()) && lit(&panel));
         // The longest reason that a take does not count for.
         let why = "it lasted 0.9 s again, and the first take 0.5 s, so all takes start over";
-        panel.set_phrase(Spoken::Recording(Step::Ready { take: 1, refused: Some(why.to_string()) }));
+        panel.set_phrase(Spoken::Recording(Step::Ready { take: 1, refused: Some(Refusal::UnlikeAgain { secs: 0.9, first: 0.5 }) }));
         assert!(texts(&panel).contains(&format!("The last take did not count: {why}.")), "{:?}", texts(&panel));
         fits(&panel);
         assert_eq!(click(&mut panel, Control::Phrase), [Effect::StopPhrase]);
@@ -4095,6 +4135,21 @@ mod tests {
     #[test]
     fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
         check_notes_of_actions_take_no_more_lines(panel_in, quiet);
+    }
+
+    #[test]
+    fn a_refused_take_is_said_in_the_language() {
+        check_a_refused_take_is_said_in_the_language(panel_in, quiet);
+    }
+
+    #[test]
+    fn a_refused_take_takes_no_more_lines_than_in_english() {
+        check_refused_takes_take_no_more_lines(panel_in, quiet);
+    }
+
+    #[test]
+    fn the_two_names_of_the_daemon_are_said_in_the_language() {
+        check_the_two_names_of_the_daemon(panel_in, quiet);
     }
 
     #[test]

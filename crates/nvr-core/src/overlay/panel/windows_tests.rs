@@ -162,6 +162,21 @@ fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
 }
 
 #[test]
+fn a_refused_take_is_said_in_the_language() {
+    check_a_refused_take_is_said_in_the_language(panel_in, quiet);
+}
+
+#[test]
+fn a_refused_take_takes_no_more_lines_than_in_english() {
+    check_refused_takes_take_no_more_lines(panel_in, quiet);
+}
+
+#[test]
+fn the_two_names_of_the_daemon_are_said_in_the_language() {
+    check_the_two_names_of_the_daemon(panel_in, quiet);
+}
+
+#[test]
 fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
     check_a_short_note_leaves_the_panel_as_tall(panel_in, quiet);
 }

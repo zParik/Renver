@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use nvr_core::overlay::panel::{Display, tell_apart};
+use nvr_core::overlay::panel::{BUILT_IN_SCREEN, Display, tell_apart};
 
 /// The lit displays, the largest first: that is the one which is recorded
 /// while the config names none.
@@ -26,7 +26,7 @@ fn list_in(folder: &Path) -> Vec<Display> {
             }
             let area = read("modes")?.lines().next().and_then(area).unwrap_or(0);
             let built_in = ["eDP", "LVDS", "DSI"].iter().any(|kind| name.starts_with(kind));
-            let label = if built_in { Some("Built-in screen".to_string()) } else { maker_name(&fs::read(folder.join("edid")).unwrap_or_default()) };
+            let label = if built_in { Some(BUILT_IN_SCREEN.to_string()) } else { maker_name(&fs::read(folder.join("edid")).unwrap_or_default()) };
             Some((area, Display { label: label.unwrap_or_else(|| name.clone()), name }))
         })
         .collect();

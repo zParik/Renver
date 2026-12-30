@@ -25,7 +25,8 @@
 #   "자동 녹화". It is turned on with "다음부터" (from the next time on), and turned
 #   off with "설정 해제" (remove the setting), since neither changes a recording
 #   that runs. The two take each other's place, so both must be actions: hence
-#   the "-하기" of the first.
+#   the "-하기" of the first. The notes put "창" after the name of a window, so
+#   one without a name is only "이름 없음".
 # - The whole screen is "화면 전체", since "전체 화면" is a fullscreen game.
 # - A hotkey is a "단축키", the input overlay the "입력 오버레이", the daemon the
 #   "데몬", and a display a "디스플레이". A program is started with "실행" and
@@ -108,7 +109,9 @@ esc_closes = "Esc 키를 누르면 패널이 닫힙니다."
 record = "녹화 모드"
 display = "디스플레이"
 choose_a_display = "디스플레이 선택"
+built_in_screen = "내장 디스플레이"
 this_window = "이 창"
+unnamed_window = "이름 없음"
 stop_capturing = "창 선택 해제"
 capture_until_it_closes = "닫힐 때까지 녹화하기"
 stop_detecting = "자동 녹화 설정 해제"
@@ -157,6 +160,14 @@ phrase_kept = "{secs}초 길이로 녹음되었습니다."
 cancel = "취소"
 take_ready = "{takes}번 중 {take}번째 녹음입니다. 준비하세요."
 take_refused = "방금 녹음은 인정되지 않았습니다: {why}."
+refused_short = "방금 녹음은 인정되지 않았습니다: 너무 짧습니다."
+refused_quiet = "방금 녹음은 인정되지 않았습니다: 주변 소음보다 큰 소리가 없었습니다."
+refused_length = "방금 녹음은 인정되지 않았습니다: 문구 길이가 {secs}초였는데, {least}초에서 {most}초 사이여야 합니다."
+refused_unlike = "방금 녹음은 인정되지 않았습니다: 길이가 {secs}초였는데, 1번째 녹음은 {first}초였습니다. 매번 똑같이 말하세요."
+refused_unlike_again = "방금 녹음은 인정되지 않았습니다: 이번에도 {secs}초였고 1번째 녹음은 {first}초여서, 모두 처음부터 다시 녹음합니다."
+refused_few = "방금 녹음은 인정되지 않았습니다: 문구에는 녹음이 2번 이상 필요하므로, 모두 처음부터 다시 녹음합니다."
+refused_uneven = "방금 녹음은 인정되지 않았습니다: 한 녹음은 {shortest}초, 다른 녹음은 {longest}초여서, 모두 처음부터 다시 녹음합니다."
+refused_twice = "방금 녹음은 인정되지 않았습니다: 한 녹음이 다른 녹음보다 2배 넘게 길어서, 모두 처음부터 다시 녹음합니다."
 take_speak = "{takes}번 중 {take}번째 녹음입니다. 지금 문구를 말하세요."
 phrase_recorded = "녹음되었습니다."
 notifications = "알림"

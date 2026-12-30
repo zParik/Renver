@@ -307,7 +307,9 @@ texts! {
     Record => "record",
     Display => "display",
     ChooseADisplay => "choose_a_display",
+    BuiltInScreen => "built_in_screen",
     ThisWindow => "this_window",
+    UnnamedWindow => "unnamed_window",
     StopCapturing => "stop_capturing",
     CaptureUntilItCloses => "capture_until_it_closes",
     StopDetecting => "stop_detecting",
@@ -356,6 +358,14 @@ texts! {
     Cancel => "cancel",
     TakeReady => "take_ready",
     TakeRefused => "take_refused",
+    RefusedShort => "refused_short",
+    RefusedQuiet => "refused_quiet",
+    RefusedLength => "refused_length",
+    RefusedUnlike => "refused_unlike",
+    RefusedUnlikeAgain => "refused_unlike_again",
+    RefusedFew => "refused_few",
+    RefusedUneven => "refused_uneven",
+    RefusedTwice => "refused_twice",
     TakeSpeak => "take_speak",
     PhraseRecorded => "phrase_recorded",
     Notifications => "notifications",
@@ -566,6 +576,12 @@ impl Texts {
     /// The text with each `{name}` replaced by its value.
     pub fn fill(&self, text: Text, values: &[(&str, &str)]) -> String {
         self.with_values(self.get(text), values)
+    }
+
+    /// A text that is a name, with `place` in brackets after it to tell two of the
+    /// same name apart.
+    pub fn placed(&self, text: Text, place: &str) -> String {
+        self.with_values(&format!("{} ({{place}})", self.get(text)), &[("place", place)])
     }
 
     /// `text` with its values. In a language that runs from the right each is

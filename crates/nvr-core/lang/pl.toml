@@ -11,6 +11,9 @@
 # buffer is filled, so the recording that the player starts and stops is the
 # "nagrywanie ręczne", but on the label of its key, which has no room for it.
 #
+# The notes put "Okno" before the name of a window, so one without a name is only
+# "Bez nazwy".
+#
 # No-break spaces stand between a number and its unit and after words of one
 # letter, which do not end a line in Polish. The form `other` is only for
 # fractions, which the panel never counts.
@@ -81,7 +84,9 @@ esc_closes = "Esc zamyka ten panel."
 record = "Nagrywanie"
 display = "Monitor"
 choose_a_display = "Wybierz monitor"
+built_in_screen = "Wbudowany monitor"
 this_window = "To okno"
+unnamed_window = "Bez nazwy"
 stop_capturing = "Nie nagrywaj okna"
 capture_until_it_closes = "Nagraj do zamknięcia"
 stop_detecting = "Nie wykrywaj"
@@ -130,6 +135,14 @@ phrase_kept = "Nagrano frazę ({secs} s)."
 cancel = "Anuluj"
 take_ready = "Próba {take} z {takes}. Przygotuj się."
 take_refused = "Ostatnia próba nie została zaliczona: {why}."
+refused_short = "Ostatnia próba nie została zaliczona: jest za krótka."
+refused_quiet = "Ostatnia próba nie została zaliczona: nic w niej nie było głośniejsze niż odgłosy otoczenia."
+refused_length = "Ostatnia próba nie została zaliczona: fraza trwała {secs} s, a powinna trwać od {least} do {most} s."
+refused_unlike = "Ostatnia próba nie została zaliczona: trwała {secs} s, a pierwsza {first} s. Za każdym razem mów frazę tak samo."
+refused_unlike_again = "Ostatnia próba nie została zaliczona: znów trwała {secs} s, a pierwsza {first} s, więc wszystkie trzeba powtórzyć."
+refused_few = "Ostatnia próba nie została zaliczona: fraza wymaga co najmniej dwóch prób, więc wszystkie trzeba powtórzyć."
+refused_uneven = "Ostatnia próba nie została zaliczona: jedna trwała {shortest} s, a inna {longest} s, więc wszystkie trzeba powtórzyć."
+refused_twice = "Ostatnia próba nie została zaliczona: jedna jest ponad dwa razy dłuższa od innej, więc wszystkie trzeba powtórzyć."
 take_speak = "Próba {take} z {takes}. Powiedz teraz frazę."
 phrase_recorded = "Nagrano frazę."
 notifications = "Powiadomienia"

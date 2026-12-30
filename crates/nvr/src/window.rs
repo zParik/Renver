@@ -27,7 +27,7 @@ pub const WINDOW_WAIT: Duration = Duration::from_secs(30);
 const LOOK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The name of a window whose program gives none.
-pub const UNNAMED: &str = "Unnamed window";
+pub use nvr_core::overlay::panel::UNNAMED_WINDOW as UNNAMED;
 
 /// One open window, as the desktop describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]

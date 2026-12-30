@@ -83,8 +83,8 @@ fn enroll(files: &[String], track: usize) -> Result<(), String> {
             let take = microphone.next(RATE * 3);
             let length = match voice::check(&take) {
                 Ok(length) => length,
-                Err(error) => {
-                    println!("  This take cannot be used: {error}. Once more.");
+                Err(refusal) => {
+                    println!("  This take cannot be used: {}. Once more.", refusal.reason());
                     continue;
                 }
             };
@@ -108,7 +108,7 @@ fn enroll(files: &[String], track: usize) -> Result<(), String> {
             takes.push(Samples::file(file, track).next(RATE * 30));
         }
     }
-    let phrase = Phrase::new(&takes).map_err(|error| format!("The phrase was not kept: {error}. It was not said the same way each time, or a part of it is too quiet for the room. Run enroll again."))?;
+    let phrase = Phrase::new(&takes).map_err(|refusal| format!("The phrase was not kept: {}. It was not said the same way each time, or a part of it is too quiet for the room. Run enroll again.", refusal.reason()))?;
     let folder = folder();
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
@@ -129,7 +129,7 @@ fn phrase() -> Result<Phrase, String> {
     if takes.is_empty() {
         return Err("there is no phrase yet, run: voice enroll".to_string());
     }
-    Phrase::new(&takes)
+    Phrase::new(&takes).map_err(|refusal| refusal.reason())
 }
 
 fn clock(seconds: f32) -> String {

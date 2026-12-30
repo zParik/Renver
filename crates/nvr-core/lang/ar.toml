@@ -15,7 +15,8 @@
 # - The input overlay is "عرض المفاتيح", by what it does. The panel is the "لوحة".
 # - The picked window: "إلغاء اختيار النافذة" lets it go and promises nothing for
 #   later. "تسجيلها كلما فُتحت" records it each time that it opens. "تعطيل" ends
-#   only that setting, not a recording that runs.
+#   only that setting, not a recording that runs. The notes put "نافذة" before the
+#   name of a window, so one without a name is only "بلا اسم".
 # - To compress is "ضغط", which also means to press a key, so the texts name the
 #   clips beside it.
 # - The voice phrase is the "عبارة". Strict and loose are a low and a high
@@ -100,7 +101,9 @@ esc_closes = "اضغط Esc لإغلاق اللوحة."
 record = "وقت التسجيل"
 display = "الشاشة"
 choose_a_display = "اختر شاشة"
+built_in_screen = "الشاشة المدمجة"
 this_window = "هذه النافذة"
+unnamed_window = "بلا اسم"
 stop_capturing = "إلغاء اختيار النافذة"
 capture_until_it_closes = "تسجيلها حتى إغلاقها"
 stop_detecting = "تعطيل تسجيلها التلقائي"
@@ -149,6 +152,14 @@ phrase_kept = "تم تسجيل عبارتك ({secs} ث)."
 cancel = "إلغاء"
 take_ready = "المرة {take} من {takes}. استعد."
 take_refused = "لم تُحتسب المرة السابقة: {why}."
+refused_short = "لم تُحتسب المرة السابقة: كانت قصيرة جدًا."
+refused_quiet = "لم تُحتسب المرة السابقة: لم يكن فيها صوت أعلى من ضوضاء المكان."
+refused_length = "لم تُحتسب المرة السابقة: دامت العبارة {secs} ث، ويجب أن تدوم من {least} إلى {most} ث."
+refused_unlike = "لم تُحتسب المرة السابقة: دامت {secs} ث، والمرة الأولى {first} ث. قل عبارتك بالطريقة نفسها كل مرة."
+refused_unlike_again = "لم تُحتسب المرة السابقة: دامت {secs} ث مجددًا، والمرة الأولى {first} ث، لذا تبدأ كل المرات من جديد."
+refused_few = "لم تُحتسب المرة السابقة: تحتاج العبارة إلى مرتين على الأقل، لذا تبدأ كل المرات من جديد."
+refused_uneven = "لم تُحتسب المرة السابقة: دامت إحدى المرات {shortest} ث وأخرى {longest} ث، لذا تبدأ كل المرات من جديد."
+refused_twice = "لم تُحتسب المرة السابقة: مدة إحدى المرات تزيد على ضعف مدة غيرها، لذا تبدأ كل المرات من جديد."
 take_speak = "المرة {take} من {takes}. قل عبارتك الآن."
 phrase_recorded = "تم تسجيل عبارتك."
 notifications = "الإشعارات"

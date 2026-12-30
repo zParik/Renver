@@ -18,7 +18,8 @@
 #   the two cannot be mixed up. "Автозапись" lets the window be recorded by
 #   itself from the next time it opens, and "Убрать автозапись" ends that. The
 #   second needs its verb: the noun alone would read as the state of the window.
-#   The row has no room for a verb in both, or to say when.
+#   The row has no room for a verb in both, or to say when. The notes put "Окно"
+#   before the name of a window, so one without a name is only "Без названия".
 # - A hotkey is a "клавиша", a display a "монитор", the overlay an "оверлей".
 #   "Демон" is the usual word on Linux. It is a thing, so it stays "демон" after
 #   "перезапустить".
@@ -104,7 +105,9 @@ esc_closes = "Esc закрывает панель."
 record = "Режим записи"
 display = "Монитор"
 choose_a_display = "Выберите монитор"
+built_in_screen = "Встроенный монитор"
 this_window = "Это окно"
+unnamed_window = "Без названия"
 stop_capturing = "Не записывать окно"
 capture_until_it_closes = "Записать до закрытия"
 stop_detecting = "Убрать автозапись"
@@ -153,6 +156,14 @@ phrase_kept = "Фраза записана ({secs} с)."
 cancel = "Отмена"
 take_ready = "Дубль {take} из {takes}. Приготовьтесь."
 take_refused = "Прошлый дубль не засчитан: {why}."
+refused_short = "Прошлый дубль не засчитан: он слишком короткий."
+refused_quiet = "Прошлый дубль не засчитан: в нём не было ничего громче фонового шума."
+refused_length = "Прошлый дубль не засчитан: фраза длилась {secs} с, а нужно от {least} до {most} с."
+refused_unlike = "Прошлый дубль не засчитан: он длился {secs} с, а первый — {first} с. Говорите фразу каждый раз одинаково."
+refused_unlike_again = "Прошлый дубль не засчитан: он снова длился {secs} с, а первый — {first} с, поэтому все придётся повторить."
+refused_few = "Прошлый дубль не засчитан: для фразы нужно хотя бы два дубля, поэтому все придётся повторить."
+refused_uneven = "Прошлый дубль не засчитан: один дубль длился {shortest} с, а другой — {longest} с, поэтому все придётся повторить."
+refused_twice = "Прошлый дубль не засчитан: один дубль более чем вдвое длиннее другого, поэтому все придётся повторить."
 take_speak = "Дубль {take} из {takes}. Теперь скажите фразу."
 phrase_recorded = "Фраза записана."
 notifications = "Уведомления"

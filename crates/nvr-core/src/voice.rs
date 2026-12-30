@@ -293,12 +293,62 @@ fn distance(template: &[Feature], sound: &[Feature], anywhere: bool) -> f32 {
     cost / steps as f32
 }
 
+/// Why a take does not count, with what was measured in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// The take itself is too short to hold a phrase.
+    Short,
+    /// Nothing in it was louder than the room.
+    Quiet,
+    /// The phrase in it is shorter than `least` or longer than `most`.
+    Length { secs: f32, least: f32, most: f32 },
+    /// It did not last as long as the first take.
+    Unlike { secs: f32, first: f32 },
+    /// The same for the second time, so all takes start over.
+    UnlikeAgain { secs: f32, first: f32 },
+    /// Why takes make no phrase together, so that all of them start over: there
+    /// are too few, or one is longer than another by too much.
+    Few,
+    Uneven { shortest: f32, longest: f32 },
+    Twice,
+    /// Any other reason, in English.
+    Other(String),
+}
+
+/// What follows a reason after which no take is kept.
+const START_OVER: &str = ", so all takes start over";
+
+impl Refusal {
+    /// What was wrong, without what follows from it.
+    pub fn reason(&self) -> String {
+        match self {
+            Refusal::Short => "it is too short".to_string(),
+            Refusal::Quiet => "nothing in it was louder than the room".to_string(),
+            Refusal::Length { secs, least, most } => format!("the phrase in it lasted {secs:.1} s, and a phrase lasts {least:.1} to {most:.0} s"),
+            Refusal::Unlike { secs, first } => format!("it lasted {secs:.1} s, and the first take {first:.1} s. Say it the same way each time"),
+            Refusal::UnlikeAgain { secs, first } => format!("it lasted {secs:.1} s again, and the first take {first:.1} s"),
+            Refusal::Few => "a phrase needs two takes or more".to_string(),
+            Refusal::Uneven { shortest, longest } => format!("one take lasted {shortest:.1} s and another {longest:.1} s"),
+            Refusal::Twice => "one take is more than twice as long as another".to_string(),
+            Refusal::Other(why) => why.clone(),
+        }
+    }
+
+    /// Why the last take did not count, for a player who records a phrase.
+    pub fn english(&self) -> String {
+        match self {
+            Refusal::UnlikeAgain { .. } | Refusal::Few | Refusal::Uneven { .. } | Refusal::Twice => self.reason() + START_OVER,
+            Refusal::Short | Refusal::Quiet | Refusal::Length { .. } | Refusal::Unlike { .. } | Refusal::Other(_) => self.reason(),
+        }
+    }
+}
+
 /// Where the phrase is in a take, from the loudness of its frames: the stretch
 /// that is louder than the room. A click or a breath elsewhere in the take is
 /// left out.
-fn spoken(loudness: &[f32]) -> Result<std::ops::Range<usize>, String> {
+fn spoken(loudness: &[f32]) -> Result<std::ops::Range<usize>, Refusal> {
     if loudness.len() < SHORTEST {
-        return Err("it is too short".to_string());
+        return Err(Refusal::Short);
     }
     // The loudness of 50 ms around each frame.
     let smooth: Vec<f32> = (0..loudness.len())
@@ -310,7 +360,7 @@ fn spoken(loudness: &[f32]) -> Result<std::ops::Range<usize>, String> {
     let room = smooth.iter().copied().fold(f32::INFINITY, f32::min);
     let top = smooth.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if top - room < SPEECH {
-        return Err("nothing in it was louder than the room".to_string());
+        return Err(Refusal::Quiet);
     }
     let limit = room + SPEECH.max(0.3 * (top - room));
     // Stretches above the limit. Two of them with a short pause between them
@@ -333,7 +383,8 @@ fn spoken(loudness: &[f32]) -> Result<std::ops::Range<usize>, String> {
     let (_, first, last) = best.expect("the loudest frame is above the limit");
     let range = first.saturating_sub(3)..(last + 4).min(loudness.len());
     if range.len() < SHORTEST || range.len() > LONGEST {
-        return Err(format!("the phrase in it lasted {:.1} s, and a phrase lasts {:.1} to {:.0} s", range.len() as f32 / FRAMES as f32, SHORTEST as f32 / FRAMES as f32, LONGEST as f32 / FRAMES as f32));
+        let secs = |frames: usize| frames as f32 / FRAMES as f32;
+        return Err(Refusal::Length { secs: secs(range.len()), least: secs(SHORTEST), most: secs(LONGEST) });
     }
     Ok(range)
 }
@@ -349,7 +400,7 @@ struct Take {
 }
 
 /// Finds the phrase in a take.
-fn template(take: &[f32]) -> Result<Take, String> {
+fn template(take: &[f32]) -> Result<Take, Refusal> {
     let (mut spectra, mut levels) = (Vec::new(), Vec::new());
     let mut noise = Noise::new();
     Front::new().push(take, |spectrum, loudness| {
@@ -371,7 +422,7 @@ fn voice(spectra: &[Spectrum], noise: &Spectrum) -> f32 {
 
 /// Says whether a take can be used, and how long the phrase in it is in
 /// seconds.
-pub fn check(take: &[f32]) -> Result<f32, String> {
+pub fn check(take: &[f32]) -> Result<f32, Refusal> {
     Ok(template(take)?.spectra.len() as f32 / FRAMES as f32)
 }
 
@@ -385,18 +436,18 @@ pub struct Phrase {
 impl Phrase {
     /// Makes a phrase from takes of it, each a recording at [`RATE`] with some
     /// silence before and after.
-    pub fn new(takes: &[Vec<f32>]) -> Result<Phrase, String> {
+    pub fn new(takes: &[Vec<f32>]) -> Result<Phrase, Refusal> {
         let mut templates = Vec::new();
         for (number, take) in takes.iter().enumerate() {
-            templates.push(template(take).map_err(|error| format!("take {}: {error}", number + 1))?);
+            templates.push(template(take).map_err(|refusal| Refusal::Other(format!("take {}: {}", number + 1, refusal.reason())))?);
         }
         if templates.len() < 2 {
-            return Err("a phrase needs two takes or more".to_string());
+            return Err(Refusal::Few);
         }
         let lengths = || templates.iter().map(|take| take.spectra.len());
         let (shortest, longest) = (lengths().min().unwrap(), lengths().max().unwrap());
         if longest as f32 > shortest as f32 * EVEN {
-            return Err(format!("one take lasted {:.1} s and another {:.1} s", shortest as f32 / FRAMES as f32, longest as f32 / FRAMES as f32));
+            return Err(Refusal::Uneven { shortest: shortest as f32 / FRAMES as f32, longest: longest as f32 / FRAMES as f32 });
         }
         let cosines = Cosines::new();
         let clean: Vec<Vec<Feature>> = templates
@@ -414,7 +465,7 @@ impl Phrase {
         }
         let spread = apart.iter().sum::<f32>() / apart.len() as f32;
         if !spread.is_finite() {
-            return Err("one take is more than twice as long as another".to_string());
+            return Err(Refusal::Twice);
         }
         Ok(Phrase { templates, spread })
     }
@@ -539,11 +590,11 @@ const READY: usize = RATE * 3 / 2;
 const TAKE: usize = RATE * 3;
 
 /// What the user is asked for while a phrase is recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     /// The take with this number comes next. `refused` says why the take
     /// before it did not count, if it did not.
-    Ready { take: usize, refused: Option<String> },
+    Ready { take: usize, refused: Option<Refusal> },
     /// The phrase is said now, for the take with this number.
     Speak { take: usize },
     /// Every take is kept.
@@ -564,7 +615,7 @@ pub struct Recording {
     sound: Vec<f32>,
     /// Samples of the step so far.
     count: usize,
-    refused: Option<String>,
+    refused: Option<Refusal>,
 }
 
 impl Recording {
@@ -606,7 +657,7 @@ impl Recording {
     fn judge(&mut self) {
         let take = std::mem::take(&mut self.sound);
         self.refused = match check(&take) {
-            Err(error) => Some(error),
+            Err(refusal) => Some(refusal),
             Ok(length) => {
                 let first = self.first.unwrap_or(length);
                 if length > first * EVEN || first > length * EVEN {
@@ -614,17 +665,20 @@ impl Recording {
                     // The first take can be the odd one.
                     if self.unlike == 2 {
                         self.start_over();
-                        Some(format!("it lasted {length:.1} s again, and the first take {first:.1} s, so all takes start over"))
+                        Some(Refusal::UnlikeAgain { secs: length, first })
                     } else {
-                        Some(format!("it lasted {length:.1} s, and the first take {first:.1} s. Say it the same way each time"))
+                        Some(Refusal::Unlike { secs: length, first })
                     }
                 } else {
                     (self.first, self.unlike) = (Some(first), 0);
                     self.takes.push(take);
                     match Phrase::new(&self.takes) {
-                        Err(error) if self.takes.len() == TAKES => {
+                        Err(refusal) if self.takes.len() == TAKES => {
                             self.start_over();
-                            Some(format!("{error}, so all takes start over"))
+                            Some(match refusal {
+                                Refusal::Other(why) => Refusal::Other(why + START_OVER),
+                                refusal => refusal,
+                            })
                         }
                         _ => None,
                     }
@@ -688,7 +742,7 @@ pub fn read(path: &Path) -> Result<Option<Vec<Vec<f32>>>, String> {
 /// The phrase that the file at `path` holds. `None` when there is no file.
 pub fn load(path: &Path) -> Result<Option<Phrase>, String> {
     let Some(takes) = read(path)? else { return Ok(None) };
-    Phrase::new(&takes).map(Some).map_err(|error| format!("the recorded phrase cannot be used: {error}. Record the phrase again"))
+    Phrase::new(&takes).map(Some).map_err(|refusal| format!("the recorded phrase cannot be used: {}. Record the phrase again", refusal.reason()))
 }
 
 /// Writes the takes of a phrase to `path` and reads the phrase from there:
@@ -1103,15 +1157,44 @@ mod tests {
             recording.push(&sound);
             recording.step()
         };
-        assert_eq!(say(vec![0.0; TAKE]), Step::Ready { take: 1, refused: Some("nothing in it was louder than the room".to_string()) });
+        assert_eq!(say(vec![0.0; TAKE]), Step::Ready { take: 1, refused: Some(Refusal::Quiet) });
         assert_eq!(say(take(0.1)), Step::Ready { take: 2, refused: None });
         // Twice as slow as the first take.
         let Step::Ready { take: 2, refused: Some(why) } = say(take(0.2)) else { panic!("the take counted") };
-        assert!(why.contains("Say it the same way"), "{why}");
+        assert!(why.english().contains("Say it the same way"), "{why:?}");
         // Again: the first take can be the odd one, so all start over.
         let Step::Ready { take: 1, refused: Some(why) } = say(take(0.2)) else { panic!("the takes did not start over") };
-        assert!(why.contains("start over"), "{why}");
+        assert!(why.english().contains("start over"), "{why:?}");
         assert_eq!(say(take(0.2)), Step::Ready { take: 2, refused: None });
+    }
+
+    #[test]
+    fn every_refusal_says_in_english_what_it_said() {
+        for (refusal, english) in [
+            (Refusal::Short, "it is too short"),
+            (Refusal::Quiet, "nothing in it was louder than the room"),
+            (Refusal::Length { secs: 2.31, least: 0.3, most: 2.0 }, "the phrase in it lasted 2.3 s, and a phrase lasts 0.3 to 2 s"),
+            (Refusal::Unlike { secs: 0.9, first: 0.5 }, "it lasted 0.9 s, and the first take 0.5 s. Say it the same way each time"),
+            (Refusal::UnlikeAgain { secs: 0.9, first: 0.5 }, "it lasted 0.9 s again, and the first take 0.5 s, so all takes start over"),
+            (Refusal::Few, "a phrase needs two takes or more, so all takes start over"),
+            (Refusal::Uneven { shortest: 0.5, longest: 0.9 }, "one take lasted 0.5 s and another 0.9 s, so all takes start over"),
+            (Refusal::Twice, "one take is more than twice as long as another, so all takes start over"),
+            (Refusal::Other("the card is gone".to_string()), "the card is gone"),
+        ] {
+            assert_eq!(refusal.english(), english);
+        }
+    }
+
+    #[test]
+    fn a_take_and_a_phrase_say_why_they_cannot_be_used() {
+        let why = |takes: &[Vec<f32>]| Phrase::new(takes).err().map(|refusal| refusal.reason());
+        assert_eq!(check(&vec![0.0; RATE / 10]), Err(Refusal::Short));
+        let Err(Refusal::Length { secs, least, most }) = check(&take(0.02)) else { panic!("the phrase was not too short") };
+        assert!(secs < least && (least, most) == (0.3, 2.0), "{secs}");
+        // Without a word about the takes that start over: these are all there is.
+        assert_eq!(why(&[take(0.2)]).as_deref(), Some("a phrase needs two takes or more"));
+        assert_eq!(why(&[take(0.2), vec![0.0; TAKE]]).as_deref(), Some("take 2: nothing in it was louder than the room"));
+        assert!(why(&[take(0.1), take(0.2)]).is_some_and(|why| why.starts_with("one take lasted ") && why.ends_with(" s")));
     }
 
     #[test]
