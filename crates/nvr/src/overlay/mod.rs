@@ -9,6 +9,7 @@ mod wayland;
 
 use nvr_core::lang;
 use nvr_core::overlay::{panel, surface};
+use nvr_core::said::Said;
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -291,7 +292,7 @@ impl Overlay {
                 }
                 Effect::Restart => self.apply(Scope::All, true),
                 Effect::SaveClip => {
-                    self.panel.set_note("saving the clip", false);
+                    self.panel.set_note(&Said::Saving.english(), false);
                     self.ask("save", Reply::Saved);
                 }
                 Effect::Film => self.reloads.push(self.ask("record", Reply::Done)),

@@ -37,6 +37,7 @@ use crate::menu::{self, Choice, Entry};
 use crate::overlay::{self, Handle};
 use crate::session::{Event, State, Ui};
 use crate::{log, paths, report, settings, shell};
+use nvr_core::said::Said;
 
 /// The page for a new report on GitHub, the same as in the Linux version.
 pub(crate) const BUG: &str = "https://github.com/zParik/Renver/issues/new";
@@ -360,10 +361,10 @@ impl App {
             News::Saved(path, note) => {
                 self.play(SAVED);
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
-                let text = note.map_or_else(|| file.to_string(), |note| format!("{file}\n{}", sentence(&note)));
+                let text = note.as_ref().map_or_else(|| file.to_string(), |note| format!("{file}\n{}", sentence(note)));
                 let title = if path.extension().is_some_and(|kind| kind == "png") { "Screenshot saved" } else { "Clip saved" };
                 self.notify(title, &text, NIIF_NOSOUND, Some(path.clone()));
-                self.to_panel(|panel| panel.note(&format!("saved {}", text.replace('\n', ". ")), false));
+                self.to_panel(|panel| panel.note(&said_of(&file, note.is_some()).english(), false));
             }
             News::Failed(reason) => {
                 self.play(FAILED);
@@ -700,8 +701,14 @@ fn fill(field: &mut [u16], text: &str) {
     field[at] = 0;
 }
 
+/// What the panel says of a file that was saved. The only thing there is to
+/// note about one is a game whose picture stands still.
+fn said_of(file: &str, still: bool) -> Said {
+    if still { Said::SavedStill(file.to_string()) } else { Said::Saved(file.to_string()) }
+}
+
 /// A reason as a sentence of its own.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let Some(first) = letters.next() else { return String::new() };
     let end = if reason.ends_with(['.', '!', '?', '…']) { "" } else { "." };
@@ -717,12 +724,13 @@ mod tests {
     use windows::Win32::UI::Shell::NIIF_NONE;
     use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_HOTKEY, WM_QUIT};
 
-    use super::{App, News, below, counts, fill, key_taken, sentence};
+    use super::{App, News, below, counts, fill, key_taken, said_of, sentence};
     use crate::front::Program;
     use crate::hotkeys::{Action, Clip};
     use crate::keys::Combo;
     use crate::overlay::Handle;
     use crate::session::{Event, State};
+    use crate::video::hint;
 
     /// Whether the loop of this thread is told to end.
     fn told_to_end() -> bool {
@@ -919,6 +927,16 @@ mod tests {
         assert_eq!(filled(""), "");
         // No half of a character that takes two units.
         assert_eq!(filled("123😀56"), "123…");
+    }
+
+    #[test]
+    fn the_panel_says_of_a_saved_file_what_the_notification_does() {
+        assert_eq!(said_of("a.mp4", false).english(), "saved a.mp4");
+        let notes = [(true, true), (true, false)].map(|(captured, fullscreen)| hint(captured, fullscreen));
+        for note in notes.into_iter().flatten() {
+            assert_eq!(said_of("a.mp4", true).english(), format!("saved a.mp4. {}", sentence(note)));
+        }
+        assert!(notes[0].is_some());
     }
 
     #[test]

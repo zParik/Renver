@@ -45,6 +45,7 @@ use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use nvr_core::hotkeys::Clip;
 use nvr_core::inputs::layout::Layout;
 use nvr_core::overlay::panel::{KeyState, Status};
+use nvr_core::said::{Rest, Said};
 use nvr_core::voice::Listening;
 use hotkeys::{Action, Hotkeys};
 use recorder::Recorder;
@@ -307,7 +308,7 @@ impl Daemon {
             self.filming = false;
             self.follow("recording to a file ended");
             self.steer();
-            return "recording stopped, saving it".to_string();
+            return Said::FilmStopped.english();
         }
         self.filming = !self.wanted();
         self.retry_at = Instant::now();
@@ -326,7 +327,7 @@ impl Daemon {
         match started {
             Ok(path) => {
                 notify("Recording started".to_string());
-                format!("recording to {}", path.display())
+                Said::FilmTo(path.display().to_string()).english()
             }
             Err(error) => {
                 // `start_if_due` has told the user why nothing records.
@@ -372,13 +373,13 @@ impl Daemon {
         self.steer();
         match &self.failure {
             Some(error) if self.recorder.is_none() => Err(format!("cannot record: {error}")),
-            _ => Ok(format!("capturing {name} until it closes")),
+            _ => Ok(Said::Capturing(name).english()),
         }
     }
 
     /// Lets go of the picked window. A game that runs is recorded again.
     fn release(&mut self) -> String {
-        let Some(window) = self.picked.take() else { return "no window was being captured".to_string() };
+        let Some(window) = self.picked.take() else { return Said::NoWindow.english() };
         // Else a remembered window would be captured again at once.
         if let Ok(windows) = window::desktop().and_then(|mut desktop| desktop.windows()) {
             self.remembered.pass(&window.name, &windows);
@@ -387,18 +388,18 @@ impl Daemon {
         self.compressor.set_game(self.game.is_some());
         self.follow("capture stopped");
         self.steer();
-        format!("stopped capturing {}", window.name)
+        Said::Released(window.name).english()
     }
 
     /// Captures windows called `name` by themselves, from the next one on.
     fn remember(&mut self, name: &str) -> Result<String, String> {
         self.remembered.add(name, &window::desktop()?.windows()?)?;
-        Ok(format!("{name} is captured by itself the next time it opens"))
+        Ok(Said::Remembered(name.to_string()).english())
     }
 
     fn forget(&mut self, name: &str) -> Result<String, String> {
         self.remembered.remove(name)?;
-        Ok(format!("{name} is not captured by itself any more"))
+        Ok(Said::Forgotten(name.to_string()).english())
     }
 
     /// Lets go of a picked window that closed, and picks a remembered one
@@ -512,7 +513,7 @@ impl Daemon {
         recorder.save(self.game.as_deref().unwrap_or(DESKTOP_FOLDER), self.config.clip_secs(clip), self.config.clears_buffer(clip), move |result| match result {
             Ok(path) => {
                 if let Some(stream) = &mut stream {
-                    let _ = writeln!(stream, "saved {}", path.display());
+                    let _ = writeln!(stream, "{}", Said::Saved(path.display().to_string()).english());
                 }
                 notify(format!("Replay saved: {}", path.display()));
                 if let Some(small) = small {
@@ -533,7 +534,7 @@ impl Daemon {
     fn screenshot(&self, mut stream: UnixStream) {
         let mut tell = move |result: Result<PathBuf, String>| {
             let (reply, text) = match result {
-                Ok(path) => (format!("saved {}", path.display()), format!("Screenshot saved: {}", path.display())),
+                Ok(path) => (Said::Saved(path.display().to_string()).english(), format!("Screenshot saved: {}", path.display())),
                 Err(error) => (format!("error: {error}"), format!("Screenshot not saved: {error}")),
             };
             let _ = writeln!(stream, "{reply}");
@@ -596,15 +597,16 @@ impl Daemon {
         self.retry_at = Instant::now();
         self.follow("record is games and no game is running");
         self.steer();
-        match (restarted, &self.failure) {
-            _ if stops => Ok("settings applied, recording stopped until a game starts".to_string()),
-            (true, None) => Ok("settings applied, recording restarted with an empty buffer".to_string()),
-            (true, Some(error)) => Err(format!("settings applied, but recording did not start again: {error}")),
-            (false, _) if held && kept => Ok("settings applied, except those that restart or stop recording".to_string()),
-            (false, _) if held => Ok("settings applied, except those that restart recording".to_string()),
-            (false, _) if kept => Ok("settings applied, except those that stop recording".to_string()),
-            (false, _) => Ok("settings applied".to_string()),
-        }
+        let rest = match (restarted, &self.failure) {
+            _ if stops => Rest::Stopped,
+            (true, None) => Rest::Restarted,
+            (true, Some(error)) => return Err(format!("settings applied, but recording did not start again: {error}")),
+            (false, _) if held && kept => Rest::ExceptRestartOrStop,
+            (false, _) if held => Rest::ExceptRestart,
+            (false, _) if kept => Rest::ExceptStop,
+            (false, _) => Rest::All,
+        };
+        Ok(Said::Applied(rest).english())
     }
 
     fn command(&mut self, command: &str, mut stream: UnixStream) {
@@ -713,9 +715,8 @@ impl Daemon {
                 Err(error) => format!("error: {error}"),
             },
             "cancel-copies" => match self.compressor.drop_all() {
-                0 => "no small copies were left to cancel".to_string(),
-                1 => "cancelled 1 small copy, the clip is kept".to_string(),
-                count => format!("cancelled {count} small copies, the clips are kept"),
+                0 => Said::CopiesNone.english(),
+                count => Said::CopiesCancelled(count as u32).english(),
             },
             "save" | "save-short" | "save-medium" => {
                 let clip = Action::ALL.into_iter().filter(|action| action.subcommand() == command).find_map(Action::clip);

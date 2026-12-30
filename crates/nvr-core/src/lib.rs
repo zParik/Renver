@@ -19,6 +19,7 @@ pub mod mux;
 pub mod overlay;
 pub mod png;
 pub mod ring;
+pub mod said;
 pub mod still;
 pub mod size;
 pub mod tools;

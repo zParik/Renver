@@ -16,6 +16,7 @@ use std::time::Duration;
 use crate::config::{self, Config, Encoder, Track};
 use crate::files::free_path;
 use crate::log;
+use crate::said::{Original, Said};
 #[cfg(not(windows))]
 pub use system::{keep_from_tools, list_path};
 
@@ -564,16 +565,18 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     // On the disk before the original can go.
     let target = copy_path(&clip, settings.size_mb);
     system::sync(&copy).and_then(|()| std::fs::rename(&copy, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-    let mut done = format!("{SAVED}: {} ({:.1} MB)", target.display(), made.bytes as f64 / (1024.0 * 1024.0));
-    if !settings.keep_original && damaged {
-        done += ". The original is kept, because parts of it could not be read.";
-    } else if !settings.keep_original {
-        done += &match std::fs::remove_file(&clip) {
-            Ok(()) => ". The original is deleted.".to_string(),
-            Err(e) => format!(". The original could not be deleted: {e}"),
-        };
-    }
-    Ok(Some(done))
+    let megabytes = format!("{:.1}", made.bytes as f64 / (1024.0 * 1024.0));
+    let done = |original| Said::SmallCopy { path: target.display().to_string(), megabytes, original }.english();
+    Ok(Some(if settings.keep_original {
+        done(Original::Unsaid)
+    } else if damaged {
+        done(Original::Kept)
+    } else {
+        match std::fs::remove_file(&clip) {
+            Ok(()) => done(Original::Deleted),
+            Err(e) => format!("{}. The original could not be deleted: {e}", done(Original::Unsaid)),
+        }
+    }))
 }
 
 /// How the message about a finished copy starts. Windows tells by it that the

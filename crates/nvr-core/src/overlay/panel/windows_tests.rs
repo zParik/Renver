@@ -157,6 +157,11 @@ fn a_note_about_a_key_takes_no_more_lines_than_in_english() {
 }
 
 #[test]
+fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
+    check_notes_of_actions_take_no_more_lines(panel_in, quiet);
+}
+
+#[test]
 fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
     check_a_short_note_leaves_the_panel_as_tall(panel_in, quiet);
 }
@@ -164,6 +169,26 @@ fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
 #[test]
 fn what_the_daemon_wrote_reads_from_the_left_in_every_line() {
     check_values_read_from_the_left_in_every_line();
+}
+
+#[test]
+fn a_note_that_is_known_is_said_in_the_language() {
+    check_a_known_note_is_said_in_the_language(panel_in);
+}
+
+#[test]
+fn a_note_that_is_not_known_stays_as_it_is() {
+    check_an_unknown_note_stays_as_it_is(panel_in);
+}
+
+#[test]
+fn an_english_note_is_the_line_that_came() {
+    check_an_english_note_is_the_line_that_came(panel_in);
+}
+
+#[test]
+fn a_note_on_the_panel_follows_a_change_of_language() {
+    check_a_note_follows_the_language(running(true));
 }
 
 #[test]

@@ -19,10 +19,12 @@ use crate::keys::Combo;
 use crate::processes::{self, Held, NotHeld, Process};
 use crate::recorder::Recorder;
 use crate::settings::{Settings, one_line};
+use crate::tray::sentence;
 use crate::video::{BORDERLESS, hint};
 use crate::window::{View, Window};
 use crate::{front, libraries, log, paths, voice};
 use nvr_core::overlay::panel::Status;
+use nvr_core::said::{Rest, Said};
 use nvr_core::voice::Listening;
 
 /// How often to look for games and at the config file.
@@ -933,7 +935,7 @@ impl Session {
                     Ok(path) => {
                         log!("recording to {}", path.display());
                         self.film = Filming::Runs { whole };
-                        self.ui.tell("Recording started");
+                        self.ui.tell(&Said::FilmStarted.english());
                     }
                     Err(error) => {
                         self.film = Filming::No;
@@ -1019,11 +1021,11 @@ impl Session {
     }
 
     fn cancel_copies(&mut self) {
-        let text = match self.compressor.as_ref().map_or(0, Compressor::drop_all) {
-            0 => "No small copies were left to cancel.".to_string(),
-            1 => "Cancelled 1 small copy, the clip is kept.".to_string(),
-            count => format!("Cancelled {count} small copies, the clips are kept."),
+        let said = match self.compressor.as_ref().map_or(0, Compressor::drop_all) {
+            0 => Said::CopiesNone,
+            count => Said::CopiesCancelled(count as u32),
         };
+        let text = sentence(&said.english());
         log!("{text}");
         self.ui.tell(&text);
     }
@@ -1076,18 +1078,18 @@ impl Session {
         self.read_settings();
         let restarts = self.wanted() && !matches!(self.stage, Stage::Idle) && self.recorded_with.needs_restart(&self.settings.config);
         if scope != Scope::All {
-            return Ok(if restarts { "settings applied, except those that restart recording" } else { "settings applied" }.to_string());
+            return Ok(Said::Applied(if restarts { Rest::ExceptRestart } else { Rest::All }).english());
         }
         // New settings are a reason to try now, also after a failure.
         self.attempts.reset();
         if !restarts {
-            return Ok("settings applied".to_string());
+            return Ok(Said::Applied(Rest::All).english());
         }
         log!("the recording starts over with new settings");
         // One that is just starting has the old settings.
         self.round += 1;
         self.stop_running();
-        Ok("settings applied, recording restarted with an empty buffer".to_string())
+        Ok(Said::Applied(Rest::Restarted).english())
     }
 
     /// Ends the recording, and waits for it and for clips that are still being

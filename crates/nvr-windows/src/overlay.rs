@@ -26,6 +26,7 @@ use crate::session::{Event, State};
 use crate::{displays, language, log, shell, tray};
 use nvr_core::lang;
 use nvr_core::overlay::{panel, surface};
+use nvr_core::said::Said;
 use nvr_core::voice::{self, Dictation, Microphone, Recording, Told};
 use panel::{Daemon, Display, Effect, Info, KeyState, Panel, Spoken};
 use surface::{App, Damage, Flow, Frame, Input};
@@ -314,7 +315,7 @@ impl Overlay {
                 }
                 Effect::Restart => self.apply(Scope::All, true),
                 Effect::SaveClip => {
-                    self.panel.set_note("saving the clip", false);
+                    self.panel.set_note(&Said::Saving.english(), false);
                     self.send(Event::Save(Clip::Whole));
                 }
                 Effect::Film => self.send(Event::Film),
@@ -323,13 +324,13 @@ impl Overlay {
                     if let Some(exe) = self.target.clone() {
                         let recorded = self.state.program.as_ref().map(|program| &program.name);
                         let name = self.front.as_ref().map(|front| &front.name).or(recorded).cloned().unwrap_or_default();
-                        self.panel.set_note(&format!("capturing {name} until it closes"), false);
+                        self.panel.set_note(&Said::Capturing(name).english(), false);
                         self.send(Event::RecordUntilClosed(exe));
                     }
                 }
                 Effect::Release => {
                     let name = self.state.program.as_ref().map(|program| program.name.clone()).unwrap_or_default();
-                    self.panel.set_note(&format!("stopped capturing {name}"), false);
+                    self.panel.set_note(&Said::Released(name).english(), false);
                     self.send(Event::StopCapturing);
                 }
                 Effect::RecordPhrase => self.record_phrase(),
@@ -337,8 +338,8 @@ impl Overlay {
                     self.recording = None;
                     self.show_phrase();
                 }
-                Effect::Remember(name) => self.autodetect(&format!("{name} is captured by itself the next time it opens"), true),
-                Effect::Forget(name) => self.autodetect(&format!("{name} is not captured by itself any more"), false),
+                Effect::Remember(name) => self.autodetect(&Said::Remembered(name).english(), true),
+                Effect::Forget(name) => self.autodetect(&Said::Forgotten(name).english(), false),
                 Effect::Report => match shell::open(tray::BUG) {
                     // The browser opens below the panel, so the panel goes, and
                     // the game must not come in front of the browser.

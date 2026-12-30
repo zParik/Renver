@@ -2,6 +2,8 @@
 
 use super::super::canvas::{Family, may_end_a_line, may_part};
 use super::*;
+use crate::said::tests::samples;
+use crate::said::{Original, Rest};
 use std::collections::HashSet;
 
 /// The surface position of the middle of a control.
@@ -147,6 +149,8 @@ fn written_in_code(text: &str, own_names: bool) -> bool {
     }
     let same = WIDEST_KEYS.into_iter().chain(["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"]);
     let said = CODECS.into_iter().chain([LONG_OUTPUT, LONG_DESKTOP, "bindsym", "exec", "nvr", "save-medium", "Ctrl", "Mod1", "Shift", "Mod4"]);
+    // A long name or path stands on two lines, so each word is by itself.
+    let said = said.chain([LONG_PATH, LONG_COPY, LONG_FILE, LONG_NAME].into_iter().flat_map(|name| name.split(' ')));
     let names = said.chain(Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name()));
     let rest = same.chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
@@ -373,7 +377,124 @@ pub(super) fn check_values_read_from_the_left_in_every_line() {
         for (state, values) in problems_of(&combo, LONG_DESKTOP, LONG_COMMAND).into_iter().zip(values) {
             has(state.problem(texts, &keys).unwrap(), values);
         }
+        for said in widest_said(&fonts, texts) {
+            has(said.sentence(texts), &[value_of(&said)]);
+        }
     }
+}
+
+/// The note in the words that the panel shows.
+pub(super) fn note_words(panel: &Panel) -> Option<String> {
+    panel.note.as_ref().map(|(note, _)| note.words(panel.texts))
+}
+
+/// The value in a line that takes one, or nothing.
+fn value_of(said: &Said) -> &str {
+    match said {
+        Said::Saved(value) | Said::SavedStill(value) | Said::FilmTo(value) | Said::Capturing(value) | Said::Released(value) | Said::Remembered(value) | Said::Forgotten(value) => value,
+        Said::SmallCopy { path, .. } => path,
+        _ => "",
+    }
+}
+
+pub(super) fn check_a_known_note_is_said_in_the_language(panel_in: fn(&'static Texts) -> Panel) {
+    for said in samples() {
+        let mut panel = panel_in(Texts::pseudo());
+        panel.set_note(&said.english(), false);
+        let (note, value) = (note_words(&panel).unwrap(), value_of(&said));
+        assert!(note.contains(value) && !written_in_code(&note.replace(value, ""), false), "{note:?}");
+        // It is what the panel shows, too.
+        let start = note.split(' ').next().unwrap();
+        assert!(texts(&panel).iter().any(|text| text.starts_with(start) && note.starts_with(text.trim_end_matches('…').trim_end())), "{note:?}: {:?}", texts(&panel));
+    }
+}
+
+pub(super) fn check_an_unknown_note_stays_as_it_is(panel_in: fn(&'static Texts) -> Panel) {
+    for (line, shown) in [
+        ("the daemon answered: no", "The daemon answered: no"),
+        ("settings applied, but recording did not start again: no card", "Settings applied, but recording did not start again: no card"),
+        ("Small copy saved: /a/b.mp4 (9.8 MB). The original could not be deleted: no", "Small copy saved: /a/b.mp4 (9.8 MB). The original could not be deleted: no"),
+    ] {
+        for texts in [Texts::of(Lang::En), Texts::of(Lang::De), Texts::of(Lang::Tr), Texts::pseudo()] {
+            let mut panel = panel_in(texts);
+            panel.set_note(line, true);
+            assert_eq!(note_words(&panel).as_deref(), Some(shown));
+        }
+    }
+}
+
+/// English says each line as it came, with a capital: Linux ends the ones about
+/// the small copies without a full stop, and Windows with one.
+pub(super) fn check_an_english_note_is_the_line_that_came(panel_in: fn(&'static Texts) -> Panel) {
+    let mut panel = panel_in(Texts::of(Lang::En));
+    for line in samples().iter().map(Said::english) {
+        for line in [line.clone(), format!("{line}."), format!("{}.", capitalized(&line))] {
+            panel.set_note(&line, false);
+            assert_eq!(note_words(&panel), Some(capitalized(&line)));
+        }
+    }
+}
+
+/// A note that stands there while the player picks another language.
+pub(super) fn check_a_note_follows_the_language(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::De);
+    let pick = |panel: &mut Panel, row: usize| {
+        click(panel, Control::Languages);
+        click(panel, Control::Language(row));
+        note_words(panel).unwrap()
+    };
+    let german = Texts::of(Lang::De);
+    for (line, english, translated) in [
+        ("saved /a/b.mp4", "Saved /a/b.mp4", german.fill(Text::SaidSaved, &[("path", "/a/b.mp4")])),
+        ("Cancelled 3 small copies, the clips are kept.", "Cancelled 3 small copies, the clips are kept.", german.count(Text::SaidCopiesCancelled, 3, &[])),
+        ("the daemon answered: no", "The daemon answered: no", "The daemon answered: no".to_string()),
+    ] {
+        panel.set_note(line, false);
+        assert_eq!(note_words(&panel).unwrap(), translated);
+        assert_eq!(pick(&mut panel, 1), english);
+        assert!(shows(&texts(&panel), english));
+        assert_eq!(pick(&mut panel, 0), translated);
+        assert!(shows(&texts(&panel), &translated));
+    }
+    // What the panel says itself of a key.
+    let combo = widest_combo();
+    panel.config.set_key(Action::Overlay, Some(&combo));
+    click(&mut panel, Control::Key(Action::Save));
+    panel.input(Input::Key(KeyPress { key: Key::Other, mods: combo.mods, name: combo.key() }));
+    let taken = |texts: &Texts| texts.fill(Text::KeyIsOverlay, &[("combo", &combo.to_string())]);
+    assert_eq!(note_words(&panel), Some(taken(german)));
+    assert_eq!(pick(&mut panel, 1), taken(Texts::of(Lang::En)));
+}
+
+/// Beside the widest button, for a few usual games. A note has two lines. A path
+/// may take the second one where English does not need it, as the button leaves
+/// less room in most languages.
+pub(super) fn check_notes_of_actions_take_no_more_lines(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let mut every = widest_said(&Fonts::new(), Texts::of(Lang::En));
+    for game in ["Dota 2", "Cyberpunk 2077", "Counter-Strike 2", "Hollow Knight Silksong"] {
+        for path in [format!("/home/someone/Videos/clips/{game}/"), format!("C:\\Users\\someone\\Videos\\clips\\{game}\\")] {
+            every.extend([Said::Saved(format!("{path}Replay_2026-12-22_18-04-59.mp4")), Said::FilmTo(format!("{path}Recording_2026-12-22_18-04-59.mp4"))]);
+            let copy = |original| Said::SmallCopy { path: format!("{path}Replay_2026-12-22_18-04-59_10MB.mp4"), megabytes: "10.0".to_string(), original };
+            every.extend([Original::Unsaid, Original::Kept, Original::Deleted].map(copy));
+        }
+    }
+    let lines = |lang: Lang| -> Vec<usize> {
+        let texts = Texts::of(lang);
+        let mut panel = panel_in(texts);
+        let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
+        info.film = Some(widest_film(&panel.fonts, texts));
+        panel.set_daemon(Daemon::Running(info));
+        let film = panel.scene.stop(Stop::Film).unwrap();
+        // The note is on the side where the buttons end.
+        let room = (film.x - PAD).max(WIDTH - PAD - film.right()) - 18.0;
+        every.iter().map(|said| panel.fonts.wrap(Face::Regular, 13.0, &said.sentence(texts), room, 9).len()).collect()
+    };
+    let english = lines(Lang::En);
+    let most = |(said, english): (&Said, usize)| if matches!(said, Said::Saved(_) | Said::FilmTo(_) | Said::SmallCopy { .. }) { english.max(2) } else { english };
+    let most: Vec<usize> = every.iter().zip(english).map(most).collect();
+    let longer = |lang: &Lang| lines(*lang).into_iter().zip(&most).zip(&every).filter(|((theirs, most), _)| theirs > most).map(|(_, said)| format!("{} {said:?}", lang.code())).collect::<Vec<_>>();
+    let longer: Vec<String> = Lang::ALL.iter().flat_map(longer).collect();
+    assert!(longer.is_empty(), "these need a line more:\n{}", longer.join("\n"));
 }
 
 /// The first letter of an entry is as its translator wrote it.
@@ -519,6 +640,30 @@ fn widest_combo() -> Combo {
 const LONG_OUTPUT: &str = "HEADLESS-10";
 const LONG_DESKTOP: &str = "Cinnamon";
 const LONG_COMMAND: &str = "nvr save-medium";
+
+/// The longest of what a note after an action names, but for the numbers: a file
+/// as Linux says it, a copy as Windows does, and a file without its folder. The
+/// game of the first is one with a long name, and so is the window. The line
+/// about a copy says more, and has room for a shorter name in English, too.
+const LONG_PATH: &str = "/home/someone/Videos/clips/Microsoft Flight Simulator 2024/Recording_2026-12-22_18-04-59.mp4";
+const LONG_COPY: &str = "C:\\Users\\user\\Videos\\clips\\Elden Ring\\Replay_2026-12-22_18-04-59_500MB.mp4";
+const LONG_FILE: &str = "Screenshot_2026-12-22_18-04-59.png";
+const LONG_NAME: &str = "Microsoft Flight Simulator 2024";
+
+/// What can be said after an action, each with the values that need the most
+/// room. The lines that count are there with one copy and with many.
+fn widest_said(fonts: &Fonts, texts: &Texts) -> Vec<Said> {
+    let most = COMPRESS_SIZES.into_iter().max().unwrap() * 10;
+    let megabytes = widest(fonts, Face::Regular, 13.0, 1..=most, |tenths| texts.number(tenths as f32 / 10.0, 1));
+    let copy = |original| Said::SmallCopy { path: LONG_COPY.to_string(), megabytes: format!("{:.1}", megabytes as f32 / 10.0), original };
+    let copies = widest_copies(fonts, texts, Text::SaidCopiesCancelled) as u32;
+    let name = || LONG_NAME.to_string();
+    let whole = [Said::Saving, Said::NoWindow, Said::CopiesNone, Said::CopiesCancelled(1), Said::CopiesCancelled(copies), Said::FilmStopped, Said::FilmStarted];
+    let rests = [Rest::All, Rest::ExceptRestart, Rest::Restarted, Rest::Stopped, Rest::ExceptRestartOrStop, Rest::ExceptStop];
+    let of_name = [Said::Capturing(name()), Said::Released(name()), Said::Remembered(name()), Said::Forgotten(name())];
+    let of_file = [Said::Saved(LONG_PATH.to_string()), Said::SavedStill(LONG_FILE.to_string()), Said::FilmTo(LONG_PATH.to_string())];
+    whole.into_iter().chain(rests.map(Said::Applied)).chain(of_name).chain(of_file).chain([Original::Unsaid, Original::Kept, Original::Deleted].map(copy)).collect()
+}
 
 /// The recording whose numbers need the most room, and the seconds in its
 /// buffer, as Linux says it if `full`, and else as Windows does.
@@ -747,6 +892,22 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             panel.config.set_key(action, None);
         };
         check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())]), film_label(texts, widest_film(&fonts(texts), texts))]);
+    }
+
+    // What came of an action. The number of them is the same in every language.
+    for (index, sample) in widest_said(&Fonts::new(), Texts::of(Lang::En)).iter().enumerate() {
+        let said = |fonts: &Fonts, texts: &Texts| widest_said(fonts, texts).swap_remove(index);
+        let change = |panel: &mut Panel| {
+            film(panel);
+            panel.set_note(&said(&panel.fonts, panel.texts).english(), false);
+        };
+        let name = match sample {
+            Said::CopiesCancelled(1) => "one copy".to_string(),
+            Said::SmallCopy { original, .. } => format!("a small copy, the original {original:?}"),
+            // Without the values, which the picture shows.
+            said => format!("{said:?}").split("(\"").next().unwrap().replace(['(', ')'], " ").trim().to_string(),
+        };
+        check(&format!("said, {name}"), true, &|_| {}, &change, &|texts| vec![said(&fonts(texts), texts).sentence(texts), film_label(texts, widest_film(&fonts(texts), texts))]);
     }
 
     // What the daemon says in codes.
@@ -1699,7 +1860,9 @@ pub(super) fn check_notes_are_judged_beside_the_wider_button(config: &Config, pa
             let note = longer.find(|note| lines(note, beside_start.max(beside_stop)) == 2 && lines(note, beside_start.min(beside_stop)) == 3).unwrap();
             format!("{entry} = \"{note}\"")
         });
-        let entries: Vec<&str> = entries.iter().map(String::as_str).chain([button.as_str()]).collect();
+        // The English line about a copy is too long beside the wide button.
+        let short = "said_small_copy_kept = \"{path} ({size})\"";
+        let entries: Vec<&str> = entries.iter().map(String::as_str).chain([button.as_str(), short]).collect();
         let found = misfits_everywhere(made_up("", &entries), config, panel_in, quiet);
         for (entry, state) in notes {
             // Two of the walks show a note beside the button that starts one.
@@ -2317,11 +2480,12 @@ fn named(texts: &'static Texts, panel_in: fn(&'static Texts) -> Panel, quiet: fn
 }
 
 pub(super) fn check_names_and_paths_in_the_turned_panel(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
-    let (game, note) = ("Dota 2 (x64)", "Saved /home/someone/Videos/clips/Dota 2/Replay_2026-12-22_18-04-59.mp4");
+    let (game, path) = ("Dota 2 (x64)", "/home/someone/Videos/clips/Dota 2/Replay_2026-12-22_18-04-59.mp4");
+    let note = &format!("Saved {path}");
     let [panel, english] = [english_from_the_right(), Texts::of(Lang::En)].map(|texts| named(texts, panel_in, quiet, game, note));
     fits_like_english("a game and a path", &panel, &english, true);
     // Both are whole, and written in the order they have.
-    assert!(shows(&texts(&panel), note), "{:?}", texts(&panel));
+    assert!(shows(&texts(&panel), &panel.texts.fill(Text::SaidSaved, &[("path", path)])), "{:?}", texts(&panel));
     assert_eq!(texts(&panel).iter().filter(|text| *text == game).count(), 2, "the game and the window");
     // The name of the game comes after the headline, which is on its right.
     let headline = place_of(&panel, panel.texts.get(Text::Recording));

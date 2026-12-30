@@ -12,6 +12,7 @@ use crate::inputs::layout::Layout;
 use crate::inputs::picture;
 use crate::keys::{Combo, Mods};
 use crate::lang::{self, Lang, Text, Texts};
+use crate::said::{self, Said};
 use crate::voice::{Phrase, Step, TAKES};
 
 /// Width of the panel in its own units. One unit is one logical pixel unless
@@ -652,6 +653,41 @@ pub enum Daemon {
     Running(Info),
 }
 
+/// What a note says. The words are made when it is drawn, so that a note that
+/// stands there follows a change of the language.
+#[derive(Debug, Clone, PartialEq)]
+enum Note {
+    /// A line of the daemon that is known, as it came.
+    Said(Said, String),
+    /// Any other line, which stays as it is in every language.
+    Line(String),
+    /// Why a hotkey cannot be set, and its keys if the text names them.
+    Key(Text, Option<Combo>),
+}
+
+impl Note {
+    fn of(line: &str) -> Self {
+        match Said::read(line) {
+            Some(said) => Self::Said(said, line.to_string()),
+            None => Self::Line(line.to_string()),
+        }
+    }
+
+    fn words(&self, texts: &Texts) -> String {
+        match self {
+            Self::Said(said, line) => {
+                let sentence = said.sentence(texts);
+                // English says it as it came: some lines end in a full stop on
+                // Windows and not on Linux, and one entry cannot do both.
+                if said::same(&sentence, line) { capitalized(line) } else { sentence }
+            }
+            Self::Line(line) => capitalized(line),
+            Self::Key(text, None) => texts.get(*text).to_string(),
+            Self::Key(text, Some(combo)) => texts.fill(*text, &[("combo", &combo.to_string())]),
+        }
+    }
+}
+
 /// `text` with its first letter in upper case.
 fn capitalized(text: &str) -> String {
     let mut characters = text.chars();
@@ -1086,7 +1122,7 @@ pub struct Panel {
     phrase: Spoken,
     daemon: Daemon,
     /// What the last action led to, and whether that is a problem.
-    note: Option<(String, bool)>,
+    note: Option<(Note, bool)>,
     /// The scene changed since `take_stale` was last asked.
     stale: bool,
     /// Size of the last frame painted and where the panel sat in it.
@@ -1560,8 +1596,10 @@ impl Panel {
         }
     }
 
+    /// Shows what came of an action. A line that `Said::read` knows is said in the
+    /// language of the panel, and any other one stays as it is.
     pub fn set_note(&mut self, text: &str, problem: bool) {
-        self.note = Some((capitalized(text), problem));
+        self.note = Some((Note::of(text), problem));
         self.rebuild();
     }
 
@@ -1814,9 +1852,9 @@ impl Panel {
             sketch.scene.stops.push((Stop::Film, film));
             buttons = film.right();
         }
-        let (note, ink) = match &self.note {
-            Some((note, true)) => (note.as_str(), PALE_PINK),
-            Some((note, false)) => (note.as_str(), WHITE),
+        let said = self.note.as_ref().map(|(note, problem)| (note.words(texts), if *problem { PALE_PINK } else { WHITE }));
+        let (note, ink) = match &said {
+            Some((note, ink)) => (note.as_str(), *ink),
             None if self.capture.is_some() => (texts.get(Text::EscCancelsKey), GREY),
             None if self.staged => (texts.get(Text::EscDropsChanges), GREY),
             None => (texts.get(Text::EscCloses), GREY),
@@ -2687,7 +2725,6 @@ impl Panel {
 
     /// A key press while a hotkey waits for its new keys.
     fn capture_key(&mut self, action: Action, press: KeyPress, effects: &mut Vec<Effect>) {
-        let texts = self.texts;
         let bare = press.mods == Mods::default();
         let combo = match press.key {
             Key::Escape if bare => {
@@ -2696,8 +2733,8 @@ impl Panel {
             }
             Key::Backspace | Key::Delete if bare => None,
             _ => match Combo::new(press.mods, &press.name) {
-                Err(_) => return self.note = Some((texts.get(Text::KeyCannotBeUsed).to_string(), true)),
-                Ok(combo) if combo.blocks_typing() => return self.note = Some((texts.get(Text::KeyNeedsAModifier).to_string(), true)),
+                Err(_) => return self.note = Some((Note::Key(Text::KeyCannotBeUsed, None), true)),
+                Ok(combo) if combo.blocks_typing() => return self.note = Some((Note::Key(Text::KeyNeedsAModifier, None), true)),
                 Ok(combo) => match Action::ALL.into_iter().find(|other| *other != action && self.shown_key(*other) && self.config.key(*other).as_ref() == Some(&combo)) {
                     Some(other) => {
                         let taken = match other {
@@ -2708,7 +2745,7 @@ impl Panel {
                             Action::SaveMedium => Text::KeyIsMedium,
                             Action::Screenshot => Text::KeyIsScreenshot,
                         };
-                        return self.note = Some((texts.fill(taken, &[("combo", &combo.to_string())]), true));
+                        return self.note = Some((Note::Key(taken, Some(combo)), true));
                     }
                     None => Some(combo),
                 },
@@ -3030,7 +3067,7 @@ mod tests {
         assert_eq!((panel.config.short_clip_secs, panel.config.medium_clip_secs), (45, 45));
         click(&mut panel, Control::Key(Action::SaveShort));
         assert_eq!(panel.input(chord(Key::Other, Mods { alt: true, ..Mods::default() }, "F10")), []);
-        assert_eq!(panel.note.as_ref().unwrap().0, "ALT+F10 is already the save key.");
+        assert_eq!(note_words(&panel).unwrap(), "ALT+F10 is already the save key.");
         assert_eq!(panel.input(chord(Key::Other, Mods { alt: true, ..Mods::default() }, "F7")), [Effect::Apply(Scope::InPlace)]);
         assert_eq!(panel.config.short_clip_key, "ALT+F7");
         shot("shorter-clips", &mut panel, 1.0);
@@ -3916,7 +3953,7 @@ mod tests {
         assert_eq!(panel.input(chord(Key::Other, Mods::default(), "k")), []);
         assert_eq!(panel.input(chord(Key::Other, ALT, "z")), []);
         assert!(panel.captures_keys());
-        assert_eq!(panel.note.as_ref().unwrap().0, "ALT+Z is already the overlay key.");
+        assert_eq!(note_words(&panel).unwrap(), "ALT+Z is already the overlay key.");
         assert_eq!(panel.input(chord(Key::Other, Mods { ctrl: true, ..ALT }, "F9")), [Effect::Apply(Scope::InPlace)]);
         assert_eq!(panel.config.save_key, "CTRL+ALT+F9");
         assert!(!panel.captures_keys() && panel.note.is_none());
@@ -4056,6 +4093,11 @@ mod tests {
     }
 
     #[test]
+    fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
+        check_notes_of_actions_take_no_more_lines(panel_in, quiet);
+    }
+
+    #[test]
     fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
         check_a_short_note_leaves_the_panel_as_tall(panel_in, quiet);
     }
@@ -4063,6 +4105,26 @@ mod tests {
     #[test]
     fn what_the_daemon_wrote_reads_from_the_left_in_every_line() {
         check_values_read_from_the_left_in_every_line();
+    }
+
+    #[test]
+    fn a_note_that_is_known_is_said_in_the_language() {
+        check_a_known_note_is_said_in_the_language(panel_in);
+    }
+
+    #[test]
+    fn a_note_that_is_not_known_stays_as_it_is() {
+        check_an_unknown_note_stays_as_it_is(panel_in);
+    }
+
+    #[test]
+    fn an_english_note_is_the_line_that_came() {
+        check_an_english_note_is_the_line_that_came(panel_in);
+    }
+
+    #[test]
+    fn a_note_on_the_panel_follows_a_change_of_language() {
+        check_a_note_follows_the_language(running(true));
     }
 
     #[test]
