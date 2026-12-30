@@ -599,6 +599,13 @@ impl Texts {
             Texts { lang: Lang::En, decimal: english.decimal, labels: english.labels, entries }
         })
     }
+
+    /// The same words, said to be of a language that runs from the right.
+    #[cfg(test)]
+    pub fn pseudo_rtl() -> &'static Texts {
+        static PSEUDO: OnceLock<Texts> = OnceLock::new();
+        PSEUDO.get_or_init(|| Texts::pseudo().in_place_of(Lang::Ar))
+    }
 }
 
 /// `text` with each `{name}` that has a value replaced by it. A value is put in

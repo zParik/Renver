@@ -411,6 +411,61 @@ fn a_name_that_is_cut_keeps_its_fonts() {
 }
 
 #[test]
+fn the_panel_from_the_right_is_the_panel_turned_round() {
+    check_the_turned_panel(&Config::default(), quiet);
+}
+
+#[test]
+fn a_click_on_a_turned_control_does_what_it_did() {
+    check_a_click_on_a_turned_control(panel_in);
+}
+
+#[test]
+fn the_slider_runs_from_the_right() {
+    check_the_slider_from_the_right(panel_in);
+}
+
+#[test]
+fn the_arrows_go_where_they_point_in_a_panel_from_the_right() {
+    check_the_arrows_from_the_right(panel_in);
+}
+
+#[test]
+fn the_sample_keys_and_the_small_screen_keep_their_inside() {
+    check_what_keeps_its_inside(panel_in);
+}
+
+#[test]
+fn the_name_stays_after_the_horse_in_the_turned_panel() {
+    check_the_name_stays_after_the_horse(panel_in);
+}
+
+#[test]
+fn a_label_ends_where_it_began() {
+    check_a_label_ends_where_it_began(quiet);
+}
+
+#[test]
+fn the_lines_of_a_turned_text_end_together() {
+    check_the_lines_of_a_turned_text_end_together(panel_in);
+}
+
+#[test]
+fn a_latin_game_name_and_a_path_fit_in_the_turned_panel() {
+    check_names_and_paths_in_the_turned_panel(panel_in, quiet);
+}
+
+#[test]
+fn a_long_name_is_cut_with_dots_in_the_turned_panel() {
+    check_a_long_name_in_the_turned_panel(panel_in, quiet);
+}
+
+#[test]
+fn the_list_of_languages_opens_inside_the_turned_panel() {
+    check_the_list_of_languages_in_the_turned_panel(panel_in);
+}
+
+#[test]
 fn the_letters_follow_the_language() {
     check_the_letters_follow_the_language(quiet);
 }

@@ -631,6 +631,18 @@ enum Item {
     Arrow { x: f32, y: f32, up: bool },
 }
 
+impl Item {
+    /// The left edge, which can be moved, and the width.
+    fn across(&mut self, fonts: &Fonts) -> (&mut f32, f32) {
+        match self {
+            Self::Pill { rect, .. } | Self::Screen { rect, .. } | Self::Ring { rect, .. } | Self::Horse { rect } | Self::Translate { rect } | Self::List { rect } => (&mut rect.x, rect.w),
+            Self::Text { face, size, x, text, kana, levels, .. } => (x, fonts.width(*face, *size, Piece { text, kana: *kana, levels: levels.as_deref() })),
+            // `x` is its middle.
+            Self::Arrow { x, .. } => (x, 0.0),
+        }
+    }
+}
+
 /// Everything the panel shows, in panel units from its top left corner.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Scene {
@@ -654,6 +666,29 @@ impl Scene {
     fn stop(&self, stop: Stop) -> Option<Rect> {
         self.stops.iter().find(|(other, _)| *other == stop).map(|(_, rect)| *rect)
     }
+
+    /// Everything in it that has a place from left to right, as the left edge
+    /// and the width.
+    fn places(&mut self, fonts: &Fonts) -> impl Iterator<Item = (&mut f32, f32)> {
+        let hits = self.hits.iter_mut().map(|(_, rect)| rect);
+        let stops = self.stops.iter_mut().map(|(_, rect)| rect);
+        self.items.iter_mut().map(|item| item.across(fonts)).chain(hits.chain(stops).map(|rect| (&mut rect.x, rect.w)))
+    }
+
+    /// Turns it round between two edges whose places add up to `edges`: what
+    /// stood at one of them stands at the other. Nothing is turned inside.
+    fn turn(&mut self, edges: f32, fonts: &Fonts) {
+        for (x, width) in self.places(fonts) {
+            *x = edges - *x - width;
+        }
+    }
+}
+
+/// `scene`, laid out from the left, as a language that runs from the right
+/// needs it.
+fn mirrored(mut scene: Scene, fonts: &Fonts) -> Scene {
+    scene.turn(WIDTH, fonts);
+    scene
 }
 
 /// Collects a scene while it is laid out.
@@ -673,6 +708,25 @@ impl Sketch<'_> {
 
     fn ring(&mut self, rect: Rect, thickness: f32, color: Color) {
         self.scene.items.push(Item::Ring { rect, thickness, color });
+    }
+
+    /// What `draw` lays out stays as it is in a language that runs from the
+    /// right too, and only moves to the other side as one block. The edges of
+    /// the block are those of the things in it, so it has to hold one that is
+    /// as wide in every state. `draw` finds no stop from outside of it.
+    fn whole(&mut self, draw: impl FnOnce(&mut Self)) {
+        if !self.texts.lang().rtl() {
+            return draw(self);
+        }
+        let around = std::mem::take(&mut self.scene);
+        draw(self);
+        let mut block = std::mem::replace(&mut self.scene, around);
+        let (left, right) = block.places(self.fonts).fold((f32::MAX, f32::MIN), |(left, right), (x, width)| (left.min(*x), right.max(*x + width)));
+        // Turned round here, and once more with the rest of the panel.
+        block.turn(left + right, self.fonts);
+        self.scene.items.append(&mut block.items);
+        self.scene.hits.append(&mut block.hits);
+        self.scene.stops.append(&mut block.stops);
     }
 
     /// Text starting at `x`, centred on the height `middle`. Returns its width.
@@ -1499,8 +1553,10 @@ impl Panel {
         let mut y = 30.0;
 
         let horse = Rect::new(PAD, y + 18.0 - HORSE / 2.0, HORSE * Stencil::horse().aspect(), HORSE);
-        sketch.scene.items.push(Item::Horse { rect: horse });
-        sketch.text(Face::Wordmark, 34.0, horse.right() + 14.0, y + 18.0, WHITE, "Renver");
+        sketch.whole(|sketch| {
+            sketch.scene.items.push(Item::Horse { rect: horse });
+            sketch.text(Face::Wordmark, 34.0, horse.right() + 14.0, y + 18.0, WHITE, "Renver");
+        });
         // The buttons end at the margin, and a longer word moves what is left
         // of it.
         let label = texts.get(Text::Close);
@@ -1642,7 +1698,7 @@ impl Panel {
         if self.languages {
             self.compose_languages(&mut sketch);
         }
-        sketch.scene
+        if texts.lang().rtl() { mirrored(sketch.scene, fonts) } else { sketch.scene }
     }
 
     /// The open list of displays, over everything else.
@@ -1863,12 +1919,14 @@ impl Panel {
             let (width, height) = self.small_screen();
             let screen = Rect::new(column, y, width, height);
             let held = self.drag == Some(Control::Position) || sketch.hovers(Control::Position);
-            sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
             let (w, h) = self.small_inputs();
             let [across, down] = self.config.input_overlay_position.map(|position| position as f32 / 100.0);
-            sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors(self.layout.colors).held);
-            sketch.control(Control::Position, screen);
-            sketch.scene.stops.push((Stop::Position, screen));
+            sketch.whole(|sketch| {
+                sketch.scene.items.push(Item::Screen { rect: screen, color: if held { WHITE } else { GREY } });
+                sketch.pill(Rect::new(screen.x + (width - w) * across, screen.y + (height - h) * down, w, h), self.config.colors(self.layout.colors).held);
+                sketch.control(Control::Position, screen);
+                sketch.scene.stops.push((Stop::Position, screen));
+            });
             let beside = screen.right() + 14.0;
             let (about, color) = match problem {
                 Some(problem) => (capitalized(problem), PALE_PINK),
@@ -2086,24 +2144,26 @@ impl Panel {
             sketch.label(y, shade.label(texts));
             let current = shade.of(&self.config);
             let mut x = column;
-            for color in Self::offered(current) {
-                let rect = Rect::new(x, y + (CONTROL - SWATCH) / 2.0, SWATCH, SWATCH);
-                sketch.pill(rect, color);
-                let control = Control::Color(shade, color);
-                if color == current {
-                    sketch.ring(rect.grown(4.0), 2.0, WHITE);
-                } else {
-                    // Black on black would not be seen.
-                    sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE });
+            sketch.whole(|sketch| {
+                for color in Self::offered(current) {
+                    let rect = Rect::new(x, y + (CONTROL - SWATCH) / 2.0, SWATCH, SWATCH);
+                    sketch.pill(rect, color);
+                    let control = Control::Color(shade, color);
+                    if color == current {
+                        sketch.ring(rect.grown(4.0), 2.0, WHITE);
+                    } else {
+                        // Black on black would not be seen.
+                        sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE });
+                    }
+                    sketch.control(control, rect);
+                    x = rect.right() + 12.0;
                 }
-                sketch.control(control, rect);
-                x = rect.right() + 12.0;
-            }
-            sketch.scene.stops.push((Stop::Color(shade), Rect::new(column - 4.0, y, x - 4.0 - column, CONTROL)));
+                sketch.scene.stops.push((Stop::Color(shade), Rect::new(column - 4.0, y, x - 4.0 - column, CONTROL)));
+            });
             sketch.text(Face::Regular, 13.0, x + 6.0, y + CONTROL / 2.0, GREY, &current.to_string());
             y += ROW;
         }
-        self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0);
+        sketch.whole(|sketch| self.compose_sample(sketch, WIDTH - PAD - 176.0, first + 20.0));
         sketch.note(column, y, WIDTH - PAD - column, GREY, texts.get(Text::ColorTurnsOnCustom)) + 8.0 + ROW - CONTROL
     }
 
@@ -2201,6 +2261,7 @@ impl Panel {
 
     /// Moves the slider to the panel position `x`.
     fn set_length_at(&mut self, x: f32) -> bool {
+        let x = if self.lang().rtl() { WIDTH - x } else { x };
         let share = ((x - KNOB_START) / KNOB_TRAVEL).clamp(0.0, 1.0);
         let steps = (share * ((MAX_SECS - MIN_SECS) / STEP_SECS) as f32).round() as u32;
         self.set_length((MIN_SECS + steps * STEP_SECS) as i64)
@@ -2352,7 +2413,15 @@ impl Panel {
         }
     }
 
-    /// Left and right arrows on the focused stop.
+    /// The way that the left or the right arrow goes along the focused stop:
+    /// back (-1) or on (1). In a language that runs from the right, what comes
+    /// next is on the left. The small screen is not turned round.
+    fn way(&self, key: Key) -> i32 {
+        let turned = self.lang().rtl() && self.focus != Some(Stop::Position);
+        if (key == Key::Right) != turned { 1 } else { -1 }
+    }
+
+    /// Goes back (-1) or on (1) along the focused stop.
     fn adjust(&mut self, by: i32, effects: &mut Vec<Effect>) {
         let neighbour = match self.focus {
             Some(Stop::Length) => return apply_soon_if(self.step_length(by), effects),
@@ -2406,7 +2475,7 @@ impl Panel {
                 return;
             }
             Some(Stop::ClipLength(clip)) => Some(Control::ClipLength(clip, by)),
-            // "Start fresh" is on the left.
+            // "Start fresh" comes first.
             Some(Stop::Fresh) => Some(Control::Fresh(by < 0)),
             Some(Stop::Inputs) => Some(Control::Inputs(by > 0)),
             Some(Stop::OwnTrack) => Self::step_choice(&[false, true], &self.config.input_overlay_own_track, by).map(Control::OwnTrack),
@@ -2418,7 +2487,7 @@ impl Panel {
             Some(Stop::Compress) => Some(Control::Compress(by > 0)),
             Some(Stop::Size) => Self::step_choice(&COMPRESS_SIZES, &self.config.compress_size_mb, by).map(Control::Size),
             Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
-            // "Keep" is on the left.
+            // "Keep" comes first.
             Some(Stop::Original) => Some(Control::Original(by < 0)),
             Some(Stop::Notifications) => Some(Control::Notifications(by > 0)),
             Some(Stop::Voice) => Some(Control::Voice(by > 0)),
@@ -2525,8 +2594,7 @@ impl Panel {
             Key::Escape => effects.push(Effect::Close),
             Key::Tab | Key::Down => self.move_focus(1),
             Key::BackTab | Key::Up => self.move_focus(-1),
-            Key::Left => self.adjust(-1, effects),
-            Key::Right => self.adjust(1, effects),
+            Key::Left | Key::Right => self.adjust(self.way(press.key), effects),
             Key::Home | Key::End if self.focus == Some(Stop::Length) => {
                 apply_soon_if(self.set_length(if press.key == Key::Home { MIN_SECS } else { MAX_SECS } as i64), effects);
             }
@@ -4026,6 +4094,61 @@ mod tests {
     #[test]
     fn a_name_that_is_cut_keeps_its_fonts() {
         check_a_name_that_is_cut_keeps_its_fonts(quiet(true));
+    }
+
+    #[test]
+    fn the_panel_from_the_right_is_the_panel_turned_round() {
+        check_the_turned_panel(&held_config(), quiet);
+    }
+
+    #[test]
+    fn a_click_on_a_turned_control_does_what_it_did() {
+        check_a_click_on_a_turned_control(panel_in);
+    }
+
+    #[test]
+    fn the_slider_runs_from_the_right() {
+        check_the_slider_from_the_right(panel_in);
+    }
+
+    #[test]
+    fn the_arrows_go_where_they_point_in_a_panel_from_the_right() {
+        check_the_arrows_from_the_right(panel_in);
+    }
+
+    #[test]
+    fn the_sample_keys_and_the_small_screen_keep_their_inside() {
+        check_what_keeps_its_inside(panel_in);
+    }
+
+    #[test]
+    fn the_name_stays_after_the_horse_in_the_turned_panel() {
+        check_the_name_stays_after_the_horse(panel_in);
+    }
+
+    #[test]
+    fn a_label_ends_where_it_began() {
+        check_a_label_ends_where_it_began(quiet);
+    }
+
+    #[test]
+    fn the_lines_of_a_turned_text_end_together() {
+        check_the_lines_of_a_turned_text_end_together(panel_in);
+    }
+
+    #[test]
+    fn a_latin_game_name_and_a_path_fit_in_the_turned_panel() {
+        check_names_and_paths_in_the_turned_panel(panel_in, quiet);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_with_dots_in_the_turned_panel() {
+        check_a_long_name_in_the_turned_panel(panel_in, quiet);
+    }
+
+    #[test]
+    fn the_list_of_languages_opens_inside_the_turned_panel() {
+        check_the_list_of_languages_in_the_turned_panel(panel_in);
     }
 
     #[test]

@@ -764,7 +764,10 @@ const SLACK: f32 = 0.1;
 /// accents to the tails.
 fn placed_texts(panel: &Panel) -> Vec<(&str, Rect)> {
     let placed = |item| match item {
-        &Item::Text { face, size, x, baseline, ref text, .. } => Some((text.as_str(), Rect::new(x, baseline - 0.9 * size, panel.fonts.width(face, size, text), 1.15 * size))),
+        &Item::Text { face, size, x, baseline, ref text, kana, ref levels, .. } => {
+            let width = panel.fonts.width(face, size, Piece { text, kana, levels: levels.as_deref() });
+            Some((text.as_str(), Rect::new(x, baseline - 0.9 * size, width, 1.15 * size)))
+        }
         _ => None,
     };
     panel.scene.items.iter().filter_map(placed).collect()
@@ -1713,4 +1716,305 @@ pub(super) fn check_the_state_pictures(made: impl Fn(&'static Texts) -> Vec<(&'s
         assert!(left <= origin.0 && top <= origin.1 && right >= origin.0 + WIDTH * fit && bottom >= origin.1 + picture.panel.scene.height * fit, "{}", picture.name);
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A rectangle as it stands once the panel is turned round.
+fn turned(rect: Rect) -> Rect {
+    Rect::new(WIDTH - rect.x - rect.w, rect.y, rect.w, rect.h)
+}
+
+/// The panel of `panel_in` in the made-up words, from the left and from the
+/// right, after `change`.
+fn both_ways(panel_in: fn(&'static Texts) -> Panel, change: impl Fn(&mut Panel)) -> [Panel; 2] {
+    [Texts::pseudo(), Texts::pseudo_rtl()].map(|texts| {
+        let mut panel = panel_in(texts);
+        change(&mut panel);
+        panel.rebuild();
+        panel
+    })
+}
+
+/// The place of a text that the panel shows once.
+fn place_of(panel: &Panel, wanted: &str) -> Rect {
+    let places: Vec<Rect> = placed_texts(panel).into_iter().filter(|(text, _)| *text == wanted).map(|(_, rect)| rect).collect();
+    let [place] = places[..] else { panic!("{wanted:?} is there {} times", places.len()) };
+    place
+}
+
+fn assert_near(found: f32, wanted: f32, what: &str) {
+    assert!((found - wanted).abs() < 0.01, "{what}: {found} and not {wanted}");
+}
+
+pub(super) fn check_the_turned_panel(config: &Config, quiet: fn(bool) -> Daemon) {
+    for ((name, left), (_, right)) in walks(Texts::pseudo(), config, quiet).iter().zip(&walks(Texts::pseudo_rtl(), config, quiet)) {
+        assert_eq!(left.scene.height, right.scene.height, "{name}");
+        assert_eq!(left.scene.items.len(), right.scene.items.len(), "{name}");
+        assert_eq!(left.scene.hits.len(), right.scene.hits.len(), "{name}");
+        for ((control, here), (other, there)) in left.scene.hits.iter().zip(&right.scene.hits) {
+            assert_eq!(control, other, "{name}");
+            // The small screen and the swatches move as blocks.
+            if !matches!(control, Control::Position | Control::Color(..)) {
+                assert_eq!(turned(*here), *there, "{name}: {control:?}");
+            }
+        }
+        for ((stop, here), (other, there)) in left.scene.stops.iter().zip(&right.scene.stops) {
+            assert_eq!(stop, other, "{name}");
+            assert_eq!(turned(*here), *there, "{name}: {stop:?}");
+        }
+    }
+}
+
+pub(super) fn check_a_click_on_a_turned_control(panel_in: fn(&'static Texts) -> Panel) {
+    for control in [Control::Fps(120), Control::Bitrate(1), Control::Track(Track::Mic), Control::More, Control::Languages, Control::Save] {
+        let (mut left, mut right) = (panel_in(Texts::pseudo()), panel_in(Texts::pseudo_rtl()));
+        assert_eq!(click(&mut left, control), click(&mut right, control), "{control:?}");
+        assert_eq!(left.config, right.config, "{control:?}");
+        assert_eq!((left.more, left.languages), (right.more, right.languages), "{control:?}");
+    }
+}
+
+pub(super) fn check_the_slider_from_the_right(panel_in: fn(&'static Texts) -> Panel) {
+    let mut panel = panel_in(Texts::pseudo_rtl());
+    let slider = panel.scene.hit_of(Control::Length).unwrap();
+    let (fit, origin) = panel.placement();
+    let at = |x: f32| (origin.0 + x * fit, origin.1 + slider.middle() * fit);
+    let (x, y) = at(slider.right() - KNOB / 2.0);
+    panel.input(Input::Press { x, y });
+    assert_eq!(panel.config.duration_secs, MIN_SECS);
+    let knob = |panel: &Panel| panel.scene.items.iter().find_map(|item| if let Item::Pill { rect, .. } = item { (rect.w == KNOB && rect.h == KNOB).then_some(*rect) } else { None }).unwrap();
+    assert_near(knob(&panel).right(), slider.right(), "the knob at the shortest length");
+    // A drag to the left raises the length, and the knob stays below the pointer.
+    let (x, y) = at(slider.x + slider.w / 4.0);
+    panel.input(Input::PointerMove { x, y });
+    assert!(panel.config.duration_secs > (MIN_SECS + MAX_SECS) / 2, "{}", panel.config.duration_secs);
+    let middle = knob(&panel).x + KNOB / 2.0;
+    assert!((middle - (slider.x + slider.w / 4.0)).abs() < 5.0, "{middle}");
+    let (x, y) = at(slider.x);
+    panel.input(Input::PointerMove { x, y });
+    assert_eq!(panel.config.duration_secs, MAX_SECS);
+    panel.input(Input::Release { x, y });
+
+    panel.config.duration_secs = MIN_SECS;
+    panel.focus = Some(Stop::Length);
+    strike(&mut panel, Key::Left);
+    assert_eq!(panel.config.duration_secs, MIN_SECS + STEP_SECS);
+    strike(&mut panel, Key::Right);
+    assert_eq!(panel.config.duration_secs, MIN_SECS);
+    // The wheel turns as it did, and so do the keys for the two ends.
+    panel.input(Input::Scroll { x, y, steps: 2 });
+    assert_eq!(panel.config.duration_secs, MIN_SECS + 2 * STEP_SECS);
+    strike(&mut panel, Key::End);
+    assert_eq!(panel.config.duration_secs, MAX_SECS);
+    strike(&mut panel, Key::Home);
+    assert_eq!(panel.config.duration_secs, MIN_SECS);
+}
+
+pub(super) fn check_the_arrows_from_the_right(panel_in: fn(&'static Texts) -> Panel) {
+    let [mut left, mut right] = both_ways(panel_in, |panel| panel.config.fps = 60);
+    // Left goes to the choice on the left, whichever that is.
+    for (panel, wanted) in [(&mut left, 30), (&mut right, 120)] {
+        let from = panel.scene.hit_of(Control::Fps(60)).unwrap();
+        panel.focus = Some(Stop::Fps);
+        strike(panel, Key::Left);
+        assert_eq!(panel.config.fps, wanted);
+        assert!(panel.scene.hit_of(Control::Fps(wanted)).unwrap().x < from.x);
+        strike(panel, Key::Right);
+        assert_eq!(panel.config.fps, 60);
+    }
+    // The steps with minus and plus too.
+    let bitrate = right.config.bitrate_mbps;
+    right.focus = Some(Stop::Bitrate);
+    strike(&mut right, Key::Left);
+    assert!(right.config.bitrate_mbps > bitrate);
+    assert!(right.scene.hit_of(Control::Bitrate(1)).unwrap().x < right.scene.hit_of(Control::Bitrate(-1)).unwrap().x);
+
+    // Down, Up and Tab go the way they went.
+    for key in [Key::Tab, Key::Down, Key::BackTab, Key::Up] {
+        for panel in [&mut left, &mut right] {
+            panel.focus = Some(Stop::Fps);
+            strike(panel, key);
+        }
+        assert_eq!(left.focus, right.focus, "{key:?}");
+    }
+    for panel in [&mut left, &mut right] {
+        panel.focus = Some(Stop::Language);
+        strike(panel, Key::Enter);
+        strike(panel, Key::Down);
+        assert_eq!(panel.config.language, Lang::ALL[0].code());
+    }
+}
+
+/// Where the parts of a picture stand from the left edge of `block`, which has
+/// to be the same in both panels.
+fn inside(panel: &Panel, block: Rect) -> Vec<(f32, f32)> {
+    let shown = |item: &Item| match item {
+        Item::Pill { rect, .. } | Item::Ring { rect, .. } | Item::Screen { rect, .. } => Some(*rect),
+        _ => None,
+    };
+    let texts = placed_texts(panel).into_iter().map(|(_, rect)| rect);
+    let within = |rect: &Rect| rect.x >= block.x && rect.right() <= block.right() && rect.y >= block.y - SLACK && rect.bottom() <= block.bottom() + SLACK;
+    panel.scene.items.iter().filter_map(shown).chain(texts).filter(within).map(|rect| (rect.x - block.x, rect.w)).collect()
+}
+
+fn assert_same_inside(left: (&Panel, Rect), right: (&Panel, Rect), least: usize, what: &str) {
+    let (here, there) = (inside(left.0, left.1), inside(right.0, right.1));
+    assert!(here.len() >= least && here.len() == there.len(), "{what}: {here:?} and {there:?}");
+    for ((x, w), (other, wide)) in here.iter().zip(&there) {
+        assert_near(*other, *x, what);
+        assert_near(*wide, *w, what);
+    }
+}
+
+pub(super) fn check_what_keeps_its_inside(panel_in: fn(&'static Texts) -> Panel) {
+    // The sample keys and the mouse below them.
+    let [left, right] = both_ways(panel_in, |panel| {
+        panel.config.input_overlay = true;
+        panel.more = true;
+    });
+    let [q, w, e] = ["Q", "W", "E"].map(|key| place_of(&right, key));
+    assert!(q.x < w.x && w.x < e.x);
+    // From the edge of the first key to that of the last, two rows of them.
+    let sample = |panel: &Panel| {
+        let key = place_of(panel, "Q");
+        Rect::new(key.x + key.w / 2.0 - 26.0 - SLACK, key.y - 26.0, 172.0 + 2.0 * SLACK, 130.0)
+    };
+    let (here, there) = (sample(&left), sample(&right));
+    assert_near(there.x, turned(here).x, "the sample");
+    assert_same_inside((&left, here), (&right, there), 7, "the sample");
+
+    // The swatches, whichever of them has the ring around it.
+    for (color, name) in [(PALETTE[0], "the first"), (PALETTE[4], "the fifth"), (PALETTE[10], "the last"), (Color(0x123456), "one more")] {
+        let [left, right] = both_ways(panel_in, |panel| {
+            panel.more = true;
+            panel.config.input_overlay_color_held = color;
+        });
+        let [here, there] = [&left, &right].map(|panel| panel.scene.stop(Stop::Color(Shade::Held)).unwrap());
+        assert_eq!(turned(here), there, "{name}");
+        assert_same_inside((&left, here), (&right, there), PALETTE.len(), name);
+        let swatch = |color: Color| right.scene.hit_of(Control::Color(Shade::Held, color)).unwrap();
+        assert!(PALETTE.windows(2).all(|pair| swatch(pair[0]).x < swatch(pair[1]).x));
+        assert!(right.scene.items.contains(&Item::Ring { rect: swatch(color).grown(4.0), thickness: 2.0, color: WHITE }), "{name}");
+    }
+
+    // The small screen.
+    let [left, mut right] = both_ways(panel_in, |panel| {
+        panel.config.input_overlay = true;
+        panel.config.input_overlay_position = [20, 80];
+    });
+    let [here, screen] = [&left, &right].map(|panel| panel.scene.stop(Stop::Position).unwrap());
+    assert_eq!(turned(here), screen);
+    assert_same_inside((&left, here), (&right, screen), 2, "the small screen");
+    let (fit, origin) = right.placement();
+    let (x, y) = (origin.0 + (screen.x + screen.w / 3.0) * fit, origin.1 + screen.middle() * fit);
+    right.input(Input::Press { x, y });
+    right.input(Input::Release { x, y });
+    let [across, down] = right.config.input_overlay_position;
+    assert!(across < 50 && down == 50, "{across}, {down}");
+    right.focus = Some(Stop::Position);
+    strike(&mut right, Key::Left);
+    assert_eq!(right.config.input_overlay_position, [across - 5, down]);
+    strike(&mut right, Key::Right);
+    assert_eq!(right.config.input_overlay_position, [across, down]);
+}
+
+pub(super) fn check_the_name_stays_after_the_horse(panel_in: fn(&'static Texts) -> Panel) {
+    let [left, right] = both_ways(panel_in, |_| {});
+    let horse = |panel: &Panel| panel.scene.items.iter().find_map(|item| if let Item::Horse { rect } = item { Some(*rect) } else { None }).unwrap();
+    let [here, there] = [&left, &right].map(|panel| (horse(panel), place_of(panel, "Renver")));
+    assert_near(there.1.x - there.0.right(), here.1.x - here.0.right(), "from the horse to the name");
+    assert_near(there.1.right(), WIDTH - PAD, "the end of the name");
+}
+
+pub(super) fn check_a_label_ends_where_it_began(quiet: fn(bool) -> Daemon) {
+    // The label of the first row, by the words that it has in either language.
+    let label = Texts::pseudo_rtl().get(Text::Record);
+    let over = |texts| walk("recording", texts, quiet);
+    let row = |panel: &Panel| panel.scene.stop(Stop::Record).unwrap();
+    for (panel, end) in [(over(Texts::pseudo()), PAD), (over(Texts::pseudo_rtl()), WIDTH - PAD)] {
+        let level = |rect: &Rect| (rect.middle() - row(&panel).middle()).abs() < 4.0;
+        let found = placed_texts(&panel).into_iter().filter(|(text, rect)| *text == label && level(rect)).map(|(_, rect)| if end == PAD { rect.x } else { rect.right() });
+        assert!(found.clone().any(|x| (x - end).abs() < 0.01), "{:?} and not {end}", found.collect::<Vec<_>>());
+    }
+}
+
+/// Every line of a text ends at the same place, also one of Arabic with words
+/// of another writing in it.
+pub(super) fn check_the_lines_of_a_turned_text_end_together(panel_in: fn(&'static Texts) -> Panel) {
+    let mut panel = panel_in(Texts::pseudo_rtl());
+    panel.set_note(&format!("احفظ{} المقطع", " ALT+F10!".repeat(18)), false);
+    let ends: Vec<f32> = placed_texts(&panel).into_iter().filter(|(text, _)| text.contains("F10!")).map(|(_, rect)| rect.right()).collect();
+    let [first, second] = ends[..] else { panic!("{ends:?}") };
+    assert_near(second, first, "the second line");
+    let buttons = panel.scene.hits.iter().filter(|(control, _)| matches!(control, Control::Save | Control::Film)).map(|(_, rect)| rect.x).fold(WIDTH, f32::min);
+    assert_near(first, buttons - 18.0, "the note beside the buttons");
+}
+
+/// The English words, said to be of a language that runs from the right. They
+/// take the room of the English ones, which some of the made-up words exceed.
+fn english_from_the_right() -> &'static Texts {
+    Texts::made_up(Lang::Ar, "decimal = \".\"\n[text]\n")
+}
+
+/// `panel_in`, with this name for the game and for the window, and with a note.
+fn named(texts: &'static Texts, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon, name: &str, note: &str) -> Panel {
+    let mut panel = panel_in(texts);
+    let Daemon::Running(info) = quiet(true) else { unreachable!() };
+    panel.set_daemon(Daemon::Running(Info { game: name.to_string(), window: Some((7, name.to_string())), ..info }));
+    panel.set_note(note, false);
+    panel
+}
+
+pub(super) fn check_names_and_paths_in_the_turned_panel(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let (game, note) = ("Dota 2 (x64)", "Saved /home/someone/Videos/clips/Dota 2/Replay_2026-12-22_18-04-59.mp4");
+    let [panel, english] = [english_from_the_right(), Texts::of(Lang::En)].map(|texts| named(texts, panel_in, quiet, game, note));
+    fits_like_english("a game and a path", &panel, &english, true);
+    // Both are whole, and written in the order they have.
+    assert!(shows(&texts(&panel), note), "{:?}", texts(&panel));
+    assert_eq!(texts(&panel).iter().filter(|text| *text == game).count(), 2, "the game and the window");
+    // The name of the game comes after the headline, which is on its right.
+    let headline = place_of(&panel, panel.texts.get(Text::Recording));
+    let places: Vec<Rect> = placed_texts(&panel).into_iter().filter(|(text, _)| *text == game).map(|(_, rect)| rect).collect();
+    assert_near(places[0].right(), headline.x - 10.0, "the name of the game");
+}
+
+pub(super) fn check_a_long_name_in_the_turned_panel(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let name = "Wanderer ".repeat(9)[..80].to_string();
+    let [panel, english] = [english_from_the_right(), Texts::of(Lang::En)].map(|texts| named(texts, panel_in, quiet, &name, "Saved"));
+    fits_like_english("a long name", &panel, &english, true);
+    assert!(texts(&panel).iter().any(|text| text.starts_with("Wanderer") && text.ends_with('…')), "{:?}", texts(&panel));
+    // It stands at the margin, below its label.
+    let cut = placed_texts(&panel).into_iter().rfind(|(text, _)| text.starts_with("Wanderer")).unwrap().1;
+    assert_near(cut.right(), WIDTH - PAD, "the name of the window");
+    // The button beside the name of the game leaves it less room.
+    let [panel, english] = [panel, english].map(|mut panel| {
+        let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { copies: 3, ..info }));
+        panel
+    });
+    fits_like_english("a long name beside the copies", &panel, &english, true);
+    assert_eq!(texts(&panel).iter().filter(|text| text.starts_with("Wanderer") && text.ends_with('…')).count(), 2, "the game and the window");
+}
+
+pub(super) fn check_the_list_of_languages_in_the_turned_panel(panel_in: fn(&'static Texts) -> Panel) {
+    let mut panel = panel_in(Texts::pseudo_rtl());
+    let icon = panel.scene.hit_of(Control::Languages).unwrap();
+    assert!(panel.scene.items.contains(&Item::Translate { rect: icon.grown(-7.0) }), "the icon is in its button");
+    let height = panel.scene.height;
+    let before = texts(&panel).len();
+    click(&mut panel, Control::Languages);
+    assert_eq!(panel.scene.height, height);
+    let list = panel.scene.items.iter().find_map(|item| if let Item::List { rect } = item { Some(*rect) } else { None }).unwrap();
+    // It begins below the icon and goes on to the right.
+    assert_eq!((list.x.fract(), list.right().fract()), (0.0, 0.0), "{list:?}");
+    assert!((list.x - icon.x).abs() <= 1.0 && list.y == icon.bottom() + 6.0, "{list:?} under {icon:?}");
+    assert!(list.x >= PAD && list.right() <= WIDTH - PAD && list.bottom() <= height - PAD, "{list:?}");
+    for (row, (text, place)) in placed_texts(&panel)[before..].iter().enumerate() {
+        let rect = panel.scene.hit_of(Control::Language(row)).unwrap();
+        assert!(rect.x >= list.x && rect.right() <= list.right() && rect.y >= list.y && rect.bottom() <= list.bottom(), "{row}: {rect:?}");
+        assert_near(place.right(), rect.right() - 14.0, text);
+        assert!(place.x >= rect.x, "{text}: {place:?}");
+    }
+    assert_eq!(marked_language(&panel), Some(0));
+    assert_eq!(click(&mut panel, Control::Language(1)), [Effect::Apply(Scope::InPlace)]);
+    assert_eq!(panel.config.language, Lang::ALL[0].code());
 }
