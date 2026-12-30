@@ -89,7 +89,7 @@ Options:
                    videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
   --no-context-menu
                    Leave it out without asking, and delete it if it is there.
-  --version X      Install release X, for example 0.2.4-alpha.
+  --version X      Install release X, for example 0.2.5-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
