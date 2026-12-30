@@ -176,7 +176,7 @@ fn is_kana(character: char) -> bool {
 
 /// Whether `character` is a mark that steers the order of a text from both
 /// sides. It is never drawn and has no width.
-fn steers(character: char) -> bool {
+pub(super) fn steers(character: char) -> bool {
     matches!(character, '\u{2066}'..='\u{2069}' | '\u{202a}'..='\u{202e}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
 }
 
@@ -708,12 +708,14 @@ impl Fonts {
     }
 
     /// `word` in the parts that a line may end between. Archivo alone has no
-    /// wide characters, and leaves every word whole.
-    fn parts<'a>(&self, word: &'a str) -> Vec<&'a str> {
+    /// wide characters, and leaves every word whole, but for a path if
+    /// `in_paths`: a line may then end after each `/` and `\`.
+    fn parts<'a>(&self, word: &'a str, in_paths: bool) -> Vec<&'a str> {
         let (mut parts, mut start) = (Vec::new(), 0);
-        if !self.others.is_empty() {
+        let wide = !self.others.is_empty();
+        if wide || in_paths {
             for ((_, before), (at, after)) in word.char_indices().zip(word.char_indices().skip(1)) {
-                if may_part(before, after) {
+                if wide && may_part(before, after) || in_paths && matches!(before, '/' | '\\') {
                     parts.push(&word[start..at]);
                     start = at;
                 }
@@ -730,6 +732,20 @@ impl Fonts {
     /// sign for becomes the one it has, U+00A0, so that a name of a window
     /// never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<Line> {
+        self.broken(face, size, text, width, lines, false).0
+    }
+
+    /// The same, but a text that does not fit into its lines is broken inside a
+    /// path, too, which has no spaces of its own.
+    pub fn wrap_with_paths(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<Line> {
+        match self.broken(face, size, text, width, lines, false) {
+            (whole, false) => whole,
+            _ => self.broken(face, size, text, width, lines, true).0,
+        }
+    }
+
+    /// The lines of `wrap`, and whether any of them was cut.
+    fn broken(&self, face: Face, size: f32, text: &str, width: f32, lines: usize, in_paths: bool) -> (Vec<Line>, bool) {
         // With one space between its words, every line is a part of the text.
         let text = self.with_held_spaces(face, text).split(may_end_a_line).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
         // The fonts and the order are chosen once, for the whole text.
@@ -747,7 +763,7 @@ impl Fonts {
         let mut at = 0;
         // Each part ends where the next one begins, or at the space before it.
         let words = text.split(' ').filter(|word| !word.is_empty());
-        let parts = words.flat_map(|word| self.parts(word).into_iter().enumerate()).map(|(index, part)| {
+        let parts = words.flat_map(|word| self.parts(word, in_paths).into_iter().enumerate()).map(|(index, part)| {
             let start = if index == 0 && at > 0 { at + 1 } else { at };
             at = start + part.len();
             start..at
@@ -809,7 +825,8 @@ impl Fonts {
                 *dots = true;
             }
         }
-        out.into_iter().map(|(line, dots)| whole.line(line, dots)).collect()
+        let cut = out.iter().any(|(_, dots)| *dots);
+        (out.into_iter().map(|(line, dots)| whole.line(line, dots)).collect(), cut)
     }
 
     fn picture(&mut self, source: Source, index: u16, pixels: f32) -> &(Metrics, Vec<u8>) {
@@ -1674,6 +1691,25 @@ mod tests {
     fn wrapped(lang: Lang, text: &str, held: &str, lines: usize) -> Vec<Line> {
         let fonts = Fonts::for_lang(lang);
         fonts.wrap(Face::Regular, 13.0, text, fonts.width(Face::Regular, 13.0, held) + 0.5, lines)
+    }
+
+    #[test]
+    fn only_a_text_that_does_not_fit_is_broken_inside_a_path() {
+        for lang in [Lang::En, Lang::Ko] {
+            let fonts = Fonts::for_lang(lang);
+            let both = |text: &str, held: &str| {
+                let width = fonts.width(Face::Regular, 13.0, held) + 0.5;
+                [fonts.wrap(Face::Regular, 13.0, text, width, 2), fonts.wrap_with_paths(Face::Regular, 13.0, text, width, 2)]
+            };
+            for (path, first, second) in [("Saved /clips/games/a.mp4 now", "Saved /clips/", "games/a.mp4 now"), ("Saved C:\\clips\\games\\a.mp4 now", "Saved C:\\clips\\", "games\\a.mp4 now")] {
+                let [plain, inside] = both(path, second);
+                assert!(plain[1].text.ends_with('…'), "{plain:?}");
+                assert_eq!(inside, [first, second]);
+                // With room for the whole path a space is enough.
+                let [plain, inside] = both(path, &path[6..]);
+                assert_eq!((inside, plain[0].text.as_str()), (plain.clone(), "Saved"));
+            }
+        }
     }
 
     #[test]

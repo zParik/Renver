@@ -157,8 +157,18 @@ fn a_note_about_a_key_takes_no_more_lines_than_in_english() {
 }
 
 #[test]
-fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
-    check_notes_of_actions_take_no_more_lines(panel_in, quiet);
+fn a_note_after_an_action_loses_at_most_the_end_of_its_path() {
+    check_notes_of_actions_lose_no_words(panel_in, quiet);
+}
+
+#[test]
+fn a_note_that_fits_is_broken_only_at_its_spaces() {
+    check_notes_that_fit_are_broken_as_any_text(panel_in, quiet);
+}
+
+#[test]
+fn a_path_goes_on_at_the_right_edge_of_the_turned_panel() {
+    check_a_path_on_two_lines_of_the_turned_panel(panel_in, quiet);
 }
 
 #[test]

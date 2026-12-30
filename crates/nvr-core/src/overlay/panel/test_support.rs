@@ -1,11 +1,12 @@
 //! What the tests of both versions need to hold the panel to how it is painted.
 
-use super::super::canvas::{Family, may_end_a_line, may_part};
+use super::super::canvas::{Family, may_end_a_line, may_part, steers};
 use super::*;
 use crate::said::tests::samples;
 use crate::said::{Original, Rest};
 use crate::voice::EVEN;
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// The surface position of the middle of a control.
 pub(super) fn middle(panel: &Panel, control: Control) -> (f32, f32) {
@@ -150,8 +151,8 @@ fn written_in_code(text: &str, own_names: bool) -> bool {
     }
     let same = WIDEST_KEYS.into_iter().chain(["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"]);
     let said = CODECS.into_iter().chain([LONG_OUTPUT, LONG_DESKTOP, "bindsym", "exec", "nvr", "save-medium", "Ctrl", "Mod1", "Shift", "Mod4"]);
-    // A long name or path stands on two lines, so each word is by itself.
-    let said = said.chain([LONG_PATH, LONG_COPY, LONG_FILE, LONG_NAME].into_iter().flat_map(|name| name.split(' ')));
+    // A long name or path stands on two lines, so each part is by itself.
+    let said = said.chain([LONG_PATH, LONG_COPY, ONE_WORD, LONG_FILE, LONG_NAME].into_iter().flat_map(|name| name.split([' ', '/', '\\'])));
     let names = said.chain(Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name()));
     let rest = same.chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
@@ -472,35 +473,156 @@ pub(super) fn check_a_note_follows_the_language(daemon: Daemon) {
     assert_eq!(pick(&mut panel, 1), taken(Texts::of(Lang::En)));
 }
 
-/// Beside the widest button, for a few usual games. A note has two lines. A path
-/// may take the second one where English does not need it, as the button leaves
-/// less room in most languages.
-pub(super) fn check_notes_of_actions_take_no_more_lines(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+/// Notes after an action, for games with and without a space in their name, in
+/// the default folder of either system and in one with a longer name before it.
+/// The last folder is so long that no language has room for the whole path.
+/// Linux never says a copy in the panel and Windows no whole path of a clip, but
+/// both are here, as they need no other room.
+fn swept_notes() -> Vec<Said> {
+    const LONGEST: &str = "The Elder Scrolls V Skyrim Special Edition";
+    let games = ["Dota 2", "Cyberpunk 2077", "Counter-Strike 2", "Hollow Knight Silksong", "VALORANT", "Overwatch", "PUBG BATTLEGROUNDS", LONGEST];
+    let folders = |game: &str| [format!("/home/someone/Videos/clips/{game}/"), format!("C:\\Users\\someone\\Videos\\clips\\{game}\\"), format!("C:\\Users\\christopher\\Videos\\Renver\\{game}\\")];
+    let too_long = format!("D:\\Games and recordings\\Everything that we played together this year\\Clips of the evenings\\{LONGEST}\\");
     let mut every = widest_said(&Fonts::new(), Texts::of(Lang::En));
-    for game in ["Dota 2", "Cyberpunk 2077", "Counter-Strike 2", "Hollow Knight Silksong"] {
-        for path in [format!("/home/someone/Videos/clips/{game}/"), format!("C:\\Users\\someone\\Videos\\clips\\{game}\\")] {
-            every.extend([Said::Saved(format!("{path}Replay_2026-12-22_18-04-59.mp4")), Said::FilmTo(format!("{path}Recording_2026-12-22_18-04-59.mp4"))]);
-            let copy = |original| Said::SmallCopy { path: format!("{path}Replay_2026-12-22_18-04-59_10MB.mp4"), megabytes: "10.0".to_string(), original };
-            every.extend([Original::Unsaid, Original::Kept, Original::Deleted].map(copy));
+    for path in games.into_iter().flat_map(folders).chain([too_long]) {
+        every.extend([Said::Saved(format!("{path}Replay_2026-12-22_18-04-59.mp4")), Said::FilmTo(format!("{path}Recording_2026-12-22_18-04-59.mp4"))]);
+        let copy = |original| Said::SmallCopy { path: format!("{path}Replay_2026-12-22_18-04-59_10MB.mp4"), megabytes: "10.0".to_string(), original };
+        every.extend([Original::Unsaid, Original::Kept, Original::Deleted].map(copy));
+    }
+    every
+}
+
+/// The room of a note beside the wider of the two buttons for a recording.
+fn note_room(texts: &'static Texts, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) -> (Panel, f32) {
+    let mut panel = panel_in(texts);
+    let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
+    info.film = Some(widest_film(&panel.fonts, texts));
+    panel.set_daemon(Daemon::Running(info));
+    let film = panel.scene.stop(Stop::Film).unwrap();
+    // The note is on the side where the buttons end.
+    let room = (film.x - PAD).max(WIDTH - PAD - film.right()) - 18.0;
+    (panel, room)
+}
+
+/// What `lines` leave out of `text`, but for the spaces that they end at. Three
+/// dots at the end of a line are not of the text.
+fn left_out(text: &str, lines: &[Line]) -> Vec<Range<usize>> {
+    let mut gaps = Vec::new();
+    let mut at = 0;
+    for line in lines {
+        let shown = line.text.trim_end_matches('…');
+        let start = at + text[at..].find(shown).expect("a line is a part of the text");
+        gaps.push(at..start);
+        at = start + shown.len();
+    }
+    gaps.push(at..text.len());
+    gaps.retain(|gap| !text[gap.clone()].trim().is_empty());
+    gaps
+}
+
+/// Where the values stand in `sentence`: the name or the path, and after the
+/// path of a copy also its size with the unit and the brackets.
+fn place_of_value(said: &Said, sentence: &str) -> Range<usize> {
+    let value = value_of(said);
+    if value.is_empty() {
+        return 0..0;
+    }
+    let start = sentence.find(value).unwrap();
+    let end = start + value.len();
+    let bracket = |(at, bracket): (usize, char)| end + at + bracket.len_utf8();
+    let size = matches!(said, Said::SmallCopy { .. }).then(|| sentence[end..].char_indices().find(|(_, letter)| matches!(letter, ')' | '）')).map(bracket).unwrap());
+    start..size.unwrap_or(end)
+}
+
+/// Whether `text` could stand on two lines, the first of which ends where any
+/// line may or after a part of a path.
+fn fits_on_two(fonts: &Fonts, text: &str, room: f32) -> bool {
+    let fits = |part: &str| fonts.width(Face::Regular, 13.0, part) <= room;
+    let ends = text.char_indices().zip(text.char_indices().skip(1)).filter(|((_, before), (_, after))| matches!(before, ' ' | '/' | '\\') || may_part(*before, *after));
+    ends.into_iter().any(|(_, (at, _))| fits(text[..at].trim_end()) && fits(&text[at..]))
+}
+
+/// A note after an action has two lines beside the widest button. There
+/// - no word of a translation is ever lost, whatever its path,
+/// - a note without a path takes no more lines than in English, and
+/// - one with a path is whole wherever two lines can hold it, and loses only the
+///   end of the path or the size where they cannot.
+///
+/// English puts what became of the original after the path, as the daemon does,
+/// and loses words of that with a long one. No other language may.
+pub(super) fn check_notes_of_actions_lose_no_words(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let every = swept_notes();
+    let pathless = |said: &Said| !matches!(said, Said::Saved(_) | Said::FilmTo(_) | Said::SmallCopy { .. });
+    let mut english: Vec<usize> = Vec::new();
+    let (mut faults, mut lost_in_english) = (Vec::new(), 0);
+    for &lang in Lang::ALL.iter().filter(|lang| **lang == Lang::En).chain(Lang::ALL.iter().filter(|lang| **lang != Lang::En)) {
+        let texts = Texts::of(lang);
+        let (panel, room) = note_room(texts, panel_in, quiet);
+        for (index, said) in every.iter().enumerate() {
+            let sentence = said.sentence(texts);
+            let lines = note_lines(&panel.fonts, &sentence, room);
+            if lang == Lang::En {
+                english.push(lines.len());
+            }
+            let mut fault = |what: &str| faults.push(format!("{} {what}: {:?}", lang.code(), lines.iter().map(|line| &line.text).collect::<Vec<_>>()));
+            if pathless(said) && lines.len() > english[index] {
+                fault("needs a line more");
+            }
+            let gaps = left_out(&sentence, &lines);
+            let Some(gap) = gaps.first() else { continue };
+            let value = place_of_value(said, &sentence);
+            if gaps.len() > 1 || gap.start < value.start || gap.end > value.end && !sentence[value.end..].chars().all(steers) {
+                if lang == Lang::En && matches!(said, Said::SmallCopy { original: Original::Kept | Original::Deleted, .. }) {
+                    lost_in_english += 1;
+                } else {
+                    fault("loses words");
+                }
+            } else if fits_on_two(&panel.fonts, &sentence, room) {
+                fault("would fit");
+            }
         }
     }
-    let lines = |lang: Lang| -> Vec<usize> {
+    assert!(faults.is_empty(), "{} notes are not whole:\n{}", faults.len(), faults.join("\n"));
+    assert!(lost_in_english > 0, "English keeps its words now, so it needs no exception");
+}
+
+/// Only a note that is too long for its lines is broken inside a path.
+pub(super) fn check_notes_that_fit_are_broken_as_any_text(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let every = swept_notes();
+    for &lang in Lang::ALL {
         let texts = Texts::of(lang);
-        let mut panel = panel_in(texts);
-        let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
-        info.film = Some(widest_film(&panel.fonts, texts));
-        panel.set_daemon(Daemon::Running(info));
-        let film = panel.scene.stop(Stop::Film).unwrap();
-        // The note is on the side where the buttons end.
-        let room = (film.x - PAD).max(WIDTH - PAD - film.right()) - 18.0;
-        every.iter().map(|said| panel.fonts.wrap(Face::Regular, 13.0, &said.sentence(texts), room, 9).len()).collect()
-    };
-    let english = lines(Lang::En);
-    let most = |(said, english): (&Said, usize)| if matches!(said, Said::Saved(_) | Said::FilmTo(_) | Said::SmallCopy { .. }) { english.max(2) } else { english };
-    let most: Vec<usize> = every.iter().zip(english).map(most).collect();
-    let longer = |lang: &Lang| lines(*lang).into_iter().zip(&most).zip(&every).filter(|((theirs, most), _)| theirs > most).map(|(_, said)| format!("{} {said:?}", lang.code())).collect::<Vec<_>>();
-    let longer: Vec<String> = Lang::ALL.iter().flat_map(longer).collect();
-    assert!(longer.is_empty(), "these need a line more:\n{}", longer.join("\n"));
+        let (panel, room) = note_room(texts, panel_in, quiet);
+        let mut fitting = 0;
+        for sentence in every.iter().map(|said| said.sentence(texts)) {
+            let plain = panel.fonts.wrap(Face::Regular, 13.0, &sentence, room, 2);
+            if left_out(&sentence, &plain).is_empty() {
+                fitting += 1;
+                assert_eq!(note_lines(&panel.fonts, &sentence, room), plain, "{}", lang.code());
+            }
+        }
+        assert!(fitting > 23, "{}: {fitting}", lang.code());
+    }
+}
+
+/// The path of a note reads from the left on both of its lines, and both start
+/// at the right.
+pub(super) fn check_a_path_on_two_lines_of_the_turned_panel(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let texts = Texts::of(Lang::Ar);
+    let path = ONE_WORD;
+    let said = Said::SmallCopy { path: path.to_string(), megabytes: "10.0".to_string(), original: Original::Deleted };
+    let (mut panel, room) = note_room(texts, panel_in, quiet);
+    let lines = note_lines(&panel.fonts, &said.sentence(texts), room);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    // What each line shows of it, from the left.
+    let seen = lines.iter().map(|line| panel.fonts.row(Face::Regular, 13.0, line).glyphs.iter().filter_map(|glyph| line.text[glyph.at..].chars().next()).collect::<String>()).collect::<Vec<_>>();
+    let cut = path.match_indices('\\').map(|(at, _)| path.split_at(at + 1)).find(|(before, after)| seen[0].contains(before) && seen[1].contains(after));
+    assert!(cut.is_some_and(|(before, _)| lines[0].text.ends_with(before)), "{seen:?}");
+    panel.set_note(&said.english(), false);
+    let edge = panel.scene.stop(Stop::Film).unwrap().x - 18.0;
+    for line in &lines {
+        let place = placed_texts(&panel).into_iter().find(|(text, _)| *text == line.text).unwrap().1;
+        assert_near(place.right(), edge, &line.text);
+    }
 }
 
 /// Every reason that a take does not count for, with the numbers that need the
@@ -655,7 +777,7 @@ fn put_together(lines: &[impl AsRef<str>]) -> Vec<String> {
     let mut whole: Vec<String> = lines.iter().take(1).map(|line| line.as_ref().to_string()).collect();
     for pair in lines.windows(2) {
         let (before, after) = (pair[0].as_ref(), pair[1].as_ref());
-        let parted = before.chars().last().zip(after.chars().next()).is_some_and(|(before, after)| may_part(before, after));
+        let parted = before.chars().last().zip(after.chars().next()).is_some_and(|(before, after)| may_part(before, after) || matches!(before, '/' | '\\'));
         let gaps: &[&str] = if parted { &[" ", ""] } else { &[" "] };
         whole = whole.iter().flat_map(|start| gaps.iter().map(move |gap| format!("{start}{gap}{after}"))).collect();
     }
@@ -780,12 +902,15 @@ const LONG_COMMAND: &str = "nvr save-medium";
 
 /// The longest of what a note after an action names, but for the numbers: a file
 /// as Linux says it, a copy as Windows does, and a file without its folder. The
-/// game of the first is one with a long name, and so is the window. The line
-/// about a copy says more, and has room for a shorter name in English, too.
+/// game of the first is one with a long name, and so is the window. The path of
+/// the copy is about the longest that English can say whole when the original is
+/// kept, also with an x for each letter. `swept_notes` has the longer ones.
 const LONG_PATH: &str = "/home/someone/Videos/clips/Microsoft Flight Simulator 2024/Recording_2026-12-22_18-04-59.mp4";
 const LONG_COPY: &str = "C:\\Users\\user\\Videos\\clips\\Elden Ring\\Replay_2026-12-22_18-04-59_500MB.mp4";
 const LONG_FILE: &str = "Screenshot_2026-12-22_18-04-59.png";
 const LONG_NAME: &str = "Microsoft Flight Simulator 2024";
+/// A path with nothing in it that a line could end at.
+const ONE_WORD: &str = "C:\\Users\\someone\\Videos\\clips\\VALORANT\\Replay_2026-12-22_18-04-59_10MB.mp4";
 
 /// What can be said after an action, each with the values that need the most
 /// room. The lines that count are there with one copy and with many.
@@ -1069,6 +1194,14 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
         };
         check(&format!("said, {name}"), true, &|_| {}, &change, &|texts| vec![said(&fonts(texts), texts).sentence(texts), film_label(texts, widest_film(&fonts(texts), texts))]);
     }
+
+    // A path without a space, which goes on after one of its folders.
+    let one_word = || Said::SmallCopy { path: ONE_WORD.to_string(), megabytes: "10.0".to_string(), original: Original::Deleted };
+    let change = |panel: &mut Panel| {
+        film(panel);
+        panel.set_note(&one_word().english(), false);
+    };
+    check("said, a path without a space", true, &|_| {}, &change, &|texts| vec![one_word().sentence(texts), film_label(texts, widest_film(&fonts(texts), texts))]);
 
     // What the daemon says in codes.
     for (name, full) in [("the widest status", true), ("the widest status of Windows", false)] {

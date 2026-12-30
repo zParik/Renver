@@ -727,6 +727,12 @@ fn refused_take(texts: &Texts, refusal: &Refusal) -> String {
     }
 }
 
+/// The two lines at most of the note beside the buttons, where it has `room`. A
+/// path in it grows with the folders of the player.
+fn note_lines(fonts: &Fonts, note: &str, room: f32) -> Vec<Line> {
+    fonts.wrap_with_paths(Face::Regular, 13.0, note, room, 2)
+}
+
 /// `text` with its first letter in upper case.
 fn capitalized(text: &str) -> String {
     let mut characters = text.chars();
@@ -1899,7 +1905,7 @@ impl Panel {
             None if self.staged => (texts.get(Text::EscDropsChanges), GREY),
             None => (texts.get(Text::EscCloses), GREY),
         };
-        let lines = fonts.wrap(Face::Regular, 13.0, note, right - buttons - 18.0, 2);
+        let lines = note_lines(fonts, note, right - buttons - 18.0);
         for (line, text) in lines.iter().enumerate() {
             let middle = save.middle() + 18.0 * (line as f32 - (lines.len() as f32 - 1.0) / 2.0);
             sketch.text(Face::Regular, 13.0, buttons + 18.0, middle, ink, text);
@@ -4133,8 +4139,18 @@ mod tests {
     }
 
     #[test]
-    fn a_note_after_an_action_takes_no_more_lines_than_in_english() {
-        check_notes_of_actions_take_no_more_lines(panel_in, quiet);
+    fn a_note_after_an_action_loses_at_most_the_end_of_its_path() {
+        check_notes_of_actions_lose_no_words(panel_in, quiet);
+    }
+
+    #[test]
+    fn a_note_that_fits_is_broken_only_at_its_spaces() {
+        check_notes_that_fit_are_broken_as_any_text(panel_in, quiet);
+    }
+
+    #[test]
+    fn a_path_goes_on_at_the_right_edge_of_the_turned_panel() {
+        check_a_path_on_two_lines_of_the_turned_panel(panel_in, quiet);
     }
 
     #[test]
