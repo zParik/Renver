@@ -122,6 +122,55 @@ fn a_taken_key_is_a_problem_and_a_free_one_is_not() {
     assert_eq!(panel.key_note(Action::Overlay), Some(("CTRL+F9 is used by another program".to_string(), true)));
 }
 
+#[test]
+fn the_codes_say_in_english_what_the_lines_say() {
+    let registered = || Some(KeyState::Registered);
+    let key_states = [registered(), Some(KeyState::Used), registered(), Some(KeyState::Unset), Some(KeyState::Unset), registered()];
+    let recording = Status::Recording { output: None, size: (1920, 1080), fps: 60, codec: None, of: 60, mib: None };
+    let states = [
+        (info(true).status, recording),
+        (info(false).status, Status::Idle),
+        ("Starting".to_string(), Status::Starting),
+        ("the recording starts".to_string(), Status::Begins),
+        ("Cannot record: no card".to_string(), Status::Cannot("no card".to_string())),
+    ];
+    for (status, state) in states {
+        let lines = Info { status, ..info(matches!(state, Status::Recording { .. })) };
+        let codes = Info { state: Some(state), key_states: key_states.clone(), ..lines.clone() };
+        assert_eq!(texts(&panel(lines)), texts(&panel(codes)));
+    }
+}
+
+#[test]
+fn with_codes_nothing_of_the_daemon_is_left_in_english() {
+    check_words_of_codes(coded);
+}
+
+#[test]
+fn a_line_without_a_code_stays_as_the_daemon_says_it() {
+    check_lines_without_codes(panel_in, coded);
+}
+
+#[test]
+fn a_note_about_a_key_takes_no_more_lines_than_in_english() {
+    check_key_notes_take_no_more_lines();
+}
+
+#[test]
+fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
+    check_a_short_note_leaves_the_panel_as_tall(panel_in, quiet);
+}
+
+#[test]
+fn what_the_daemon_wrote_reads_from_the_left_in_every_line() {
+    check_values_read_from_the_left_in_every_line();
+}
+
+#[test]
+fn an_entry_keeps_its_first_letter() {
+    check_an_entry_keeps_its_first_letter(panel_in, coded);
+}
+
 /// Writes the pictures to look at into the folder `RENVER_SHOTS`, if it is set.
 #[test]
 fn the_panel_is_drawn_over_a_dimmed_game() {
@@ -163,6 +212,12 @@ fn running(recording: bool) -> Daemon {
 fn quiet(recording: bool) -> Daemon {
     let Daemon::Running(info) = running(recording) else { unreachable!() };
     without_words(info)
+}
+
+/// As `quiet`, with the English lines of `running` and the codes beside them.
+fn coded(recording: bool) -> Daemon {
+    let (Daemon::Running(info), Daemon::Running(said)) = (quiet(recording), running(recording)) else { unreachable!() };
+    with_codes(info, &said.status, Status::Recording { output: None, size: (1920, 1080), fps: 60, codec: None, of: 60, mib: None })
 }
 
 /// The print of each walk at a scale of 1.0 and of 1.5.

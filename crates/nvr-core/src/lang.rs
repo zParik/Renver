@@ -384,6 +384,17 @@ texts! {
     KeyIsShort => "key_is_short",
     KeyIsMedium => "key_is_medium",
     KeyIsScreenshot => "key_is_screenshot",
+    StatusRecordingFull => "status_recording_full",
+    StatusRecording => "status_recording",
+    StatusIdle => "status_idle",
+    StatusStarting => "status_starting",
+    StatusBegins => "status_begins",
+    StatusCannot => "status_cannot",
+    KeyTaken => "key_taken",
+    KeyRefused => "key_refused",
+    KeySway => "key_sway",
+    KeyManual => "key_manual",
+    KeyUsed => "key_used",
 }
 
 /// Width of the column of labels, for a file that does not set it.

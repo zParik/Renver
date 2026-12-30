@@ -146,7 +146,8 @@ fn written_in_code(text: &str, own_names: bool) -> bool {
         return false;
     }
     let same = WIDEST_KEYS.into_iter().chain(["Renver", "H.264", "HEVC", "AV1", "CPU", "GPU", "Discord", "CTRL", "ALT", "SUPER", "SHIFT", "F1", "F2", "F3", "F4", "F5", "F6"]);
-    let names = Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name());
+    let said = CODECS.into_iter().chain([LONG_OUTPUT, LONG_DESKTOP, "bindsym", "exec", "nvr", "save-medium", "Ctrl", "Mod1", "Shift", "Mod4"]);
+    let names = said.chain(Lang::ALL.iter().filter(|_| own_names).map(|lang| lang.own_name()));
     let rest = same.chain(names).fold(text.to_string(), |rest, same| rest.replace(same, ""));
     rest.chars().any(|character| character.is_alphabetic() && !matches!(character, 'x' | 'X'))
 }
@@ -184,6 +185,154 @@ pub(super) fn check_words_of_walks(quiet: fn(bool) -> Daemon) {
             assert!(!written_in_code(&text, name == "languages"), "{name}: {text:?}");
         }
     }
+}
+
+/// Each state of a key, as the line of a daemon and as its code, with digits for
+/// every name.
+fn key_states() -> [(&'static str, KeyState); 7] {
+    let named = |text: &str| text.to_string();
+    [
+        ("1 key: not set", KeyState::Unset),
+        ("1 key ALT+2: registered with 1234", KeyState::Registered),
+        ("1 key ALT+3: not registered, your 1234 config already binds ALT+3", KeyState::Taken(named("1234"))),
+        ("1 key ALT+4: not registered, 1234 answered: 56 78", KeyState::Refused(named("1234"), named("56 78"))),
+        ("1 key ALT+5: not registered, add to your Sway config: 12+34 56", KeyState::Sway(named("12+34 56"))),
+        ("1 key ALT+6: not registered, bind ALT+6 to this command in your desktop's shortcut settings: 12 34", KeyState::Manual(named("12 34"))),
+        ("1 key ALT+7: used by another program", KeyState::Used),
+    ]
+}
+
+/// `info` as a daemon says it that sends the codes beside its English lines. It
+/// records as `recording` says, for which `line` is the status in English, or it
+/// is idle. Each key is in a state of its own, and the last state is on none.
+pub(super) fn with_codes(info: Info, line: &str, recording: Status) -> Daemon {
+    let (status, state, buffered) = if info.recording { (line, recording, Some(42)) } else { ("not recording, no game is running", Status::Idle, None) };
+    let states = key_states();
+    let keys = std::array::from_fn(|key| states[key].0.to_string());
+    let key_states = std::array::from_fn(|key| Some(states[key].1.clone()));
+    Daemon::Running(Info { status: status.to_string(), state: Some(state), buffered, keys, key_states, ..info })
+}
+
+/// `daemon` with the state on the save key that is on no key in `with_codes`.
+fn with_the_last_state(daemon: Daemon) -> Daemon {
+    let Daemon::Running(mut info) = daemon else { return daemon };
+    let [.., (line, state)] = key_states();
+    (info.keys[0], info.key_states[0]) = (line.to_string(), Some(state));
+    Daemon::Running(info)
+}
+
+/// Holds the panel in every walk to words that come from the file, over a daemon
+/// that says everything in English and in codes.
+pub(super) fn check_words_of_codes(coded: fn(bool) -> Daemon) {
+    for last in [false, true] {
+        for (name, mut panel) in walks(Texts::pseudo(), &quiet_config(), coded) {
+            if last && matches!(&panel.daemon, Daemon::Running(info) if info.state.is_some()) {
+                panel.set_daemon(with_the_last_state(panel.daemon.clone()));
+            }
+            for text in texts(&panel) {
+                assert!(!written_in_code(&text, name == "languages"), "{name}: {text:?}");
+            }
+        }
+    }
+}
+
+/// The lines of a daemon from before the codes stay whole, in any language.
+pub(super) fn check_lines_without_codes(panel_in: fn(&'static Texts) -> Panel, coded: fn(bool) -> Daemon) {
+    let shown = |texts: &'static Texts, codes: bool| {
+        let Daemon::Running(info) = with_the_last_state(coded(false)) else { unreachable!() };
+        let mut panel = panel_in(texts);
+        panel.set_daemon(Daemon::Running(if codes { info } else { Info { state: None, key_states: Default::default(), ..info } }));
+        (panel.status().2, Action::ALL.map(|action| panel.key_note(action).filter(|(_, problem)| *problem)))
+    };
+    let (english, german) = (Texts::of(Lang::En), Texts::of(Lang::De));
+    assert_eq!(shown(german, false), shown(english, false));
+    assert_eq!(shown(english, true), shown(english, false));
+    let (said, translated) = (shown(english, true), shown(german, true));
+    assert_ne!(said.0, translated.0);
+    for (english, german) in said.1.iter().zip(&translated.1).filter(|(english, _)| english.is_some()) {
+        assert!(german.is_some() && english != german, "{english:?}");
+    }
+}
+
+/// The panel is as tall as the English one while something is wrong with a key,
+/// so no language may need a line more for that, whatever the keys are.
+pub(super) fn check_key_notes_take_no_more_lines() {
+    let mods = (0..16).map(|held| Mods { ctrl: held & 1 != 0, alt: held & 2 != 0, shift: held & 4 != 0, logo: held & 8 != 0 });
+    let combos: Vec<Combo> = mods.flat_map(|mods| ["Z", "F1", "F10", "Print", "Scroll_Lock", "XF86AudioPlay", "XF86AudioLowerVolume"].map(|key| Combo::new(mods, key).unwrap())).chain([widest_combo()]).collect();
+    let names = Action::ALL.into_iter().zip(["Hyprland", "GNOME", "Cinnamon", "KDE", "Hyprland", "Cinnamon"]);
+    let states: Vec<(String, KeyState)> = combos.iter().flat_map(|combo| names.clone().flat_map(move |(action, desktop)| problems_of(combo, desktop, &format!("nvr {}", action.subcommand())).map(|state| (combo.to_string(), state)))).collect();
+    let lines = |lang: Lang| -> Vec<usize> {
+        let (fonts, texts) = (Fonts::for_lang(lang), Texts::of(lang));
+        states.iter().map(|(combo, state)| fonts.wrap(Face::Regular, 13.0, &state.problem(texts, combo).unwrap(), SIDE, 9).len()).collect()
+    };
+    let english = lines(Lang::En);
+    assert!(english.iter().all(|lines| *lines <= 3), "a note has no more lines");
+    let longer: Vec<String> = std::thread::scope(|scope| {
+        let looks: Vec<_> = Lang::ALL.iter().map(|lang| (lang, scope.spawn(|| lines(*lang)))).collect();
+        looks.into_iter().flat_map(|(lang, look)| {
+            let theirs = look.join().unwrap();
+            let (states, english) = (&states, &english);
+            (0..states.len()).filter(move |at| theirs[*at] > english[*at]).map(move |at| format!("{} {:?}", lang.code(), states[at])).collect::<Vec<_>>()
+        }).collect()
+    });
+    assert!(longer.is_empty(), "\n{}", longer.join("\n"));
+}
+
+/// A note that is shorter than the English one leaves its lines free.
+pub(super) fn check_a_short_note_leaves_the_panel_as_tall(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
+    let combo = widest_combo();
+    let height = |texts: &'static Texts, state: Option<KeyState>| {
+        let Daemon::Running(mut info) = quiet(true) else { unreachable!() };
+        (info.keys[0], info.key_states[0]) = (format!("1 key {combo}: 1"), state);
+        let mut panel = panel_in(texts);
+        panel.set_daemon(Daemon::Running(info));
+        panel.scene.height
+    };
+    let taken = || Some(KeyState::Taken(LONG_DESKTOP.to_string()));
+    let short = made_up("", &["key_taken = \"{combo}\""]);
+    let english = height(Texts::of(Lang::En), taken());
+    assert_eq!(height(short, taken()), english);
+    assert!(english > height(short, Some(KeyState::Registered)), "a key that works needs no room");
+}
+
+/// What the daemon wrote reads from the left also in a line that runs from the
+/// right, and the size of the picture has its width first.
+pub(super) fn check_values_read_from_the_left_in_every_line() {
+    let combo = widest_combo();
+    for &lang in Lang::ALL.iter().filter(|lang| lang.rtl()) {
+        let (fonts, texts) = (Fonts::for_lang(lang), Texts::of(lang));
+        let has = |text: String, values: &[&str]| {
+            let seen: String = fonts.row(Face::Regular, 13.0, &text).glyphs.iter().filter_map(|glyph| text[glyph.at..].chars().next()).collect();
+            for value in values {
+                assert!(seen.contains(value), "{}: {value} in {seen}", lang.code());
+            }
+        };
+        let recording = |full: bool| {
+            let said = |text: &str| full.then(|| text.to_string());
+            let state = Status::Recording { output: said(LONG_OUTPUT), size: (2560, 1440), fps: 60, codec: said("h264"), of: 300, mib: full.then_some(96) };
+            state.sentence(texts, Some(42)).unwrap()
+        };
+        has(recording(true), &[LONG_OUTPUT, "2560x1440", "60", "h264", "42", "300", "96"]);
+        has(recording(false), &["2560x1440", "60", "42", "300"]);
+        let why = "no such device (os error 19)";
+        has(Status::Cannot(why.to_string()).sentence(texts, None).unwrap(), &[why]);
+        let keys = combo.to_string();
+        let line = format!("bindsym {} exec {LONG_COMMAND}", combo.sway());
+        let values: [&[&str]; 5] = [&[&keys, LONG_DESKTOP], &[&keys, LONG_DESKTOP, "1234 5678 9012"], &[&line], &[&keys, LONG_COMMAND], &[&keys]];
+        for (state, values) in problems_of(&combo, LONG_DESKTOP, LONG_COMMAND).into_iter().zip(values) {
+            has(state.problem(texts, &keys).unwrap(), values);
+        }
+    }
+}
+
+/// The first letter of an entry is as its translator wrote it.
+pub(super) fn check_an_entry_keeps_its_first_letter(panel_in: fn(&'static Texts) -> Panel, coded: fn(bool) -> Daemon) {
+    let entries = "status_idle = \"ilk\"\nkey_used = \"için {combo}\"\nkey_sway = \"iki {line}\"";
+    let mut panel = panel_in(Texts::made_up(Lang::Tr, &format!("decimal = \",\"\n[text]\n{entries}\n")));
+    panel.set_daemon(with_the_last_state(coded(false)));
+    assert_eq!(panel.status().2, "ilk");
+    assert_eq!(panel.key_note(Action::Save), Some(("için ALT+7".to_string(), true)));
+    assert_eq!(panel.key_note(Action::SaveMedium), Some(("iki 12+34 56".to_string(), true)));
 }
 
 /// No text of the panel has more lines than this.
@@ -312,6 +461,39 @@ const WIDEST_KEYS: [&str; 3] = ["XF86ElectronicPrivacyScreenOn", "Hangul_Sunkyeo
 fn widest_combo() -> Combo {
     let every = Mods { ctrl: true, alt: true, shift: true, logo: true };
     WIDEST_KEYS.into_iter().find_map(|name| Combo::new(every, name).ok()).unwrap()
+}
+
+/// The longest of what a daemon puts into its codes, but for the keys: a
+/// display, a desktop that takes keys, and a command.
+const LONG_OUTPUT: &str = "HEADLESS-10";
+const LONG_DESKTOP: &str = "Cinnamon";
+const LONG_COMMAND: &str = "nvr save-medium";
+
+/// The recording whose numbers need the most room, and the seconds in its
+/// buffer, as Linux says it if `full`, and else as Windows does.
+fn widest_status(fonts: &Fonts, full: bool) -> (Status, u32) {
+    let number = |most: u32| widest(fonts, Face::Regular, 13.0, 1..=most, |number| number.to_string());
+    let codec = widest(fonts, Face::Regular, 13.0, CODECS, str::to_string);
+    // No card encodes a larger picture, and no frame rate is above 240.
+    let (side, secs) = (number(8192), number(MAX_SECS));
+    let most = u64::from(MAX_BITRATE * MAX_SECS) * 1_000_000 / 8 / (1 << 20);
+    let said = |text: &str| full.then(|| text.to_string());
+    // The shorter line can afford two numbers that differ, which shows whether
+    // the width comes first in a language that is read from the right.
+    let height = if full { side } else { 1440 };
+    (Status::Recording { output: said(LONG_OUTPUT), size: (side, height), fps: number(240), codec: said(codec), of: secs, mib: full.then(|| number(most as u32)) }, secs)
+}
+
+/// Each state of the keys `combo` that the panel has something to say about.
+fn problems_of(combo: &Combo, desktop: &str, command: &str) -> [KeyState; 5] {
+    [
+        KeyState::Taken(desktop.to_string()),
+        // As long as the longest reason that Renver has itself.
+        KeyState::Refused(desktop.to_string(), "1234 5678 9012 3456 7890 1234 5678".to_string()),
+        KeyState::Sway(format!("bindsym {} exec {command}", combo.sway())),
+        KeyState::Manual(command.to_string()),
+        KeyState::Used,
+    ]
 }
 
 /// Goes through the states that no walk shows, and has `see` look at each: its
@@ -514,6 +696,38 @@ fn beside_walks(panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon
             panel.config.set_key(action, None);
         };
         check(&format!("a key that is taken: {action:?}"), true, &|_| {}, &change, &|texts| vec![texts.fill(text, &[("combo", &combo.to_string())]), film_label(texts, widest_film(&fonts(texts), texts))]);
+    }
+
+    // What the daemon says in codes.
+    for (name, full) in [("the widest status", true), ("the widest status of Windows", false)] {
+        let change = |panel: &mut Panel| {
+            let (state, secs) = widest_status(&panel.fonts, full);
+            (told(panel).state, told(panel).buffered) = (Some(state), Some(secs));
+        };
+        check(name, true, &|_| {}, &change, &|texts| {
+            let (state, secs) = widest_status(&fonts(texts), full);
+            vec![state.sentence(texts, Some(secs)).unwrap()]
+        });
+    }
+    let why = "1234 5678 ".repeat(16);
+    for (name, state) in [("no game runs", Status::Idle), ("it starts", Status::Starting), ("a recording begins", Status::Begins), ("it cannot record", Status::Cannot(why.trim().to_string()))] {
+        check(name, false, &|info| info.state = Some(state.clone()), &same, &|texts| vec![state.sentence(texts, None).unwrap()]);
+    }
+    // The widest keys on one button, and usual ones on all of them, which is what
+    // a desktop that takes no keys from a program leads to.
+    let states = ["taken", "refused", "for the config of Sway", "for the settings of the desktop", "used"];
+    for (index, state) in states.into_iter().enumerate() {
+        let usual = Action::ALL.into_iter().zip(1..).map(|(action, number)| (action, Combo::parse(&format!("ALT+F{number}")).unwrap().unwrap())).collect();
+        for (name, keys) in [("the widest keys", vec![(Action::Save, combo.clone())]), ("every key", usual)] {
+            let problem = |combo: &Combo| problems_of(combo, LONG_DESKTOP, LONG_COMMAND)[index].clone();
+            let say = |info: &mut Info| {
+                for (action, combo) in &keys {
+                    info.keys[*action as usize] = format!("1 key {combo}: 1");
+                    info.key_states[*action as usize] = Some(problem(combo));
+                }
+            };
+            check(&format!("{name}, {state}"), true, &say, &same, &|texts| keys.iter().map(|(_, combo)| problem(combo).problem(texts, &combo.to_string()).unwrap()).collect());
+        }
     }
 }
 

@@ -399,14 +399,134 @@ pub fn tell_apart(displays: &mut [Display], places: &[String]) {
     }
 }
 
+/// What the daemon does, as codes and values. The panel makes the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Not recording, no game is running.
+    Idle,
+    /// Nobody knows yet whether a game is running.
+    Starting,
+    /// A recording is about to start.
+    Begins,
+    /// It cannot record, and why, as the daemon wrote it.
+    Cannot(String),
+    /// It records at a size and a frame rate into a buffer of `of` seconds. How
+    /// many of them are filled is `Info::buffered`. Windows says nothing of the
+    /// display, the codec and the memory.
+    Recording { output: Option<String>, size: (u32, u32), fps: u32, codec: Option<String>, of: u32, mib: Option<u32> },
+}
+
+impl Status {
+    /// Reads it from an `info` reply, of which `value` gives the line with a
+    /// name.
+    fn read<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
+        let number = |name: &str| value(name)?.parse::<u32>().ok();
+        let word = |name: &str| value(name).map(str::to_string);
+        Some(match value("status_code")? {
+            "idle" => Self::Idle,
+            "starting" => Self::Starting,
+            "begins" => Self::Begins,
+            "cannot" => Self::Cannot(word("status_why")?),
+            "recording" => {
+                let (width, height) = value("status_size")?.split_once('x')?;
+                Self::Recording {
+                    output: word("status_output"),
+                    size: (width.parse().ok()?, height.parse().ok()?),
+                    fps: number("status_fps")?,
+                    codec: word("status_codec"),
+                    of: number("status_of")?,
+                    mib: number("status_mib"),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The sentence for it in the words of `texts`, with `buffered` seconds in
+    /// the buffer. There is none for a recording when nobody says how many.
+    fn sentence(&self, texts: &Texts, buffered: Option<u32>) -> Option<String> {
+        Some(match self {
+            Self::Idle => texts.get(Text::StatusIdle).to_string(),
+            Self::Starting => texts.get(Text::StatusStarting).to_string(),
+            Self::Begins => texts.get(Text::StatusBegins).to_string(),
+            Self::Cannot(why) => texts.fill(Text::StatusCannot, &[("why", why)]),
+            Self::Recording { output, size: (width, height), fps, codec, of, mib } => {
+                let [width, height, fps, secs, of] = [*width, *height, *fps, buffered?, *of].map(|number| number.to_string());
+                let mut values = vec![("width", width.as_str()), ("height", height.as_str()), ("fps", fps.as_str()), ("secs", secs.as_str()), ("of", of.as_str())];
+                match (output, codec, mib.map(|mib| mib.to_string())) {
+                    (Some(output), Some(codec), Some(mib)) => {
+                        values.extend([("output", output.as_str()), ("codec", codec.as_str()), ("mib", mib.as_str())]);
+                        texts.fill(Text::StatusRecordingFull, &values)
+                    }
+                    _ => texts.fill(Text::StatusRecording, &values),
+                }
+            }
+        })
+    }
+}
+
+/// What became of a hotkey, as a code. The names and reasons are the daemon's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyState {
+    Unset,
+    Registered,
+    /// The config of this desktop binds the keys to something else.
+    Taken(String),
+    /// This desktop refused them, for this reason.
+    Refused(String, String),
+    /// The line that the user has to add to the config of Sway.
+    Sway(String),
+    /// The command that the user has to bind the keys to.
+    Manual(String),
+    /// Another program has them.
+    Used,
+}
+
+impl KeyState {
+    /// Reads the value of a line such as `save_state=taken Hyprland`.
+    fn read(value: &str) -> Option<Self> {
+        let (code, rest) = value.split_once(' ').unwrap_or((value, ""));
+        Some(match (code, rest) {
+            ("unset", _) => Self::Unset,
+            ("registered", _) => Self::Registered,
+            ("used", _) => Self::Used,
+            (_, "") => return None,
+            ("taken", desktop) => Self::Taken(desktop.to_string()),
+            // The name of a desktop can hold a space.
+            ("refused", rest) => rest.split_once('\t').map(|(desktop, reason)| Self::Refused(desktop.to_string(), reason.to_string()))?,
+            ("sway", line) => Self::Sway(line.to_string()),
+            ("manual", command) => Self::Manual(command.to_string()),
+            _ => return None,
+        })
+    }
+
+    /// What is wrong with the keys `combo`, in the words of `texts`, if
+    /// something is.
+    fn problem(&self, texts: &Texts, combo: &str) -> Option<String> {
+        Some(match self {
+            Self::Unset | Self::Registered => return None,
+            Self::Taken(desktop) => texts.fill(Text::KeyTaken, &[("combo", combo), ("desktop", desktop)]),
+            Self::Refused(desktop, reason) => texts.fill(Text::KeyRefused, &[("combo", combo), ("desktop", desktop), ("reason", reason)]),
+            Self::Sway(line) => texts.fill(Text::KeySway, &[("line", line)]),
+            Self::Manual(command) => texts.fill(Text::KeyManual, &[("combo", combo), ("command", command)]),
+            Self::Used => texts.fill(Text::KeyUsed, &[("combo", combo)]),
+        })
+    }
+}
+
 /// What the daemon said when asked for `info`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Info {
     pub recording: bool,
     pub game: String,
+    /// The status line in English.
     pub status: String,
-    /// The status line of each hotkey, in the order of `Action::ALL`.
+    /// The same as a code. A daemon from before the codes does not say.
+    pub state: Option<Status>,
+    /// The status line of each hotkey in English, in the order of `Action::ALL`.
     pub keys: [String; Action::COUNT],
+    /// The same as codes, from a daemon that says them.
+    pub key_states: [Option<KeyState>; Action::COUNT],
     /// The settings the daemon records with.
     pub fps: Option<u32>,
     pub bitrate_mbps: Option<u32>,
@@ -480,6 +600,12 @@ impl Info {
                 Some(("short_clip_key", value)) => info.keys[Action::SaveShort as usize] = value.to_string(),
                 Some(("medium_clip_key", value)) => info.keys[Action::SaveMedium as usize] = value.to_string(),
                 Some(("screenshot_key", value)) => info.keys[Action::Screenshot as usize] = value.to_string(),
+                Some(("save_state", value)) => info.key_states[Action::Save as usize] = KeyState::read(value),
+                Some(("overlay_state", value)) => info.key_states[Action::Overlay as usize] = KeyState::read(value),
+                Some(("record_key_state", value)) => info.key_states[Action::Record as usize] = KeyState::read(value),
+                Some(("short_clip_key_state", value)) => info.key_states[Action::SaveShort as usize] = KeyState::read(value),
+                Some(("medium_clip_key_state", value)) => info.key_states[Action::SaveMedium as usize] = KeyState::read(value),
+                Some(("screenshot_key_state", value)) => info.key_states[Action::Screenshot as usize] = KeyState::read(value),
                 Some(("clips", _)) => info.clips = true,
                 Some(("film", value)) => info.film = Some(value.parse().ok()),
                 Some(("fps", value)) => info.fps = value.parse().ok(),
@@ -510,6 +636,7 @@ impl Info {
                 _ => {}
             }
         }
+        info.state = Status::read(|name| reply.lines().filter_map(|line| line.split_once('=')).find(|(other, _)| *other == name).map(|(_, value)| value));
         info
     }
 }
@@ -1511,7 +1638,9 @@ impl Panel {
             Daemon::Unknown => (texts.get(Text::Idle), String::new(), String::new()),
             Daemon::NotRunning => (texts.get(Text::DaemonNotRunning), String::new(), texts.get(Text::HowToStartDaemon).to_string()),
             Daemon::Running(info) => {
-                let detail = capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status));
+                let said = info.state.as_ref().and_then(|state| state.sentence(texts, info.buffered));
+                // The line of a daemon from before the codes, in its English.
+                let detail = said.unwrap_or_else(|| capitalized(info.status.strip_prefix("recording ").unwrap_or(&info.status)));
                 (texts.get(if info.recording { Text::Recording } else { Text::Idle }), info.game.clone(), detail)
             }
         }
@@ -1519,11 +1648,20 @@ impl Panel {
 
     /// What the daemon says about a hotkey, and whether that is a problem.
     fn key_note(&self, action: Action) -> Option<(String, bool)> {
+        self.key_note_in(self.texts, action)
+    }
+
+    /// The same in the words of `texts`.
+    fn key_note_in(&self, texts: &Texts, action: Action) -> Option<(String, bool)> {
         let Daemon::Running(info) = &self.daemon else { return None };
         // `save key ALT+F10: registered with Hyprland`
         let (key, state) = info.keys[action as usize].split_once(": ")?;
         let what_to_do = state.strip_prefix("not registered, ").filter(|rest| rest.starts_with("add to ") || rest.starts_with("bind "));
         let keys = key.rsplit(' ').next().unwrap_or_default();
+        if let Some(code) = &info.key_states[action as usize] {
+            return code.problem(texts, keys).map(|problem| (problem, true));
+        }
+        // A daemon from before the codes: its line, in its English.
         match (state, what_to_do) {
             ("not set", _) => None,
             // Two keys share a row, so what is wrong names the one it is about.
@@ -1887,7 +2025,10 @@ impl Panel {
             let mut below = y + CONTROL + 6.0;
             for (action, _) in pair.into_iter().filter(|(action, _)| self.shown_key(*action) && self.capture != Some(*action)) {
                 if let Some((note, true)) = self.key_note(action) {
-                    below = sketch.note(PAD, below, SIDE, PALE_PINK, &note);
+                    // A language that needs fewer lines leaves the others
+                    // free, so that the panel is as tall as the English one.
+                    let english = self.key_note_in(Texts::of(Lang::En), action).map_or(0, |(note, _)| fonts.wrap(Face::Regular, 13.0, &note, SIDE, 3).len());
+                    below = sketch.note(PAD, below, SIDE, PALE_PINK, &note).max(below + 18.0 * english as f32);
                 }
             }
             y = below + ROW - CONTROL - 6.0;
@@ -2742,6 +2883,13 @@ mod tests {
     fn quiet(recording: bool) -> Daemon {
         let Daemon::Running(info) = running(recording) else { unreachable!() };
         without_words(info)
+    }
+
+    /// As `quiet`, with the English lines of `running` and the codes beside them.
+    fn coded(recording: bool) -> Daemon {
+        let (Daemon::Running(info), Daemon::Running(said)) = (quiet(recording), running(recording)) else { unreachable!() };
+        let state = Status::Recording { output: Some("1-2".to_string()), size: (2560, 1440), fps: 60, codec: Some("264".to_string()), of: 300, mib: Some(96) };
+        with_codes(info, &said.status, state)
     }
 
     fn panel() -> Panel {
@@ -3818,6 +3966,91 @@ mod tests {
         assert!(panel.scene.height > before - 18.0);
         assert!(panel.take_stale());
         assert!(!panel.take_stale());
+    }
+
+    #[test]
+    fn the_codes_say_in_english_what_the_lines_say() {
+        let lines = "state=recording\ngame=G\nstatus=recording HDMI-A-1 2560x1440 at 60 fps, h264, buffered 42 of 300 s, 96 MiB\nbuffered=42\nsave=save key ALT+F10: not registered, your Hyprland config already binds ALT+F10";
+        let codes = "\nstatus_code=recording\nstatus_output=HDMI-A-1\nstatus_size=2560x1440\nstatus_fps=60\nstatus_codec=h264\nstatus_of=300\nstatus_mib=96\nsave_state=taken Hyprland";
+        let (mut old, mut new) = (panel(), panel());
+        old.set_daemon(Daemon::Running(Info::parse(lines)));
+        new.set_daemon(Daemon::Running(Info::parse(&format!("{lines}{codes}"))));
+        assert_eq!(texts(&old), texts(&new));
+    }
+
+    #[test]
+    fn every_key_state_is_read() {
+        let named = |text: &str| text.to_string();
+        let states = [
+            ("unset", KeyState::Unset),
+            ("registered", KeyState::Registered),
+            ("taken KDE Plasma", KeyState::Taken(named("KDE Plasma"))),
+            ("refused KDE Plasma\tno: such = key", KeyState::Refused(named("KDE Plasma"), named("no: such = key"))),
+            ("sway bindsym Mod1+F10 exec nvr save", KeyState::Sway(named("bindsym Mod1+F10 exec nvr save"))),
+            ("manual nvr save", KeyState::Manual(named("nvr save"))),
+            ("used", KeyState::Used),
+        ];
+        let names = ["save_state", "overlay_state", "record_key_state", "short_clip_key_state", "medium_clip_key_state", "screenshot_key_state"];
+        for (value, state) in states {
+            for (action, name) in Action::ALL.into_iter().zip(names) {
+                let mut expected: [Option<KeyState>; Action::COUNT] = Default::default();
+                expected[action as usize] = Some(state.clone());
+                assert_eq!(Info::parse(&format!("{name}={value}")).key_states, expected, "{name}={value}");
+            }
+        }
+        // One that a newer daemon may say, and one that lacks what it needs.
+        for value in ["", "stolen", "taken", "refused Hyprland", "sway", "manual"] {
+            assert_eq!(Info::parse(&format!("save_state={value}")).key_states[0], None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn every_status_is_read() {
+        let recording = "status_code=recording\nstatus_size=2560x1440\nstatus_fps=60\nstatus_of=300";
+        let full = Status::Recording { output: Some("HDMI-A-1".to_string()), size: (2560, 1440), fps: 60, codec: Some("h264".to_string()), of: 300, mib: Some(96) };
+        for (lines, state) in [
+            ("status_code=idle", Status::Idle),
+            ("status_code=starting", Status::Starting),
+            ("status_code=begins", Status::Begins),
+            ("status_code=cannot\nstatus_why=no card: a=b", Status::Cannot("no card: a=b".to_string())),
+            (recording, Status::Recording { output: None, size: (2560, 1440), fps: 60, codec: None, of: 300, mib: None }),
+            (&format!("{recording}\nstatus_output=HDMI-A-1\nstatus_codec=h264\nstatus_mib=96"), full),
+        ] {
+            assert_eq!(Info::parse(lines).state, Some(state), "{lines}");
+        }
+        for lines in ["", "status=recording", "status_code=asleep", "status_code=cannot", "status_code=recording", &recording.replace("2560x1440", "2560")] {
+            assert_eq!(Info::parse(lines).state, None, "{lines}");
+        }
+    }
+
+    #[test]
+    fn with_codes_nothing_of_the_daemon_is_left_in_english() {
+        check_words_of_codes(coded);
+    }
+
+    #[test]
+    fn a_line_without_a_code_stays_as_the_daemon_says_it() {
+        check_lines_without_codes(panel_in, coded);
+    }
+
+    #[test]
+    fn a_note_about_a_key_takes_no_more_lines_than_in_english() {
+        check_key_notes_take_no_more_lines();
+    }
+
+    #[test]
+    fn a_short_note_about_a_key_leaves_the_panel_as_tall() {
+        check_a_short_note_leaves_the_panel_as_tall(panel_in, quiet);
+    }
+
+    #[test]
+    fn what_the_daemon_wrote_reads_from_the_left_in_every_line() {
+        check_values_read_from_the_left_in_every_line();
+    }
+
+    #[test]
+    fn an_entry_keeps_its_first_letter() {
+        check_an_entry_keeps_its_first_letter(panel_in, coded);
     }
 
     #[test]
