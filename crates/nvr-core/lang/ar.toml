@@ -1,0 +1,175 @@
+# The words of the settings panel, in Arabic. How the files work stands at the
+# top of en.toml.
+#
+# Modern Standard Arabic, as in the Steam client: buttons and labels are verbal
+# nouns ("حفظ مقطع"), sentences speak to one player ("احفظ", "اضغط").
+#
+# - A clip is a "مقطع". To save one is "حفظ", to record is "تسجيل", also for one
+#   window. "تسجيل" alone can mean signing in, so it always says what is recorded,
+#   or stands where nothing else can be meant.
+# - The status "جارٍ التسجيل" shows whenever the buffer is filled, so the recording
+#   that the player starts and stops is the "تسجيل يدوي", as in Steam.
+# - The buffer is the "مخزن مؤقت", as in OBS. Steam's "ذاكرة مؤقتة" is also the
+#   cache, and to clear that sounds harmless.
+# - The daemon is the "خدمة Renver": the usual word "عفريت" is a demon.
+# - The input overlay is "عرض المفاتيح", by what it does. The panel is the "لوحة".
+# - The picked window: "إلغاء اختيار النافذة" lets it go and promises nothing for
+#   later. "تسجيلها كلما فُتحت" records it each time that it opens. "تعطيل" ends
+#   only that setting, not a recording that runs.
+# - To compress is "ضغط", which also means to press a key, so the texts name the
+#   clips beside it.
+# - The voice phrase is the "عبارة". Strict and loose are a low and a high
+#   "حساسية", the word that players know from microphones and mice.
+# - The microphone is "المايك" on its track, where the full word is too wide.
+# - Seconds, minutes and megabytes between buttons are "ث", "د" and "م.ب", as on
+#   phones. They are the same after every number, and the full words are not, or
+#   are too wide.
+#
+# Latin words that begin with a sign, like --always, need a Latin word before
+# them, or the sign lands on the wrong side: hence "nvr daemon --always". Vowel
+# signs stand only where a word could be misread. No-break spaces keep a last
+# line from holding one word.
+
+decimal = "."
+
+[text]
+theme_standard = "افتراضية"
+theme_custom = "مخصصة"
+save_clip_key = "حفظ مقطع"
+short_clip = "مقطع قصير"
+panel_key = "فتح اللوحة"
+medium_clip = "مقطع متوسط"
+record_key = "تسجيل يدوي"
+screenshot = "لقطة شاشة"
+records_window = "يتم تسجيل نافذة اللعبة فقط"
+records_black_until_window = "يبقى الفيديو أسود حتى تفتح اللعبة نافذة"
+records_screen = "يتم تسجيل الشاشة كاملة"
+screen_as_no_window = "الشاشة كاملة: لم تعرض اللعبة أي نافذة"
+screen_as_unsupported = "الشاشة كاملة: النظام لا يتيح تسجيل نافذة واحدة"
+length_secs = "{secs} ث"
+length_minutes = "{minutes} د"
+length_minutes_secs = "{minutes} د {secs} ث"
+memory_mb = "نحو {n} ميغابايت من الذاكرة"
+memory_gb = "نحو {n} غيغابايت من الذاكرة"
+all_the_time = "دائمًا"
+during_games = "أثناء اللعب"
+track_game = "اللعبة"
+track_background = "تطبيقات أخرى"
+track_mic = "المايك"
+set_by_always = "محدد بالأمر nvr daemon --always"
+restart_daemon_to_change = "أعد تشغيل خدمة Renver لتغيير هذا"
+restart_daemon_to_use = "أعد تشغيل خدمة Renver لاستخدام هذا"
+key_reader_missing = "مكوّن عرض المفاتيح غير مثبّت"
+ffmpeg_missing = "الملف ffmpeg.exe أو ffprobe.exe غير موجود"
+start_daemon_to_use = "شغّل خدمة Renver لاستخدام هذا"
+hyprland_only = "يعمل على Hyprland فقط"
+no_window_to_capture = "لا توجد نافذة أخرى لتسجيلها"
+warn_stops_length = "سيؤدي تطبيق التغييرات إلى إفراغ المخزن المؤقت ({length}) وإيقاف التسجيل حتى تشغّل لعبة. احفظ مقطعًا أولًا كي لا تفقد ما سجّلته."
+warn_stops = "سيؤدي تطبيق التغييرات إلى إفراغ المخزن المؤقت وإيقاف التسجيل حتى تشغّل لعبة. احفظ مقطعًا أولًا كي لا تفقد ما سجّلته."
+warn_restarts_length = "سيؤدي تطبيق التغييرات إلى إفراغ المخزن المؤقت ({length}) وبدء التسجيل من جديد. احفظ مقطعًا أولًا كي لا تفقد ما سجّلته."
+warn_restarts = "سيؤدي تطبيق التغييرات إلى إفراغ المخزن المؤقت وبدء التسجيل من جديد. احفظ مقطعًا أولًا كي لا تفقد ما سجّلته."
+warn_mode_waits = "لم يُطبق هذا التغيير بعد. تطبيقه لا يفرغ المخزن المؤقت."
+warn_idle = "لم تُطبق هذه الإعدادات بعد. لا يوجد تسجيل جارٍ الآن، لذلك لن تفقد شيئًا."
+idle = "التسجيل متوقف"
+daemon_not_running = "خدمة Renver متوقفة"
+how_to_start_daemon = "شغّلها بالأمر nvr daemon. تُحفظ الإعدادات الآن وتُطبق عند تشغيلها."
+recording = "جارٍ التسجيل"
+records_picked_window = "يتم تسجيل النافذة المختارة فقط"
+records_black_until_picture = "يبقى الفيديو أسود حتى تعرض النافذة صورة"
+close = "إغلاق"
+report_a_bug = "الإبلاغ عن خطأ"
+back = "رجوع"
+more_options = "المزيد من الخيارات"
+system_language = "لغة النظام"
+copies_left = { zero = "لا مقاطع متبقية للضغط", one = "بقي ضغط مقطع واحد", two = "بقي ضغط مقطعين", few = "بقي ضغط {n} مقاطع", many = "بقي ضغط {n} مقطعًا", other = "بقي ضغط {n} مقطع" }
+copies_wait = { zero = "لا مقاطع تنتظر إغلاق اللعبة", one = "مقطع واحد ينتظر إغلاق اللعبة", two = "مقطعان ينتظران إغلاق اللعبة", few = "{n} مقاطع تنتظر إغلاق اللعبة", many = "{n} مقطعًا تنتظر إغلاق اللعبة", other = "{n} مقطع تنتظر إغلاق اللعبة" }
+cancel_compressing = "إلغاء ضغط المقاطع"
+apply_and_clear_buffer = "تطبيق وإفراغ المخزن المؤقت"
+apply = "تطبيق"
+discard_changes = "تجاهل التغييرات"
+save_clip = "حفظ مقطع"
+stop_recording = "إيقاف التسجيل اليدوي  {time}"
+start_recording = "بدء التسجيل اليدوي"
+esc_cancels_key = "اضغط Esc للإلغاء، أو Backspace لإزالة المفتاح."
+esc_drops_changes = "اضغط Esc لإغلاق اللوحة وتجاهل التغييرات."
+esc_closes = "اضغط Esc لإغلاق اللوحة."
+record = "وقت التسجيل"
+display = "الشاشة"
+choose_a_display = "اختر شاشة"
+this_window = "هذه النافذة"
+stop_capturing = "إلغاء اختيار النافذة"
+capture_until_it_closes = "تسجيلها حتى الإغلاق"
+stop_detecting = "تعطيل تسجيلها التلقائي"
+detect_next_time = "تسجيلها كلما فُتحت"
+buffer_length = "مدة المخزن المؤقت"
+frame_rate = "معدل الإطارات"
+bitrate_label = "معدل نقل البيانات"
+bitrate = "{n} ميغابت/ث"
+bitrate_now = "الآن {n}"
+codec = "الترميز"
+audio_tracks = "المسارات الصوتية"
+restart_daemon_for_discord = "أعد تشغيل خدمة Renver لتسجيل Discord في مسار منفصل"
+input_overlay = "عرض المفاتيح"
+off = "معطّل"
+on = "مفعّل"
+drag_to_move = "اسحب المفاتيح لتحريكها. تظهر في مقاطعك فقط، ولا\u00A0تظهر على شاشتك."
+overlay_theme = "سمة عرض المفاتيح"
+auto_compress = "ضغط المقاطع تلقائيًا"
+size_warning = "قد تسوء جودة المقاطع الأطول من {secs} ث عند {size} ميغابايت."
+copies_after_game = "تُنشأ النسخ المضغوطة بعد إغلاق اللعبة."
+fit_into = "الحجم الأقصى"
+megabytes = "{n} م.ب"
+encode_on = "الضغط بواسطة"
+gpu_or_cpu = "GPU أسرع ويخفف الحمل عن CPU، لكن جودة الفيديو أقل."
+original = "المقطع الأصلي"
+keep = "إبقاء"
+discard = "حذف"
+press_keys = "اضغط المفاتيح"
+no_key = "بلا مفتاح"
+short_and_medium = "قصير / متوسط"
+after_a_clip = "بعد حفظ مقطع"
+start_fresh = "إفراغ المخزن المؤقت"
+keep_buffer = "إبقاء المخزن المؤقت"
+next_clip_starts_after_this = "يبدأ المقطع التالي من حيث انتهى هذا المقطع."
+clips_can_overlap = "قد يتكرر جزء من الفيديو نفسه في أكثر من مقطع."
+held_key = "المفتاح المضغوط"
+its_letter = "حرفه"
+other_keys = "المفاتيح الأخرى"
+their_letters = "حروفها"
+mouse = "الماوس"
+record_phrase = "تسجيل العبارة"
+record_a_phrase_to_use = "سجّل عبارة لاستخدام هذه الميزة."
+record_again = "إعادة التسجيل"
+phrase_kept_short = "تم تسجيل العبارة ({secs} ث). كلما طالت العبارة، قلّت المقاطع المحفوظة بالخطأ."
+phrase_kept = "تم تسجيل العبارة ({secs} ث)."
+cancel = "إلغاء"
+take_ready = "المحاولة {take} من {takes}. استعد."
+take_refused = "لم تُحتسب المحاولة السابقة: {why}."
+take_speak = "المحاولة {take} من {takes}. قل عبارتك الآن."
+phrase_recorded = "تم تسجيل العبارة."
+notifications = "الإشعارات"
+keep_out = "استبعاد"
+let_in = "تضمين"
+notifications_kept_out = "الإشعار الذي يصل أثناء لعبة بملء الشاشة لا يظهر في الفيديو، لكن الفيديو يتجمد للحظة."
+notifications_let_in = "الإشعار الذي يصل أثناء لعبة بملء الشاشة يظهر في الفيديو، ولا يتجمد الفيديو."
+clip_by_voice = "الحفظ بأمر صوتي"
+say_your_phrase = "قل عبارتك لحفظ مقطع. وللتعرف عليها، يستخدم Renver الميكروفون أثناء تسجيل الفيديو."
+experimental = "تجريبي"
+phrase = "العبارة"
+strictness = "الحساسية"
+strict = "منخفضة"
+normal = "عادية"
+loose = "عالية"
+strict_or_loose = "الحساسية المنخفضة تقلل المقاطع المحفوظة بالخطأ، والعالية تسهّل التعرف على عبارتك."
+goes_into = "إضافة المفاتيح إلى"
+the_picture = "الفيديو"
+a_file_of_its_own = "ملف منفصل"
+color_turns_on_custom = "يؤدي اختيار لون إلى تفعيل السمة المخصصة. ويقبل ملف الإعدادات أي لون آخر أيضًا."
+key_cannot_be_used = "لا يمكن استخدام هذا المفتاح كاختصار."
+key_needs_a_modifier = "أضف CTRL أو ALT أو SUPER، أو استخدم أحد المفاتيح من F1 إلى F12."
+key_is_save = "الاختصار {combo} مستخدم بالفعل لحفظ\u00A0مقطع."
+key_is_overlay = "الاختصار {combo} مستخدم بالفعل لفتح\u00A0اللوحة."
+key_is_record = "الاختصار {combo} مستخدم بالفعل للتسجيل\u00A0اليدوي."
+key_is_short = "الاختصار {combo} مستخدم بالفعل للمقطع\u00A0القصير."
+key_is_medium = "الاختصار {combo} مستخدم بالفعل للمقطع\u00A0المتوسط."
+key_is_screenshot = "الاختصار {combo} مستخدم بالفعل للقطة\u00A0الشاشة."
