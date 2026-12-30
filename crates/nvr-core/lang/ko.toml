@@ -1,0 +1,185 @@
+# The words of the settings panel, in Korean. How the files work stands at the
+# top of en.toml.
+#
+# Sentences are formal (-습니다, requests with -세요), as in the Steam client, and
+# have no word for "you". Labels, buttons and the short notes without a full
+# stop end in a noun or a noun form ("녹화 시작", "설치되지 않음", "다시 시작 필요").
+#
+# - A clip is a "클립", counted with "개". To save one is "저장", and "저장" is used
+#   for nothing else but the settings. One that is saved by mistake is "의도치
+#   않은 클립 저장": "잘못 저장" would read as a broken file.
+# - To record video is "녹화", also for one window. The status is "녹화 중" or
+#   "녹화 중이 아님". What a clip or the buffer holds is the "영상", and what is in
+#   it "나오다".
+# - The buffer is the "버퍼". It is "비우기" (cleared) or "유지" (kept).
+# - The voice phrase is the "문구". It is "녹음" (sound only), never "녹화". One
+#   take is a "녹음" too, counted with "번" ("3번 중 1번째"), the last one "방금
+#   녹음", and one that did not count is "횟수에서 제외". Renver "인식" the phrase
+#   (recognises, not hears).
+# - The picked window is the "선택한 창". Its button says "창 선택 해제", and the one
+#   that ends a recording "녹화 중지", so that the two cannot be mixed up. It does
+#   not promise that the window is never recorded again, since one that is
+#   detected is recorded when it next opens. Detecting is told by what it does:
+#   "자동 녹화". It is turned on with "다음부터" (from the next time on), and turned
+#   off with "설정 해제" (remove the setting), since neither changes a recording
+#   that runs. The two take each other's place, so both must be actions: hence
+#   the "-하기" of the first.
+# - The whole screen is "화면 전체", since "전체 화면" is a fullscreen game.
+# - A hotkey is a "단축키", the input overlay the "입력 오버레이", the daemon the
+#   "데몬", and a display a "디스플레이". A program is started with "실행" and
+#   restarted with "다시 시작".
+# - A note that a key is taken names the label of that key, so change both
+#   together.
+#
+# Particles such as 을/를 and 이/가 depend on the sound before them, which the
+# program does not know of a value in braces. So a noun or a counter follows
+# each value ("{combo} 키는", "{size}MB에서"), or none is needed ("{why}" stands
+# after a colon). Never write "(을)를".
+#
+# No space stands between a number and its unit or counter, nor between a Latin
+# word and its particle, as in the Steam client. A no-break space holds the
+# parts of a length together.
+
+decimal = "."
+
+[text]
+theme_standard = "기본"
+theme_custom = "사용자 지정"
+save_clip_key = "클립 저장"
+short_clip = "짧은 클립"
+panel_key = "패널 열기"
+medium_clip = "중간 클립"
+record_key = "녹화 시작/중지"
+screenshot = "스크린샷"
+records_window = "게임 창만 녹화"
+records_black_until_window = "게임 창이 열릴 때까지 검은 화면으로 녹화"
+records_screen = "화면 전체 녹화"
+screen_as_no_window = "화면 전체: 게임 창이 아직 없음"
+screen_as_unsupported = "화면 전체: 데스크톱 환경이 창 녹화를 지원하지 않음"
+length_secs = "{secs}초"
+length_minutes = "{minutes}분"
+length_minutes_secs = "{minutes}분 {secs}초"
+memory_mb = "메모리 약 {n}MB 사용"
+memory_gb = "메모리 약 {n}GB 사용"
+all_the_time = "항상"
+during_games = "게임 중"
+track_game = "게임"
+track_background = "다른 앱"
+track_mic = "마이크"
+set_by_always = "--always 옵션으로 설정됨"
+restart_daemon_to_change = "변경하려면 데몬 다시 시작 필요"
+restart_daemon_to_use = "사용하려면 데몬 다시 시작 필요"
+key_reader_missing = "키 표시용 구성 요소가 설치되지 않음"
+ffmpeg_missing = "ffmpeg.exe 또는 ffprobe.exe 파일이 없음"
+start_daemon_to_use = "사용하려면 데몬 실행 필요"
+hyprland_only = "Hyprland에서만 사용 가능"
+no_window_to_capture = "녹화할 수 있는 다른 창이 없음"
+warn_stops_length = "적용하면 버퍼에 있는 {length} 분량의 영상이 지워지고, 게임을 시작할 때까지 녹화가 중지됩니다. 영상을 남기려면 먼저 클립을 저장하세요."
+warn_stops = "적용하면 버퍼가 비워지고, 게임을 시작할 때까지 녹화가 중지됩니다. 영상을 남기려면 먼저 클립을 저장하세요."
+warn_restarts_length = "적용하면 버퍼에 있는 {length} 분량의 영상이 지워지고, 녹화가 새로 시작됩니다. 영상을 남기려면 먼저 클립을 저장하세요."
+warn_restarts = "적용하면 버퍼가 비워지고, 녹화가 새로 시작됩니다. 영상을 남기려면 먼저 클립을 저장하세요."
+warn_mode_waits = "이 변경 사항은 아직 적용되지 않았습니다. 적용해도 버퍼는 비워지지 않습니다."
+warn_idle = "이 설정은 아직 적용되지 않았습니다. 지금은 녹화 중이 아니므로 사라지는 영상은 없습니다."
+idle = "녹화 중이 아님"
+daemon_not_running = "데몬이 실행 중이 아님"
+how_to_start_daemon = "nvr daemon 명령으로 실행하세요. 설정은 바로 저장되고, 데몬이 시작되면 적용됩니다."
+recording = "녹화 중"
+records_picked_window = "선택한 창만 녹화"
+records_black_until_picture = "창에 화면이 나타날 때까지 검은 화면으로 녹화"
+close = "닫기"
+report_a_bug = "버그 신고"
+back = "뒤로"
+more_options = "설정 더 보기"
+system_language = "시스템 언어"
+copies_left = { other = "압축할 클립 {n}개 남음" }
+copies_wait = { other = "게임 종료 후 클립 {n}개 압축 예정" }
+cancel_compressing = "압축 취소"
+apply_and_clear_buffer = "적용하고 버퍼 비우기"
+apply = "적용"
+discard_changes = "변경 사항 취소"
+save_clip = "클립 저장"
+stop_recording = "녹화 중지  {time}"
+start_recording = "녹화 시작"
+esc_cancels_key = "Esc 키를 누르면 취소되고, Backspace 키를 누르면 단축키가 해제됩니다."
+esc_drops_changes = "Esc 키를 누르면 변경 사항이 취소되고 패널이 닫힙니다."
+esc_closes = "Esc 키를 누르면 패널이 닫힙니다."
+record = "녹화 모드"
+display = "디스플레이"
+choose_a_display = "디스플레이 선택"
+this_window = "이 창"
+stop_capturing = "창 선택 해제"
+capture_until_it_closes = "닫힐 때까지 녹화하기"
+stop_detecting = "자동 녹화 설정 해제"
+detect_next_time = "다음부터 자동 녹화하기"
+buffer_length = "버퍼 길이"
+frame_rate = "프레임 속도"
+bitrate_label = "비트레이트"
+bitrate = "{n}Mbps"
+bitrate_now = "현재 {n}"
+codec = "코덱"
+audio_tracks = "오디오 트랙"
+restart_daemon_for_discord = "Discord를 별도 트랙으로 분리하려면 데몬 다시 시작 필요"
+input_overlay = "입력 오버레이"
+off = "끔"
+on = "켬"
+drag_to_move = "드래그해서 옮기세요. 클립에만 나오고 화면에는 보이지 않습니다."
+overlay_theme = "오버레이 테마"
+auto_compress = "자동 압축"
+size_warning = "{secs}초 넘는 클립은 {size}MB에서 화질이 뭉개질 수 있습니다."
+copies_after_game = "압축된 클립은 게임을 종료한 후에 만들어집니다."
+fit_into = "최대 크기"
+megabytes = "{n}MB"
+encode_on = "인코더"
+gpu_or_cpu = "GPU는 더 빠르고 CPU 부하도 적지만 화질이 떨어집니다."
+original = "원본 클립"
+keep = "유지"
+discard = "삭제"
+press_keys = "키를 누르세요"
+no_key = "없음"
+short_and_medium = "짧은/중간 클립"
+after_a_clip = "클립 저장 후"
+start_fresh = "버퍼 비우기"
+keep_buffer = "버퍼 유지"
+next_clip_starts_after_this = "다음 클립은 이전 클립이 끝난 시점부터 시작됩니다."
+clips_can_overlap = "여러 클립에 같은 장면이 들어갈 수 있습니다."
+held_key = "누른 키"
+its_letter = "누른 키의 글자"
+other_keys = "다른 키"
+their_letters = "다른 키의 글자"
+mouse = "마우스"
+record_phrase = "문구 녹음"
+record_a_phrase_to_use = "사용하려면 문구를 녹음하세요."
+record_again = "다시 녹음"
+phrase_kept_short = "{secs}초 길이로 녹음되었습니다. 문구가 길수록 의도치 않은 클립 저장이 줄어듭니다."
+phrase_kept = "{secs}초 길이로 녹음되었습니다."
+cancel = "취소"
+take_ready = "{takes}번 중 {take}번째입니다. 준비하세요."
+take_refused = "방금 녹음은 횟수에서 제외되었습니다: {why}."
+take_speak = "{takes}번 중 {take}번째입니다. 지금 문구를 말하세요."
+phrase_recorded = "녹음되었습니다."
+notifications = "알림"
+keep_out = "영상에서 제외"
+let_in = "영상에 포함"
+notifications_kept_out = "전체 화면 게임 위에 알림이 떠도 영상에는 나오지 않지만, 영상이 잠깐 멈춥니다."
+notifications_let_in = "전체 화면 게임 위에 알림이 뜨면 영상에도 나오고, 영상은 멈추지 않습니다."
+clip_by_voice = "음성으로 클립 저장"
+say_your_phrase = "문구를 말하면 클립이 저장됩니다. 녹화 중에는 Renver가 문구를 인식하기 위해 마이크를 사용합니다."
+experimental = "실험적 기능"
+phrase = "문구"
+strictness = "인식 기준"
+strict = "엄격하게"
+normal = "보통"
+loose = "느슨하게"
+strict_or_loose = "엄격하게 하면 의도치 않은 클립 저장이 줄고, 느슨하게 하면 문구가 더 잘 인식됩니다."
+goes_into = "출력 방식"
+the_picture = "영상에 합성"
+a_file_of_its_own = "별도 파일"
+color_turns_on_custom = "색상을 선택하면 사용자 지정 테마로 바뀝니다. 설정 파일에서는 다른 색상도 지정할 수 있습니다."
+key_cannot_be_used = "이 키는 단축키로 사용할 수 없습니다."
+key_needs_a_modifier = "CTRL, ALT, SUPER 중 하나와 함께 누르거나 기능 키를 사용하세요."
+key_is_save = "{combo} 키는 이미 클립 저장 단축키입니다."
+key_is_overlay = "{combo} 키는 이미 패널 열기 단축키입니다."
+key_is_record = "{combo} 키는 이미 녹화 시작/중지 단축키입니다."
+key_is_short = "{combo} 키는 이미 짧은 클립 단축키입니다."
+key_is_medium = "{combo} 키는 이미 중간 클립 단축키입니다."
+key_is_screenshot = "{combo} 키는 이미 스크린샷 단축키입니다."
