@@ -15,8 +15,8 @@
 # - The input overlay is "عرض المفاتيح", by what it does. The panel is the "لوحة".
 # - The picked window: "إلغاء اختيار النافذة" lets it go and promises nothing for
 #   later. "تسجيلها كلما فُتحت" records it each time that it opens. "تعطيل" ends
-#   only that setting, not a recording that runs. The notes put "نافذة" before the
-#   name of a window, so one without a name is only "بلا اسم".
+#   only that setting, not a recording that runs. The notes put the name of a
+#   window after a colon, so that a Latin title and "نافذة بلا اسم" both read right.
 # - To compress is "ضغط", which also means to press a key, so the texts name the
 #   clips beside it.
 # - The voice phrase is the "عبارة". Strict and loose are a low and a high
@@ -103,7 +103,7 @@ display = "الشاشة"
 choose_a_display = "اختر شاشة"
 built_in_screen = "الشاشة المدمجة"
 this_window = "هذه النافذة"
-unnamed_window = "بلا اسم"
+unnamed_window = "نافذة بلا اسم"
 stop_capturing = "إلغاء اختيار النافذة"
 capture_until_it_closes = "تسجيلها حتى إغلاقها"
 stop_detecting = "تعطيل تسجيلها التلقائي"
@@ -156,10 +156,10 @@ refused_short = "لم تُحتسب المرة السابقة: كانت قصير�
 refused_quiet = "لم تُحتسب المرة السابقة: لم يكن فيها صوت أعلى من ضوضاء المكان."
 refused_length = "لم تُحتسب المرة السابقة: دامت العبارة {secs} ث، ويجب أن تدوم من {least} إلى {most} ث."
 refused_unlike = "لم تُحتسب المرة السابقة: دامت {secs} ث، والمرة الأولى {first} ث. قل عبارتك بالطريقة نفسها كل مرة."
-refused_unlike_again = "لم تُحتسب المرة السابقة: دامت {secs} ث مجددًا، والمرة الأولى {first} ث، لذا تبدأ كل المرات من جديد."
-refused_few = "لم تُحتسب المرة السابقة: تحتاج العبارة إلى مرتين على الأقل، لذا تبدأ كل المرات من جديد."
-refused_uneven = "لم تُحتسب المرة السابقة: دامت إحدى المرات {shortest} ث وأخرى {longest} ث، لذا تبدأ كل المرات من جديد."
-refused_twice = "لم تُحتسب المرة السابقة: مدة إحدى المرات تزيد على ضعف مدة غيرها، لذا تبدأ كل المرات من جديد."
+refused_unlike_again = "لم تُحتسب المرة السابقة: دامت {secs} ث مجددًا، والمرة الأولى {first} ث، لذا أعد كل المرات من البداية."
+refused_few = "لم تُحتسب المرة السابقة: تحتاج العبارة إلى مرتين على الأقل، لذا أعد كل المرات من البداية."
+refused_uneven = "لم تُحتسب المرة السابقة: دامت إحدى المرات {shortest} ث وأخرى {longest} ث، لذا أعد كل المرات من البداية."
+refused_twice = "لم تُحتسب المرة السابقة: مدة إحدى المرات تزيد على ضعف مدة غيرها، لذا أعد كل المرات من البداية."
 take_speak = "المرة {take} من {takes}. قل عبارتك الآن."
 phrase_recorded = "تم تسجيل عبارتك."
 notifications = "الإشعارات"
@@ -197,27 +197,27 @@ status_cannot = "تعذّر التسجيل: {why}"
 key_taken = "الاختصار {combo} غير مفعّل: إعدادات {desktop} تستخدمه بالفعل"
 key_refused = "الاختصار {combo} غير مفعّل، وردّ {desktop}: {reason}"
 key_sway = "أضف إلى إعدادات Sway: {line}"
-key_manual = "اربط {combo} بهذا الأمر في اختصارات سطح المكتب: {command}"
+key_manual = "اربط {combo} بهذا الأمر في اختصارات النظام: {command}"
 key_used = "الاختصار {combo} مستخدم في برنامج آخر"
 said_saving = "جارٍ حفظ المقطع"
 said_saved = "تم الحفظ: {path}"
-said_saved_still = "تم الحفظ: {name}. صورة اللعبة متجمدة. اضبط اللعبة على وضع النافذة بلا حدود كي يتمكن Renver من تسجيلها."
+said_saved_still = "تم الحفظ: {name}. لم يصل من اللعبة سوى صورة ثابتة. اضبط اللعبة على وضع النافذة بلا\u00A0حدود كي يتمكن Renver من تسجيلها."
 said_applied = "تم تطبيق الإعدادات"
 said_applied_except_restart = "تم تطبيق الإعدادات، عدا ما يعيد بدء التسجيل"
 said_applied_restarted = "تم تطبيق الإعدادات، وبدأ التسجيل من جديد بمخزن مؤقت فارغ"
 said_applied_stopped = "تم تطبيق الإعدادات، وتوقف التسجيل حتى تشغّل لعبة"
 said_applied_except_restart_or_stop = "تم تطبيق الإعدادات، عدا ما يعيد بدء التسجيل أو يوقفه"
 said_applied_except_stop = "تم تطبيق الإعدادات، عدا ما يوقف التسجيل"
-said_capturing = "يتم تسجيل نافذة {name} حتى إغلاقها"
-said_released = "تم إلغاء اختيار نافذة {name}"
-said_remembered = "سيتم تسجيل نافذة {name} تلقائيًا كلما فُتحت"
-said_forgotten = "تم تعطيل التسجيل التلقائي لنافذة {name}"
+said_capturing = "يتم تسجيل النافذة حتى إغلاقها: {name}"
+said_released = "تم إلغاء اختيار النافذة: {name}"
+said_remembered = "سيتم تسجيل النافذة تلقائيًا كلما فُتحت: {name}"
+said_forgotten = "تم تعطيل التسجيل التلقائي للنافذة: {name}"
 said_no_window = "لم تكن هناك نافذة مختارة"
 said_copies_none = "لم تبقَ مقاطع لإلغاء ضغطها"
-said_copies_cancelled = { zero = "لم يُلغَ ضغط أي مقطع", one = "تم إلغاء ضغط مقطع واحد، والمقطع باقٍ", two = "تم إلغاء ضغط مقطعين، والمقطعان باقيان", few = "تم إلغاء ضغط {n} مقاطع، والمقاطع باقية", many = "تم إلغاء ضغط {n} مقطعًا، والمقاطع باقية", other = "تم إلغاء ضغط {n} مقطع، والمقاطع باقية" }
+said_copies_cancelled = { zero = "لم يُلغَ ضغط أي مقطع", one = "تم إلغاء ضغط مقطع واحد دون حذفه", two = "تم إلغاء ضغط مقطعين دون حذفهما", few = "تم إلغاء ضغط {n} مقاطع دون حذفها", many = "تم إلغاء ضغط {n} مقطعًا دون حذفها", other = "تم إلغاء ضغط {n} مقطع دون حذفها" }
 said_film_to = "التسجيل اليدوي جارٍ: {path}"
 said_film_stopped = "تم إيقاف التسجيل اليدوي، وجارٍ حفظه"
 said_film_started = "بدأ التسجيل اليدوي"
-said_small_copy = "تم حفظ النسخة: {path} ({size} ميغابايت)"
-said_small_copy_kept = "تم حفظ النسخة، وبقي الأصل لتعذّر قراءة أجزاء منه: {path} ({size} ميغابايت)"
-said_small_copy_deleted = "تم حفظ النسخة وحذف المقطع الأصلي: {path} ({size} ميغابايت)"
+said_small_copy = "تم حفظ النسخة المضغوطة: {path} ({size} ميغابايت)"
+said_small_copy_kept = "تم إبقاء المقطع الأصلي لتعذّر قراءة أجزاء منه. النسخة: {path} ({size} ميغابايت)"
+said_small_copy_deleted = "تم حذف المقطع الأصلي. النسخة: {path} ({size} ميغابايت)"
