@@ -90,8 +90,9 @@ for weight in Regular SemiBold; do
     cut_font "$font" "NotoSansArabic-$weight.ttf" --unicodes=U+0600-06FF,U+200C-200F --layout-features='*'
 done
 
-# Noto Sans CJK has no semi-bold, so its medium stands for that one.
-for weight in Regular Medium; do
+# Noto Sans CJK has no semi-bold, and beside Archivo's semi-bold its medium
+# looks light, so its bold stands for that one.
+for weight in Regular Bold; do
     for language in "08 sc SC" "06 jp JP" "07 kr KR"; do
         set -- $language
         font=$(take "${1}_NotoSansCJK$2.zip" "NotoSansCJK$2-$weight.otf")

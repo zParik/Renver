@@ -117,18 +117,18 @@ impl Family {
     }
 
     /// The font that stands for `face`. Noto Sans CJK has no semi-bold, so
-    /// its medium stands for that one.
+    /// its bold stands for that one: its medium looks light beside Archivo.
     pub fn bytes(self, face: Face) -> &'static [u8] {
         let regular = face == Face::Regular;
         match self {
             Self::Cyrillic if regular => include_bytes!("../../assets/NotoSans-Cyrillic-Regular.ttf"),
             Self::Cyrillic => include_bytes!("../../assets/NotoSans-Cyrillic-SemiBold.ttf"),
             Self::Chinese if regular => include_bytes!("../../assets/NotoSansSC-Regular.otf"),
-            Self::Chinese => include_bytes!("../../assets/NotoSansSC-Medium.otf"),
+            Self::Chinese => include_bytes!("../../assets/NotoSansSC-Bold.otf"),
             Self::Japanese if regular => include_bytes!("../../assets/NotoSansJP-Regular.otf"),
-            Self::Japanese => include_bytes!("../../assets/NotoSansJP-Medium.otf"),
+            Self::Japanese => include_bytes!("../../assets/NotoSansJP-Bold.otf"),
             Self::Korean if regular => include_bytes!("../../assets/NotoSansKR-Regular.otf"),
-            Self::Korean => include_bytes!("../../assets/NotoSansKR-Medium.otf"),
+            Self::Korean => include_bytes!("../../assets/NotoSansKR-Bold.otf"),
             Self::Arabic if regular => include_bytes!("../../assets/NotoSansArabic-Regular.ttf"),
             Self::Arabic => include_bytes!("../../assets/NotoSansArabic-SemiBold.ttf"),
         }
