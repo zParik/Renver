@@ -8,8 +8,9 @@ repository.workspace = true
 
 [dependencies]
 fontdue = "0.9.5"
-# Joins the letters of Arabic.
-harfrust = "0.16"
+# Joins the letters of Arabic. `libm` in place of its default `std` leaves out
+# code for cutting fonts down.
+harfrust = { version = "0.16", default-features = false, features = ["libm"] }
 libc = "0.2.192"
 # Only for the list of inputs that the overlay knows. The program in it is for
 # Linux.
