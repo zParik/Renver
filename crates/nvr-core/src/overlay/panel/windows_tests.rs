@@ -391,6 +391,16 @@ fn a_change_of_language_reads_no_font_again() {
 }
 
 #[test]
+fn the_list_of_languages_reads_its_fonts_at_once() {
+    check_the_list_of_languages_reads_its_fonts_at_once(quiet(true));
+}
+
+#[test]
+fn nothing_waits_for_the_fonts_before_the_first_picture() {
+    check_nothing_waits_for_the_fonts_before_the_first_picture(quiet(true));
+}
+
+#[test]
 fn the_letters_follow_the_language() {
     check_the_letters_follow_the_language(quiet);
 }

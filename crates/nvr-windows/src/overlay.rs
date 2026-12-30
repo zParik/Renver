@@ -540,7 +540,10 @@ mod tests {
         let (events, wishes) = mpsc::channel();
         let (sender, news) = mpsc::channel();
         let link = Link { news: sender, window: Arc::default() };
-        (Overlay::new(front, state, [false; Action::COUNT], events, news, link, Arc::default()), wishes)
+        let mut overlay = Overlay::new(front, state, [false; Action::COUNT], events, news, link, Arc::default());
+        // As the window does before it hears anything.
+        overlay.resize(1920.0, 1080.0);
+        (overlay, wishes)
     }
 
     /// The events in words, with an answer to each change.

@@ -1212,6 +1212,40 @@ pub(super) fn check_a_change_of_language_reads_no_font_again(quiet: fn(bool) -> 
     }
 }
 
+/// Every language's own name stands in the list of languages, so its first
+/// opening reads a font for each writing system that has none yet.
+pub(super) fn check_the_list_of_languages_reads_its_fonts_at_once(daemon: Daemon) {
+    let mut panel = over(daemon, Lang::En);
+    panel.fonts = Fonts::on_a_shelf_of_their_own().followed_by(Lang::En);
+    panel.rebuild();
+    let before = panel.fonts.places();
+    let families: HashSet<Family> = Lang::ALL.iter().filter_map(|lang| Family::of(*lang)).collect();
+    panel.fonts.gate().hold_until(families.len());
+    click(&mut panel, Control::Languages);
+    let gate = panel.fonts.gate();
+    assert_eq!((gate.most(), gate.gave_up()), (families.len(), false));
+    let read: HashSet<_> = panel.fonts.places().into_iter().filter(|place| !before.contains(place)).map(|(source, _)| source).collect();
+    assert_eq!(read, families.into_iter().map(|family| (Some(family), Face::SemiBold)).collect(), "and no other font");
+}
+
+/// The daemon answers and the window is made while the fonts are read.
+pub(super) fn check_nothing_waits_for_the_fonts_before_the_first_picture(daemon: Daemon) {
+    let mut panel = Panel::with_system(Config::default(), Lang::ZhHans);
+    let fonts = Fonts::on_a_shelf_of_their_own();
+    let gate = fonts.gate();
+    gate.close();
+    panel.fonts = fonts.followed_by(Lang::ZhHans);
+    panel.set_phrase(Spoken::Missing);
+    panel.set_daemon(daemon.clone());
+    panel.set_note("saved", false);
+    assert!(!gate.gave_up(), "something needed a font");
+    gate.open();
+    panel.resize(1920.0, 1080.0);
+    let mut usual = over(daemon, Lang::ZhHans);
+    usual.set_note("saved", false);
+    assert!(panel.scene == usual.scene);
+}
+
 /// Each of the two buttons for a window can stand beside either of the others.
 pub(super) fn check_every_pair_of_buttons_is_judged(config: &Config, panel_in: fn(&'static Texts) -> Panel, quiet: fn(bool) -> Daemon) {
     let pairs: [(&[&str], &str); 2] = [
@@ -1424,11 +1458,12 @@ pub(super) fn check_every_character_has_a_glyph() {
     for lang in Lang::ALL {
         let fonts = Fonts::for_lang(*lang);
         let texts = Texts::of(*lang);
-        let entries = Text::ALL.iter().flat_map(|text| texts.forms(*text).into_iter().map(|form| (text.name(), form)));
+        let entries = Text::ALL.iter().flat_map(|text| texts.forms(*text).into_iter().map(|form| (text.name().to_string(), form)));
         // The list of languages shows each name, whatever the panel speaks.
-        for (entry, shown) in entries.chain([("own_name", lang.own_name())]) {
+        let names = Lang::ALL.iter().map(|other| (format!("own_name of {}", other.code()), other.own_name()));
+        for (entry, shown) in entries.chain(names) {
             for character in undrawable(&fonts, shown) {
-                let line = missing_line(lang.code(), entry, character);
+                let line = missing_line(lang.code(), &entry, character);
                 // Two forms of an entry can lack the same one.
                 if !lines.contains(&line) {
                     lines.push(line);

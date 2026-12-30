@@ -1,11 +1,13 @@
 //! Drawing for the settings panel: pills, rings, text and pictures, into a
 //! buffer of 32-bit pixels with premultiplied alpha.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use std::thread::JoinHandle;
 
 use fontdue::{Font, FontSettings, Metrics};
+use ttf_parser::{RawFace, Tag, cmap};
 
 use crate::lang::Lang;
 
@@ -110,32 +112,6 @@ impl Family {
         }
     }
 
-    /// Whether to look for `character`, which Archivo lacks, in the fonts of
-    /// this family. Reading one takes up to 20 milliseconds, so none is read
-    /// that cannot draw the character: the name of a window can hold any sign.
-    /// Only the letters of Han and Hangul are too many to list. Their fonts are
-    /// asked for all of them, and lack the rare ones.
-    fn may_have(self, character: char) -> bool {
-        match self {
-            Self::Cyrillic => matches!(character, '\u{400}'..='\u{45f}'),
-            Self::Chinese => matches!(character, '\u{4e00}'..='\u{9fff}'
-                | '‖' | '※' | '℃' | 'Ⅰ'..='Ⅻ' | '∈' | '∋' | '∝' | '∠' | '∥' | '∧' | '∨' | '∪' | '∮' | '∴'..='∷' | '∽' | '≅' | '≌' | '≮' | '≯' | '⊙' | '⊥' | '⌒'
-                | '①'..='⑩' | '⑴'..='⒛' | '■' | '□' | '▲' | '△' | '◆' | '◇' | '○' | '◎' | '●' | '★' | '☆' | '♀' | '♂' | '\u{3000}'..='〃' | '々' | '〈'..='】' | '〓'..='〗'
-                | '・' | '㈠'..='㈩' | '\u{ff01}'..='\u{ff5e}' | '\u{ffe0}' | '\u{ffe1}' | '\u{ffe3}' | '\u{ffe5}'),
-            Self::Japanese => matches!(character, '\u{4e00}'..='\u{9fff}'
-                | '‖' | '‥' | '※' | '℃' | '\u{212b}' | '⇒' | '⇔' | '∀' | '∃' | '∇' | '∈' | '∋' | '∝' | '∠' | '∧' | '∨' | '∪' | '∬' | '∴' | '∵' | '∽' | '≦' | '≧' | '≪' | '≫'
-                | '⊂' | '⊃' | '⊆' | '⊇' | '⊥' | '⌒' | '■' | '□' | '▲' | '△' | '▼' | '▽' | '◆' | '◇' | '○' | '◎' | '●' | '◯' | '★' | '☆' | '♀' | '♂' | '♪' | '♭' | '♯'
-                | '\u{3000}'..='〃' | '々'..='〕' | '〜' | 'ぁ'..='ん' | '\u{309b}'..='ゞ' | 'ァ'..='ヶ' | '・'..='ヾ' | '\u{ff01}' | '\u{ff03}'..='\u{ff06}'
-                | '\u{ff08}'..='\u{ff0c}' | '\u{ff0e}'..='\u{ff5d}' | '\u{ffe3}' | '\u{ffe5}'),
-            Self::Korean => matches!(character, '\u{ac00}'..='\u{d7a3}'
-                | '‥' | '※' | '℃' | '℉' | '℡' | '\u{212b}' | '↖'..='↙' | '⇒' | '⇔' | '∀' | '∃' | '∇' | '∈' | '∋' | '∝' | '∠' | '∥' | '∧' | '∨' | '∪' | '∬' | '∮' | '∴' | '∵'
-                | '∽' | '≪' | '≫' | '⊂' | '⊃' | '⊆' | '⊇' | '⊙' | '⊥' | '⌒' | '▒' | '■' | '□' | '▣'..='▩' | '▲' | '△' | '▶' | '▷' | '▼' | '▽' | '◀' | '◁' | '◆' | '◇'
-                | '○' | '◎'..='◑' | '★' | '☆' | '☎' | '☏' | '☜' | '☞' | '♀' | '♂' | '♠' | '♡' | '♣'..='♥' | '♧'..='♪' | '♬' | '♭' | '\u{3000}'..='〃' | '〈'..='】'
-                | '〓'..='〕' | 'ㄱ'..='ㅣ' | 'ㅥ'..='ㆎ' | '㈜' | '㉿' | '㏂' | '㏇' | '㏘' | '\u{ff01}'..='\u{ff5e}' | '\u{ffe0}'..='\u{ffe3}' | '\u{ffe5}' | '\u{ffe6}'),
-            Self::Arabic => matches!(character, '\u{600}'..='\u{6ff}' | '\u{200c}'..='\u{200f}'),
-        }
-    }
-
     /// The font that stands for `face`. Noto Sans CJK has no semi-bold, so
     /// its medium stands for that one.
     pub fn bytes(self, face: Face) -> &'static [u8] {
@@ -183,12 +159,41 @@ fn is_wide(character: char) -> bool {
 /// between them. It may beside a wide character, but a sign that closes
 /// something never starts a line, and one that opens something never ends one.
 pub(super) fn may_part(before: char, after: char) -> bool {
-    let held = holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after);
-    (is_wide(before) || is_wide(after)) && !held
+    // Asked first, because it says no to every pair of a Latin text.
+    let wide = is_wide(before) || is_wide(after);
+    wide && !(holds_words(before) || holds_words(after) || "（「『【〈《“‘".contains(before) || "。，、．！？：；）」』】〉》”’…ー".contains(after))
+}
+
+/// Whether `character` is a kana, which only Japanese has.
+fn is_kana(character: char) -> bool {
+    matches!(character, '\u{3040}'..='\u{30ff}')
 }
 
 /// Which font a glyph is from: Archivo for `None`.
 pub type Source = (Option<Family>, Face);
+
+/// The file of `source`.
+fn file(source: Source) -> &'static [u8] {
+    match source {
+        (Some(family), face) => family.bytes(face),
+        (None, Face::Regular) => include_bytes!("../../assets/Archivo-Regular.ttf"),
+        (None, Face::SemiBold) => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
+        (None, Face::Wordmark) => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
+    }
+}
+
+/// The number that the glyph for `character` has in the font of `source`, by
+/// the table of characters in its file. That takes well under a microsecond,
+/// and reading the font up to 25 milliseconds.
+fn listed(source: Source, character: char) -> Option<u16> {
+    // Ends such a table and is no character.
+    if character == '\u{ffff}' {
+        return None;
+    }
+    let table = RawFace::parse(file(source), 0).ok()?.table(Tag::from_bytes(b"cmap"))?;
+    // `Font` takes the last one that has the character, too.
+    cmap::Table::parse(table)?.subtables.into_iter().filter_map(|subtable| subtable.glyph_index(character.into())).last().map(|glyph| glyph.0)
+}
 
 /// One `T` for each font that ships inside the program: a row for Archivo and
 /// for each family, with a place for each face.
@@ -203,7 +208,11 @@ fn place<T>(all: &PerFont<T>, (family, face): Source) -> &T {
 /// megabytes, so all `Fonts` that need it at the same time share it, and it is
 /// freed with the last of them. On Windows the panel opens inside the recorder,
 /// where nothing of it may stay after it closed.
-struct Shelf(PerFont<Mutex<Weak<Font>>>);
+struct Shelf {
+    fonts: PerFont<Mutex<Weak<Font>>>,
+    #[cfg(test)]
+    gate: Gate,
+}
 
 static SHELF: Shelf = Shelf::new();
 
@@ -212,25 +221,99 @@ static SHELF: Shelf = Shelf::new();
 #[cfg(test)]
 static KEPT: Mutex<Vec<Arc<Font>>> = Mutex::new(Vec::new());
 
+/// Where a test holds back the readings of its own shelf, and counts them.
+#[cfg(test)]
+pub(super) struct Gate {
+    state: Mutex<Passing>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(test)]
+struct Passing {
+    /// The readings that are going on, and the most that ever were at once.
+    now: usize,
+    most: usize,
+    /// How many have to be there at once before any of them goes on.
+    wanted: usize,
+    /// They did not come. All go on then, so that the test ends.
+    gave_up: bool,
+}
+
+#[cfg(test)]
+impl Gate {
+    const fn new() -> Self {
+        Self { state: Mutex::new(Passing { now: 0, most: 0, wanted: 0, gave_up: false }), changed: std::sync::Condvar::new() }
+    }
+
+    /// Holds every reading back until `wanted` of them are there at once.
+    /// Counts from new.
+    pub(super) fn hold_until(&self, wanted: usize) {
+        let mut state = self.state.lock().unwrap();
+        (state.most, state.wanted, state.gave_up) = (state.now, wanted, false);
+    }
+
+    /// Holds every reading back until `open`.
+    pub(super) fn close(&self) {
+        self.hold_until(usize::MAX);
+    }
+
+    pub(super) fn open(&self) {
+        self.state.lock().unwrap().wanted = 0;
+        self.changed.notify_all();
+    }
+
+    /// Whether somebody waited for a font that was held back.
+    pub(super) fn gave_up(&self) -> bool {
+        self.state.lock().unwrap().gave_up
+    }
+
+    /// The most readings that went on at once.
+    pub(super) fn most(&self) -> usize {
+        self.state.lock().unwrap().most
+    }
+
+    /// A reading, which goes on until what this gives is dropped.
+    fn pass(&self) -> impl Drop + '_ {
+        struct Reading<'a>(&'a Gate);
+        impl Drop for Reading<'_> {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap().now -= 1;
+                self.0.changed.notify_all();
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        state.now += 1;
+        state.most = state.most.max(state.now);
+        self.changed.notify_all();
+        let (mut state, late) = self.changed.wait_timeout_while(state, std::time::Duration::from_secs(5), |state| state.most < state.wanted).unwrap();
+        if late.timed_out() {
+            (state.wanted, state.gave_up) = (0, true);
+            self.changed.notify_all();
+        }
+        drop(state);
+        Reading(self)
+    }
+}
+
 impl Shelf {
     const fn new() -> Self {
-        Self([const { [const { Mutex::new(Weak::new()) }; 3] }; Family::ALL.len() + 1])
+        Self {
+            fonts: [const { [const { Mutex::new(Weak::new()) }; 3] }; Family::ALL.len() + 1],
+            #[cfg(test)]
+            gate: Gate::new(),
+        }
     }
 
     /// The font of `source`, read if nobody has it now. Who asks while it is
     /// being read waits for it.
     fn font(&self, source: Source) -> Arc<Font> {
-        let mut shared = place(&self.0, source).lock().unwrap();
+        let mut shared = place(&self.fonts, source).lock().unwrap();
         if let Some(font) = shared.upgrade() {
             return font;
         }
-        let bytes: &[u8] = match source {
-            (Some(family), face) => family.bytes(face),
-            (None, Face::Regular) => include_bytes!("../../assets/Archivo-Regular.ttf"),
-            (None, Face::SemiBold) => include_bytes!("../../assets/Archivo-SemiBold.ttf"),
-            (None, Face::Wordmark) => include_bytes!("../../assets/ArchivoSemiCondensed-ExtraBold.ttf"),
-        };
-        let font = Arc::new(Font::from_bytes(bytes, FontSettings::default()).expect("the built-in font is valid"));
+        #[cfg(test)]
+        let _reading = self.gate.pass();
+        let font = Arc::new(Font::from_bytes(file(source), FontSettings::default()).expect("the built-in font is valid"));
         *shared = Arc::downgrade(&font);
         #[cfg(test)]
         if std::ptr::eq(self, &SHELF) {
@@ -238,19 +321,55 @@ impl Shelf {
         }
         font
     }
+
+    /// The font of `source` if somebody has it, without waiting for it.
+    fn at_hand(&self, source: Source) -> Option<Arc<Font>> {
+        place(&self.fonts, source).try_lock().ok()?.upgrade()
+    }
 }
 
 /// The fonts that a `Fonts` has needed so far.
 struct Held {
     shelf: &'static Shelf,
     fonts: PerFont<OnceCell<Arc<Font>>>,
+    /// Those that are being read, each on a thread of its own. A thread that
+    /// nobody waits for any more frees its font when it is done.
+    coming: PerFont<Cell<Option<JoinHandle<Arc<Font>>>>>,
     /// The height of their capital letters as a share of the font size.
     capitals: PerFont<OnceCell<f32>>,
 }
 
 impl Held {
     fn font(&self, source: Source) -> &Font {
-        place(&self.fonts, source).get_or_init(|| self.shelf.font(source))
+        place(&self.fonts, source).get_or_init(|| match place(&self.coming, source).take() {
+            Some(reading) => reading.join().expect("the built-in font is valid"),
+            None => self.shelf.font(source),
+        })
+    }
+
+    /// Begins to read the font of `source` and does not wait for it.
+    fn begin(&self, source: Source) {
+        let (font, coming) = (place(&self.fonts, source), place(&self.coming, source));
+        if font.get().is_some() {
+            return;
+        }
+        if let Some(shared) = self.shelf.at_hand(source) {
+            let _ = font.set(shared);
+            return;
+        }
+        let shelf = self.shelf;
+        // Without a thread the font is read when it is needed.
+        let begin = || std::thread::Builder::new().name("font".to_string()).spawn(move || shelf.font(source)).ok();
+        coming.set(coming.take().or_else(begin));
+    }
+
+    /// The number of the glyph for `character` in the font of `source`, if it
+    /// has one. No font is read for the answer.
+    fn index(&self, source: Source, character: char) -> Option<u16> {
+        match place(&self.fonts, source).get() {
+            Some(font) => Some(font.lookup_glyph_index(character)).filter(|index| *index != 0),
+            None => listed(source, character),
+        }
     }
 
     /// Of Archivo, or of the Cyrillic font. The others have no such letters.
@@ -294,6 +413,9 @@ pub struct Fonts {
     held: Held,
     /// The fonts for what Archivo lacks, in the order in which they are asked.
     others: Vec<Family>,
+    /// The same for a text with kana. It is Japanese whatever the panel speaks,
+    /// so the Japanese font comes before the Chinese one.
+    others_with_kana: Vec<Family>,
     /// Rendered glyphs by font, number and the size asked for.
     pictures: HashMap<(Source, u16, u32), (Metrics, Vec<u8>)>,
 }
@@ -305,8 +427,9 @@ impl Fonts {
     }
 
     /// Archivo, then the font that `lang` is written in, then the others: a
-    /// name of a game can be in any script. The font of the language is read
-    /// here, both of its weights at the same time.
+    /// name of a game can be in any script. Archivo and the font of the
+    /// language are read from here on, every file on a thread of its own. Only
+    /// who needs the width of a text waits for them.
     pub fn for_lang(lang: Lang) -> Self {
         Self::new().speaking(lang)
     }
@@ -323,33 +446,60 @@ impl Fonts {
         Self::on(Box::leak(Box::new(Shelf::new())))
     }
 
+    /// Where the readings for these pass.
+    #[cfg(test)]
+    pub(super) fn gate(&self) -> &'static Gate {
+        &self.held.shelf.gate
+    }
+
     /// Where each font is that these have needed. A font that was freed and
     /// read again is at another place: its shelf holds the old one until then.
     #[cfg(test)]
     pub(super) fn places(&self) -> Vec<(Source, *const Font)> {
         let families = std::iter::once(None).chain(Family::ALL.map(Some));
         let sources = families.flat_map(|family| [Face::Regular, Face::SemiBold, Face::Wordmark].map(|face| (family, face)));
-        sources.filter_map(|source| place(&self.held.fonts, source).get().map(|font| (source, Arc::as_ptr(font)))).collect()
+        let font = |source: Source| {
+            // One that is being read counts, and is waited for.
+            if let Some(reading) = place(&self.held.coming, source).take() {
+                let _ = place(&self.held.fonts, source).set(reading.join().unwrap());
+            }
+            place(&self.held.fonts, source).get()
+        };
+        sources.filter_map(|source| font(source).map(|font| (source, Arc::as_ptr(font)))).collect()
     }
 
     fn on(shelf: &'static Shelf) -> Self {
-        let held = Held { shelf, fonts: Default::default(), capitals: Default::default() };
-        Self { held, others: Vec::new(), pictures: HashMap::new() }
+        let held = Held { shelf, fonts: Default::default(), coming: Default::default(), capitals: Default::default() };
+        Self { held, others: Vec::new(), others_with_kana: Vec::new(), pictures: HashMap::new() }
     }
 
     fn speaking(mut self, lang: Lang) -> Self {
         let own = Family::of(lang);
         self.others = own.into_iter().chain(Family::ALL.into_iter().filter(|family| Some(*family) != own)).collect();
-        if own.is_some() {
-            let (shelf, bold) = (self.held.shelf, (own, Face::SemiBold));
-            let read = std::thread::scope(|scope| {
-                let read = scope.spawn(|| shelf.font(bold));
-                self.held.font((own, Face::Regular));
-                read.join().unwrap()
-            });
-            place(&self.held.fonts, bold).get_or_init(|| read);
+        // Japanese goes to where Chinese is, unless it is before that anyway.
+        let mut with_kana: Vec<Family> = self.others.iter().copied().filter(|family| *family != Family::Japanese).collect();
+        let first = self.others.iter().position(|family| matches!(family, Family::Chinese | Family::Japanese)).unwrap_or_default();
+        with_kana.insert(first, Family::Japanese);
+        self.others_with_kana = with_kana;
+        // The language's own first: they take longest.
+        for source in [(own, Face::Regular), (own, Face::SemiBold), (None, Face::Regular), (None, Face::SemiBold), (None, Face::Wordmark)] {
+            self.held.begin(source);
         }
         self
+    }
+
+    /// Begins to read every font that `texts` need in `face`, all at the same
+    /// time. Their widths would read them one after another.
+    pub fn begin(&self, face: Face, texts: &[&str]) {
+        for text in texts {
+            text.chars().filter_map(|character| self.find(face, character, self.others_for(text))).for_each(|(source, _)| self.held.begin(source));
+        }
+    }
+
+    /// The fonts for what Archivo lacks of `text`, in the order in which they
+    /// are asked.
+    fn others_for(&self, text: &str) -> &[Family] {
+        if text.contains(is_kana) { &self.others_with_kana } else { &self.others }
     }
 
     /// The families beside Archivo that these have needed so far.
@@ -359,20 +509,18 @@ impl Fonts {
         Family::ALL.into_iter().filter(|family| places.iter().any(|(source, _)| source.0 == Some(*family))).collect()
     }
 
-    /// The glyph for `character`: the one of Archivo, or else of the first
-    /// other font that has one.
-    fn find(&self, face: Face, character: char) -> Option<(Source, u16)> {
-        let others = self.others.iter().filter(|family| face != Face::Wordmark && family.may_have(character));
-        std::iter::once(None).chain(others.copied().map(Some)).find_map(|family| {
-            let index = self.held.font((family, face)).lookup_glyph_index(character);
-            (index != 0).then_some(((family, face), index))
-        })
+    /// The glyph for `character`: the one of Archivo, or else of the first of
+    /// `others` that has one. No font is read for the answer.
+    fn find(&self, face: Face, character: char, others: &[Family]) -> Option<(Source, u16)> {
+        let others = others.iter().filter(|_| face != Face::Wordmark);
+        std::iter::once(None).chain(others.copied().map(Some)).find_map(|family| self.held.index((family, face), character).map(|index| ((family, face), index)))
     }
 
     /// The glyph that is drawn for `character` at `size`, and how far it moves
-    /// the pen. A character that no font has is Archivo's box.
-    fn set(&self, face: Face, size: f32, character: char) -> (Source, u16, f32) {
-        let (source, index) = self.find(face, character).unwrap_or(((None, face), 0));
+    /// the pen. A character that neither Archivo nor one of `others` has is
+    /// Archivo's box.
+    fn set(&self, face: Face, size: f32, character: char, others: &[Family]) -> (Source, u16, f32) {
+        let (source, index) = self.find(face, character, others).unwrap_or(((None, face), 0));
         let wider = if matches!(character, ' ' | '\u{a0}') { WIDER_SPACE * size } else { 0.0 };
         (source, index, self.held.font(source).metrics_indexed(index, size * self.held.scale(source)).advance_width + wider)
     }
@@ -380,8 +528,9 @@ impl Fonts {
     /// The glyphs for `text` with the first at `start`, and where they end.
     fn glyphs(&self, face: Face, size: f32, text: &str, start: f32) -> (Vec<Glyph>, f32) {
         let mut pen = start;
+        let others = self.others_for(text);
         let place = |(at, character)| {
-            let (source, index, advance) = self.set(face, size, character);
+            let (source, index, advance) = self.set(face, size, character, others);
             let x = pen;
             pen += advance;
             Glyph { source, index, x, y: 0.0, at }
@@ -399,7 +548,7 @@ impl Fonts {
     /// Whether every character of `text` is in one of these fonts, in both of
     /// the weights that texts are set in.
     pub fn shows(&self, text: &str) -> bool {
-        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character).is_some()))
+        text.chars().all(|character| [Face::Regular, Face::SemiBold].into_iter().all(|face| self.find(face, character, self.others_for(text)).is_some()))
     }
 
     /// Width of `text` set at `size`.
@@ -449,7 +598,8 @@ impl Fonts {
     /// never shows a box for it.
     pub fn wrap(&self, face: Face, size: f32, text: &str, width: f32, lines: usize) -> Vec<String> {
         let text = self.with_held_spaces(face, text);
-        let advance = |character: char| self.set(face, size, character).2;
+        let others = self.others_for(&text);
+        let advance = |character: char| self.set(face, size, character, others).2;
         let add = |start: f32, text: &str| text.chars().fold(start, |sum, character| sum + advance(character));
         let mut out: Vec<String> = Vec::new();
         // Width of the last line, added to as the line grows.
@@ -922,33 +1072,34 @@ mod tests {
         assert_eq!(fonts.read(), [Family::Cyrillic, Family::Korean]);
     }
 
+    /// Every font that ships inside the program.
+    fn every_source() -> impl Iterator<Item = Source> {
+        let others = Family::ALL.into_iter().flat_map(|family| [Face::Regular, Face::SemiBold].map(|face| (Some(family), face)));
+        [Face::Regular, Face::SemiBold, Face::Wordmark].map(|face| (None, face)).into_iter().chain(others)
+    }
+
     #[test]
     fn a_font_is_asked_for_every_character_that_it_has() {
-        for family in Family::ALL {
-            for face in [Face::Regular, Face::SemiBold] {
-                let archivo = SHELF.font((None, face));
-                let passed: Vec<char> = SHELF.font((Some(family), face)).chars().keys().copied().filter(|character| !archivo.has_glyph(*character) && !family.may_have(*character)).collect();
-                assert!(passed.is_empty(), "{family:?} {face:?}: {passed:?}");
-            }
+        for source in every_source() {
+            // By the same number, too.
+            let passed: Vec<char> = SHELF.font(source).chars().iter().filter(|(character, index)| listed(source, **character) != Some(index.get())).map(|(character, _)| *character).collect();
+            assert!(passed.is_empty(), "{source:?}: {passed:?}");
         }
     }
 
     #[test]
     fn no_font_is_asked_for_a_sign_that_it_lacks() {
-        for family in Family::ALL {
-            // The letters that are too many to list.
-            let letters = match family {
-                Family::Chinese | Family::Japanese => '\u{4e00}'..='\u{9fff}',
-                Family::Korean => '\u{ac00}'..='\u{d7a3}',
-                Family::Cyrillic | Family::Arabic => '\0'..='\0',
-            };
-            let asked: Vec<char> = ('\u{1}'..=char::MAX).filter(|character| family.may_have(*character) && !letters.contains(character)).collect();
-            for face in [Face::Regular, Face::SemiBold] {
-                let font = SHELF.font((Some(family), face));
-                let lacked: Vec<&char> = asked.iter().filter(|character| !font.has_glyph(**character)).collect();
-                assert!(lacked.is_empty(), "{family:?} {face:?}: {lacked:?}");
+        // All of Unicode for every file, which takes a while for one after
+        // another.
+        std::thread::scope(|scope| {
+            for source in every_source() {
+                scope.spawn(move || {
+                    let font = SHELF.font(source);
+                    let lacked: Vec<char> = ('\0'..=char::MAX).filter(|character| listed(source, *character).is_some() && !font.has_glyph(*character)).collect();
+                    assert!(lacked.is_empty(), "{source:?}: {lacked:?}");
+                });
             }
-        }
+        });
     }
 
     #[test]
@@ -991,7 +1142,7 @@ mod tests {
     fn a_font_is_shared_while_it_is_used_and_then_freed() {
         // A shelf of its own: no other test has its fonts, and it keeps none.
         static OWN: Shelf = Shelf::new();
-        let alive = || OWN.0.iter().flatten().filter(|shared| shared.lock().unwrap().strong_count() > 0).count();
+        let alive = || OWN.fonts.iter().flatten().filter(|shared| shared.lock().unwrap().strong_count() > 0).count();
         // Letters for every font: 込 is not in the Chinese one.
         let use_all = |fonts: &Fonts| {
             fonts.width(Face::Wordmark, 14.0, "Renver");
@@ -999,7 +1150,8 @@ mod tests {
         };
         assert_eq!(alive(), 0);
         let one = Fonts::on(&OWN).speaking(Lang::Ja);
-        assert_eq!(alive(), 2, "both weights of its own");
+        assert_eq!(one.places().len(), 5);
+        assert_eq!(alive(), 5, "both weights of its own, and Archivo");
         let widths = use_all(&one);
         assert_eq!(alive(), 13, "every file");
         let two = Fonts::on(&OWN).speaking(Lang::Ja);
@@ -1011,6 +1163,86 @@ mod tests {
         assert_eq!(alive(), 0);
         assert_eq!(use_all(&Fonts::on(&OWN).speaking(Lang::Ja)), widths, "read again");
         assert_eq!(alive(), 0);
+    }
+
+    #[test]
+    fn the_fonts_of_a_language_are_read_beside_the_rest() {
+        static OWN: Shelf = Shelf::new();
+        OWN.gate.close();
+        let fonts = Fonts::on(&OWN).speaking(Lang::ZhHans);
+        assert!(!OWN.gate.gave_up(), "they are there before their files are read");
+        let text = "保存 clip";
+        let first = std::thread::spawn(move || fonts.width(Face::Regular, 14.0, text));
+        assert!(!first.is_finished(), "the first width waits");
+        OWN.gate.open();
+        // The same number as from the files themselves.
+        let read = |bytes: &'static [u8]| Font::from_bytes(bytes, FontSettings::default()).unwrap();
+        let (archivo, chinese) = (read(include_bytes!("../../assets/Archivo-Regular.ttf")), read(Family::Chinese.bytes(Face::Regular)));
+        let of = |character: char| if archivo.has_glyph(character) { &archivo } else { &chinese };
+        let expected = text.chars().fold(0.0, |sum: f32, character| sum + (of(character).metrics(character, 14.0).advance_width + if character == ' ' { WIDER_SPACE * 14.0 } else { 0.0 }));
+        assert_eq!(first.join().unwrap(), expected);
+        assert!(!OWN.gate.gave_up());
+    }
+
+    #[test]
+    fn the_fonts_of_the_first_frame_are_read_at_once() {
+        // Archivo, and both weights of what the language needs beside it.
+        for (lang, files) in [(Lang::En, 3), (Lang::ZhHans, 5)] {
+            let fonts = Fonts::on_a_shelf_of_their_own();
+            fonts.gate().hold_until(files);
+            let fonts = fonts.followed_by(lang);
+            assert_eq!(fonts.places().len(), files, "{lang:?}");
+            assert_eq!((fonts.gate().most(), fonts.gate().gave_up()), (files, false), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn a_font_whose_user_goes_while_it_is_read_is_freed() {
+        static OWN: Shelf = Shelf::new();
+        OWN.gate.close();
+        let fonts = Fonts::on(&OWN).speaking(Lang::Ja);
+        drop(fonts);
+        assert!(!OWN.gate.gave_up(), "closing the panel does not wait for them");
+        OWN.gate.open();
+        let start = std::time::Instant::now();
+        let alive = || OWN.fonts.iter().flatten().any(|shared| shared.lock().unwrap().strong_count() > 0);
+        while OWN.gate.state.lock().unwrap().now > 0 || alive() {
+            assert!(start.elapsed().as_secs() < 5, "something keeps a font");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_text_with_kana_is_set_in_the_japanese_font() {
+        let families = |fonts: &Fonts, text: &str| fonts.row(Face::Regular, 14.0, text).glyphs.iter().filter_map(|glyph| glyph.source.0).collect::<Vec<_>>();
+        for (lang, read) in [(Lang::En, vec![Family::Japanese]), (Lang::ZhHans, vec![Family::Chinese, Family::Japanese])] {
+            let fonts = Fonts::for_lang(lang);
+            assert_eq!(families(&fonts, "ペルソナ5 伝説"), [Family::Japanese; 6], "{lang:?}");
+            // The Chinese one is there for the language alone.
+            assert_eq!(fonts.read(), read, "{lang:?}");
+            assert_eq!(families(&fonts, "传说"), [Family::Chinese; 2], "{lang:?}: no kana");
+        }
+        // 传 is not in the Japanese font.
+        assert_eq!(families(&Fonts::for_lang(Lang::Ja), "传说人"), [Family::Chinese, Family::Chinese, Family::Japanese]);
+        assert_eq!(families(&Fonts::for_lang(Lang::Ko), "한 の 人"), [Family::Korean, Family::Japanese, Family::Japanese]);
+    }
+
+    #[test]
+    fn no_font_is_read_for_a_letter_that_it_lacks() {
+        // Letters of Traditional Chinese that neither the Chinese nor the
+        // Japanese font has, and a syllable that the Korean one lacks.
+        let fonts = Fonts::for_lang(Lang::En);
+        for text in ["妳嗎", "똠"] {
+            assert!(fonts.row(Face::Regular, 14.0, text).width > 0.0);
+            assert!(!fonts.shows(text));
+            assert_eq!(fonts.read(), [], "{text}");
+        }
+        // Only the Japanese one has the first, and only the Chinese one the
+        // second.
+        fonts.row(Face::Regular, 14.0, "込");
+        assert_eq!(fonts.read(), [Family::Japanese]);
+        fonts.row(Face::Regular, 14.0, "说");
+        assert_eq!(fonts.read(), [Family::Chinese, Family::Japanese]);
     }
 
     #[test]
@@ -1243,7 +1475,10 @@ mod tests {
         for (lang, text) in [(Lang::Ru, "Сохранить"), (Lang::ZhHans, "保存剪辑"), (Lang::Ja, "クリップを保存"), (Lang::Ko, "클립 저장"), (Lang::Ar, "حفظ")] {
             let start = std::time::Instant::now();
             let fonts = Fonts::on(&OWN).speaking(lang);
-            fonts.row(Face::Regular, 14.0, text);
+            // The first frame has texts in both.
+            for face in [Face::Regular, Face::SemiBold] {
+                fonts.width(face, 14.0, text);
+            }
             eprintln!("{:?}: {:.1} ms", Family::of(lang).unwrap(), start.elapsed().as_secs_f32() * 1000.0);
         }
     }

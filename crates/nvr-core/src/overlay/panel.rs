@@ -913,11 +913,12 @@ impl Panel {
     }
 
     /// A panel on a system whose language is `system`, which it speaks unless
-    /// the settings name another.
+    /// the settings name another. Its fonts are read from here on, and `resize`
+    /// is the first to wait for them.
     pub fn with_system(config: Config, system: Lang) -> Self {
         let asked = lang::chosen(&config.language, system);
         let texts = Texts::of(asked);
-        let mut panel = Self {
+        Self {
             // A file that cannot be used is told of by the daemon.
             layout: config.layout().unwrap_or_else(|_| Layout::built_in()),
             applied: config.clone(),
@@ -941,9 +942,7 @@ impl Panel {
             note: None,
             stale: true,
             painted: None,
-        };
-        panel.rebuild();
-        panel
+        }
     }
 
     /// True once since the picture last changed.
@@ -956,9 +955,12 @@ impl Panel {
         self.capture.is_some()
     }
 
+    /// Tells the panel its surface. The first time also builds the picture,
+    /// which waits for the fonts.
     pub fn resize(&mut self, width: f32, height: f32) {
         self.surface = (width, height);
         self.stale = true;
+        self.rebuild();
     }
 
     /// Says what there is of the phrase that saves a clip.
@@ -1397,6 +1399,11 @@ impl Panel {
             self.asked = asked;
             self.speak(Texts::of(asked))
         });
+        // Nothing is seen before the panel has a surface. Until then the fonts
+        // are read, and whoever opens the panel goes on meanwhile.
+        if self.surface == (0.0, 0.0) {
+            return;
+        }
         let scene = self.compose();
         // The new fonts have taken over what both need, so that only the rest is
         // freed.
@@ -1660,6 +1667,7 @@ impl Panel {
             return;
         }
         let labels: Vec<&str> = std::iter::once(sketch.texts.get(Text::SystemLanguage)).chain(Lang::ALL.iter().map(|lang| lang.own_name())).collect();
+        self.fonts.begin(Face::SemiBold, &labels);
         let width = labels.iter().map(|label| self.fonts.width(Face::SemiBold, 14.0, label) + 40.0).fold(0.0, f32::max);
         let chosen = Self::language_row(&self.config);
         let rows = labels.iter().enumerate().map(|(row, label)| (Control::Language(row), *label, if chosen == Some(row) { Mark::On } else { Mark::Off }));
@@ -3994,6 +4002,16 @@ mod tests {
     #[test]
     fn a_change_of_language_reads_no_font_again() {
         check_a_change_of_language_reads_no_font_again(quiet);
+    }
+
+    #[test]
+    fn the_list_of_languages_reads_its_fonts_at_once() {
+        check_the_list_of_languages_reads_its_fonts_at_once(quiet(true));
+    }
+
+    #[test]
+    fn nothing_waits_for_the_fonts_before_the_first_picture() {
+        check_nothing_waits_for_the_fonts_before_the_first_picture(quiet(true));
     }
 
     #[test]
