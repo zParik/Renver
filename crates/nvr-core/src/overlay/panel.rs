@@ -2415,9 +2415,10 @@ impl Panel {
 
     /// The way that the left or the right arrow goes along the focused stop:
     /// back (-1) or on (1). In a language that runs from the right, what comes
-    /// next is on the left. The small screen is not turned round.
+    /// next is on the left. The small screen and a row of colours are not turned
+    /// inside, and there both arrows go where they point.
     fn way(&self, key: Key) -> i32 {
-        let turned = self.lang().rtl() && self.focus != Some(Stop::Position);
+        let turned = self.lang().rtl() && !matches!(self.focus, Some(Stop::Position | Stop::Color(_)));
         if (key == Key::Right) != turned { 1 } else { -1 }
     }
 
@@ -4114,6 +4115,11 @@ mod tests {
     #[test]
     fn the_arrows_go_where_they_point_in_a_panel_from_the_right() {
         check_the_arrows_from_the_right(panel_in);
+    }
+
+    #[test]
+    fn the_arrows_go_where_they_point_on_a_row_of_colours_that_is_not_turned() {
+        check_the_arrows_on_a_row_of_colours(panel_in);
     }
 
     #[test]

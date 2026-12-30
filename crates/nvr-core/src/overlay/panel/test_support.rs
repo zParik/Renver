@@ -1844,6 +1844,36 @@ pub(super) fn check_the_arrows_from_the_right(panel_in: fn(&'static Texts) -> Pa
     }
 }
 
+/// A row of colours is not turned inside, so Left and Right go where they point
+/// on it in either panel.
+pub(super) fn check_the_arrows_on_a_row_of_colours(panel_in: fn(&'static Texts) -> Panel) {
+    let start = PALETTE[4];
+    let mut panels = both_ways(panel_in, |panel| {
+        panel.more = true;
+        panel.config.input_overlay_color_held = start;
+        panel.focus = Some(Stop::Color(Shade::Held));
+    });
+    let swatch = |panel: &Panel, color: Color| panel.scene.hit_of(Control::Color(Shade::Held, color)).unwrap();
+    // The one swatch of the row with the ring around it.
+    let ringed = |panel: &Panel| {
+        let found: Vec<Color> = PALETTE.into_iter().filter(|color| panel.scene.items.contains(&Item::Ring { rect: swatch(panel, *color).grown(4.0), thickness: 2.0, color: WHITE })).collect();
+        let [color] = found[..] else { panic!("{found:?}") };
+        color
+    };
+    for (key, wanted) in [(Key::Left, PALETTE[3]), (Key::Left, PALETTE[2]), (Key::Right, PALETTE[3]), (Key::Right, start), (Key::Right, PALETTE[5])] {
+        for panel in &mut panels {
+            let lang = panel.lang();
+            let from = swatch(panel, ringed(panel)).x;
+            strike(panel, key);
+            let color = ringed(panel);
+            let gone = swatch(panel, color).x - from;
+            // To the next swatch on that side, and over none.
+            assert_near(gone, if key == Key::Left { -(SWATCH + 12.0) } else { SWATCH + 12.0 }, &format!("{lang:?}, {key:?}"));
+            assert_eq!((color, panel.config.input_overlay_color_held), (wanted, wanted), "{lang:?}, {key:?}");
+        }
+    }
+}
+
 /// Where the parts of a picture stand from the left edge of `block`, which has
 /// to be the same in both panels.
 fn inside(panel: &Panel, block: Rect) -> Vec<(f32, f32)> {

@@ -431,6 +431,11 @@ fn the_arrows_go_where_they_point_in_a_panel_from_the_right() {
 }
 
 #[test]
+fn the_arrows_go_where_they_point_on_a_row_of_colours_that_is_not_turned() {
+    check_the_arrows_on_a_row_of_colours(panel_in);
+}
+
+#[test]
 fn the_sample_keys_and_the_small_screen_keep_their_inside() {
     check_what_keeps_its_inside(panel_in);
 }
