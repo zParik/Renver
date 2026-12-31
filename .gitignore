@@ -31,3 +31,4 @@ rustc-ice-*.txt
 !AI_GUIDELINES.md
 !AGENTS.md
 !.github/pull_request_template.md
+/dist
