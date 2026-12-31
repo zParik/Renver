@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use nvr_core::compress::cut::Mute;
 use nvr_core::compress::preview::{COLUMNS, HEIGHT, PER_SEC, PICTURES, WIDTH};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -10,10 +11,13 @@ pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 /// Height of the frames and of the curve, before the scale of the screen.
 const FRAMES: f32 = 60.0;
 const CURVE: f32 = 52.0;
+/// Height of the curve of a single track.
+const LANE: f32 = 30.0;
 /// About how wide a frame is.
 const FRAME: f32 = 107.0;
 const PINK: Rgba8Pixel = Rgba8Pixel { r: 0xff, g: 0x2e, b: 0x88, a: 0xff };
 const GREY: Rgba8Pixel = Rgba8Pixel { r: 0x6a, g: 0x6a, b: 0x73, a: 0xff };
+const PALE: Rgba8Pixel = Rgba8Pixel { r: 0xda, g: 0xda, b: 0xde, a: 0xff };
 /// A track that is off still shows a little, so that the curve stays of use.
 const OFF: f32 = 0.35;
 
@@ -88,19 +92,37 @@ pub fn frames(view: View, secs: f64, sheet: &Pixels, closer: &HashMap<u32, Pixel
 }
 
 /// The curve in grey, and in pink for the part that is kept.
-pub fn curves(view: View, loudness: &[Vec<u8>], volumes: &[f32]) -> [Image; 2] {
-    let (width, height) = ((view.width * view.scale).max(1.0) as u32, (CURVE * view.scale) as u32);
+pub fn curves(view: View, loudness: &[Vec<u8>], volumes: &[f32], mutes: &[Mute]) -> [Image; 2] {
+    let level = |at: f64| (0..loudness.len().min(volumes.len())).map(|track| level(loudness, volumes, mutes, track, at)).fold(0.0, f32::max);
+    draw(view, CURVE, level, [GREY, PINK])
+}
+
+/// The curve of one track.
+pub fn lane(view: View, loudness: &[Vec<u8>], volumes: &[f32], mutes: &[Mute], track: usize) -> Image {
+    let [picture] = draw(view, LANE, |at| level(loudness, volumes, mutes, track, at), [PALE]);
+    picture
+}
+
+/// How high a track is in the curve at a moment, from 0 to 100.
+fn level(loudness: &[Vec<u8>], volumes: &[f32], mutes: &[Mute], track: usize, at: f64) -> f32 {
+    if mutes.iter().any(|mute| mute.track == track && (mute.from..=mute.to).contains(&at)) {
+        return 0.0;
+    }
+    let loud = loudness[track].get((at * PER_SEC as f64) as usize).copied().unwrap_or(0);
+    loud as f32 * (OFF + (1.0 - OFF) * volumes[track])
+}
+
+fn draw<const N: usize>(view: View, tall: f32, level: impl Fn(f64) -> f32, colors: [Rgba8Pixel; N]) -> [Image; N] {
+    let (width, height) = ((view.width * view.scale).max(1.0) as u32, (tall * view.scale) as u32);
     let mut bars = Vec::new();
     let (step, thick) = ((4.0 * view.scale).max(2.0), (2.5 * view.scale).max(1.0) as u32);
     let mut x = 0.0;
     while x < width as f32 {
         let at = view.from + (x / width as f32) as f64 * (view.to - view.from);
-        let place = (at * PER_SEC as f64) as usize;
-        let level = loudness.iter().zip(volumes).map(|(track, volume)| track.get(place).copied().unwrap_or(0) as f32 * (OFF + (1.0 - OFF) * volume)).fold(0.0, f32::max);
-        bars.push((x as u32, ((level / 100.0 * (CURVE - 10.0)).max(2.0) * view.scale) as u32));
+        bars.push((x as u32, ((level(at) / 100.0 * (tall - 10.0)).max(2.0) * view.scale) as u32));
         x += step;
     }
-    [GREY, PINK].map(|color| {
+    colors.map(|color| {
         let mut picture = Pixels::new(width, height);
         let pixels = picture.make_mut_slice();
         for &(x, tall) in &bars {
@@ -152,9 +174,17 @@ mod tests {
         let size = frames(view, 300.0, &sheet, &HashMap::new()).size();
         assert_eq!((size.width, size.height), (1284, 90));
         for loudness in [vec![], vec![vec![100, 0]]] {
-            let [grey, pink] = curves(view, &loudness, &[1.0]);
+            let [grey, pink] = curves(view, &loudness, &[1.0], &[]);
             assert_eq!((grey.size().width, pink.size().height), (1284, 78));
         }
+    }
+
+    #[test]
+    fn a_track_is_flat_where_it_is_muted() {
+        let (loudness, mutes) = ([vec![80; 100], vec![60; 100]], [Mute { track: 0, from: 1.0, to: 2.0 }]);
+        let at = |track, at| level(&loudness, &[1.0, 1.0], &mutes, track, at);
+        assert_eq!([at(0, 0.5), at(0, 1.5), at(1, 1.5)], [80.0, 0.0, 60.0]);
+        assert_eq!(lane(VIEW, &loudness, &[1.0, 1.0], &mutes, 0).size().height, 30);
     }
 
     #[test]

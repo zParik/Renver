@@ -2,6 +2,7 @@
 
 import { Look, Label, Pill, Icon, Quiet, Volume, Check } from "parts.slint";
 import { Frame, Spot } from "frame.slint";
+import { Lane, Hush } from "lane.slint";
 
 export struct Track { name: string, volume: float }
 // A time under the strip, and how far along it is, from 0 to 1.
@@ -38,6 +39,10 @@ export component Strip inherits Rectangle {
     }
     public function zoom() {
         if zoomed { look(0, secs); } else { look(from - max(3, (to - from) * 0.35), to + max(3, (to - from) * 0.35)); }
+    }
+
+    public function wheel(x: length, by: length) {
+        look(time(x) - (time(x) - view-from) * (by > 0px ? 0.8 : 1.25), time(x) + (view-to - time(x)) * (by > 0px ? 0.8 : 1.25));
     }
 
     // What the mouse holds: 1 the start, 2 the end, 3 the box, 4 the place.
@@ -131,7 +136,7 @@ export component Strip inherits Rectangle {
         }
         scroll-event(event) => {
             if held != 0 || event.delta-y == 0px { return accept; }
-            look(time(self.mouse-x) - (time(self.mouse-x) - view-from) * (event.delta-y > 0px ? 0.8 : 1.25), time(self.mouse-x) + (view-to - time(self.mouse-x)) * (event.delta-y > 0px ? 0.8 : 1.25));
+            wheel(self.mouse-x, event.delta-y);
             accept
         }
     }
@@ -210,6 +215,15 @@ export component Player inherits Rectangle {
     callback blur-settled;
     callback blur-closed(int);
     callback mark-toggled(bool);
+
+    // Where single tracks are silent, and the curve of each track.
+    in-out property <bool> muting;
+    in property <[Hush]> mutes;
+    in property <[image]> lanes;
+    callback mute-added(Hush);
+    callback mute-moved(int, Hush);
+    callback mute-closed(int);
+    callback mutes-settled;
 
     // The largest crop of this shape, or a part of it, in the middle.
     function take-shape(wanted: float, part: float) {
@@ -359,6 +373,26 @@ export component Player inherits Rectangle {
                     settle => { root.settle(); }
                     view-changed => { root.strip-changed(); }
                 }
+                if root.muting: VerticalLayout {
+                    padding-top: 6px;
+                    spacing: 4px;
+                    for loud[i] in root.lanes: Lane {
+                        track: i;
+                        name: root.tracks[i].name;
+                        loud: loud;
+                        mutes: root.mutes;
+                        at: root.at;
+                        view-from: strip.view-from;
+                        view-to: strip.view-to;
+                        pad: strip.pad;
+                        scrub(time) => { keys.focus(); root.scrub(time); root.settle(); }
+                        added(mute) => { keys.focus(); root.mute-added(mute); }
+                        changed-to(n, mute) => { root.mute-moved(n, mute); }
+                        settled => { root.mutes-settled(); }
+                        closed(n) => { root.mute-closed(n); }
+                        wheel(x, by) => { strip.wheel(x, by); }
+                    }
+                }
                 Rectangle {
                     height: 28px;
                     for mark in root.marks: Label {
@@ -381,7 +415,7 @@ export component Player inherits Rectangle {
                 }
                 HorizontalLayout {
                     height: 26px;
-                    Label { text: strip.whole ? "Drag the edges to trim" : "Drag the box or its edges"; font-size: 14px; }
+                    Label { text: root.muting ? "Drag over the sound to mute it" : strip.whole ? "Drag the edges to trim" : "Drag the box or its edges"; font-size: 14px; }
                     Rectangle { horizontal-stretch: 1; }
                     if strip.zoomed || !strip.whole: Quiet { horizontal-stretch: 0; text: strip.zoomed ? "Zoom out" : "Zoom in"; tone: Look.pale; clicked => { strip.zoom(); } }
                 }
@@ -439,6 +473,21 @@ export component Player inherits Rectangle {
                         Label { width: 86px; text: track.name; overflow: elide; color: track.volume > 0 ? Look.bright : Look.dim; }
                         Volume { horizontal-stretch: 1; y: 4px; name: track.name; value: track.volume; changed-by-user(value) => { root.volume(i, value); } }
                         Label { width: 42px; horizontal-alignment: right; font-size: 13px; color: Look.dim; text: track.volume > 0 ? round(track.volume * 100) + "%" : "off"; }
+                    }
+                    if root.tracks.length > 0: HorizontalLayout {
+                        padding-top: 6px;
+                        alignment: start;
+                        Pill {
+                            framed: true;
+                            strong: root.muting;
+                            text: "Mute a part";
+                            clicked => {
+                                root.muting = !root.muting;
+                                root.mutes-settled();
+                                // A word is too short to hit in a whole clip.
+                                if root.muting && !strip.zoomed && !strip.whole { strip.zoom(); }
+                            }
+                        }
                     }
                     Rectangle { height: 16px; }
                     Label { text: "Picture"; font-size: 14px; font-weight: Look.bold; color: Look.bright; }

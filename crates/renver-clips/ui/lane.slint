@@ -1,0 +1,113 @@
+// The sound of one track, to mute parts of it.
+
+import { Look, Label, Icon } from "parts.slint";
+
+// A silent stretch of a track, in seconds of the clip.
+export struct Hush { track: int, from: float, to: float }
+
+component Edge inherits Rectangle {
+    callback pulled(length);
+    callback settled;
+    width: 12px;
+    Rectangle { width: 3px; height: 14px; border-radius: 1.5px; background: touch.has-hover || touch.pressed ? Look.bright : Look.pale; }
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => { root.pulled(self.mouse-x - self.pressed-x); }
+        pointer-event(event) => { if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.settled(); } }
+    }
+}
+
+export component Lane inherits Rectangle {
+    in property <int> track;
+    in property <string> name;
+    in property <image> loud;
+    in property <[Hush]> mutes;
+    in property <float> at;
+    in property <float> view-from;
+    in property <float> view-to: 1;
+    in property <length> pad;
+    callback scrub(float);
+    callback added(Hush);
+    callback changed-to(int, Hush);
+    callback settled;
+    callback closed(int);
+    callback wheel(length, length);
+    property <length> inner: max(1px, self.width - 2 * pad);
+    property <float> shortest: 0.1;
+
+    pure function place(time: float) -> length { pad + (time - view-from) / max(0.001, view-to - view-from) * inner }
+    pure function time(x: length) -> float { clamp(view-from + (x - pad) / inner * (view-to - view-from), view-from, view-to) }
+    pure function long(by: length) -> float { by / inner * (view-to - view-from) }
+
+    height: 30px;
+    border-radius: 8px;
+    clip: true;
+    background: Look.panel;
+
+    Image { x: pad; width: inner; height: 100%; source: root.loud; image-fit: fill; }
+    draw := TouchArea {
+        property <bool> drawing;
+        property <float> start;
+        mouse-cursor: crosshair;
+        moved => {
+            if !self.drawing && abs(self.mouse-x - self.pressed-x) < 4px { return; }
+            if !self.drawing { self.start = time(self.pressed-x); }
+            let mute = { track: root.track, from: min(self.start, time(self.mouse-x)), to: max(min(self.start, time(self.mouse-x)) + shortest, max(self.start, time(self.mouse-x))) };
+            if self.drawing { root.changed-to(root.mutes.length - 1, mute); } else { self.drawing = true; root.added(mute); }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                if self.drawing { root.settled(); } else if event.kind == PointerEventKind.up { root.scrub(time(self.mouse-x)); }
+                self.drawing = false;
+            }
+        }
+        scroll-event(event) => {
+            if !self.pressed && event.delta-y != 0 { root.wheel(self.mouse-x, event.delta-y); }
+            accept
+        }
+    }
+    Rectangle {
+        x: pad;
+        width: title.preferred-width + 14px;
+        height: 20px;
+        border-radius: 5px;
+        background: #050505c0;
+        title := Label { text: root.name; font-size: 12.5px; color: Look.bright; }
+    }
+    for mute[i] in root.mutes: Rectangle {
+        property <length> left: place(mute.from);
+        property <length> right: place(mute.to);
+        visible: mute.track == root.track;
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            x: left;
+            width: max(2px, right - left);
+            background: #ffc2dd38;
+            border-width: 1.5px;
+            border-color: Look.pale;
+            border-radius: 4px;
+            accessible-role: image;
+            accessible-label: "Muted part of " + root.name;
+            move := TouchArea {
+                mouse-cursor: self.pressed ? grabbing : grab;
+                moved => {
+                    let from = clamp(mute.from + long(self.mouse-x - self.pressed-x), view-from, max(view-from, view-to - (mute.to - mute.from)));
+                    root.changed-to(i, { track: mute.track, from: from, to: from + mute.to - mute.from });
+                }
+                pointer-event(event) => { if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.settled(); } }
+            }
+        }
+        Edge { x: left - 10px; pulled(by) => { root.changed-to(i, { track: mute.track, from: clamp(mute.from + long(by), view-from, mute.to - shortest), to: mute.to }); } settled => { root.settled(); } }
+        Edge { x: right - 2px; pulled(by) => { root.changed-to(i, { track: mute.track, from: mute.from, to: clamp(mute.to + long(by), mute.from + shortest, view-to) }); } settled => { root.settled(); } }
+        Rectangle {
+            x: right + 40px < root.width ? right + 12px : left - 34px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: Look.back;
+            Icon { width: 22px; height: 22px; name: "Unmute this part"; tone: Look.pale; shape: "M7 7l10 10 M17 7L7 17"; clicked => { root.closed(i); } }
+        }
+    }
+    if at >= view-from - 0.01 && at <= view-to + 0.01: Rectangle { x: place(at) - 1px; width: 2px; background: Look.bright; }
+}

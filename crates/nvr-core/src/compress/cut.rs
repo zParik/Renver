@@ -12,6 +12,21 @@ use super::{COPY, Encoder, MIX_KBPS, Media, Settings, Sound, WorkDir, checked, c
 /// The shortest part, in seconds.
 pub const SHORTEST: f64 = 1.0;
 
+/// A stretch of one audio track that is silent, in seconds of the video.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mute {
+    pub track: usize,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// The filters that silence one track where it is muted, each after a comma.
+/// `start` is the moment of the video at which the sound begins.
+pub fn silence(mutes: &[Mute], track: usize, start: f64) -> String {
+    let of_track = mutes.iter().filter(|mute| mute.track == track && mute.to > start);
+    of_track.map(|mute| format!(",volume=0:enable='between(t,{:.3},{:.3})'", (mute.from - start).max(0.0), mute.to - start)).collect()
+}
+
 /// Which part of a video, and what becomes of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cut {
@@ -20,6 +35,8 @@ pub struct Cut {
     pub to: f64,
     /// How loud each audio track is, 1 for as it is and 0 for silent.
     pub volumes: Vec<f32>,
+    /// Where single tracks are silent.
+    pub mutes: Vec<Mute>,
     /// The size in MB that it has to fit into. Without one the picture stays
     /// as it is.
     pub size_mb: Option<u32>,
@@ -36,9 +53,9 @@ fn mixed() -> [String; 8] {
 
 /// The filter that makes one sound of the tracks that are heard. `None` when
 /// there are none.
-fn mix(volumes: &[f32]) -> Option<String> {
+fn mix(volumes: &[f32], mutes: &[Mute], start: f64) -> Option<String> {
     let heard: Vec<(usize, f32)> = volumes.iter().copied().enumerate().filter(|(_, volume)| *volume > 0.0).collect();
-    let each: String = heard.iter().map(|(track, volume)| format!("[0:a:{track}]volume={volume:.3}[a{track}];")).collect();
+    let each: String = heard.iter().map(|(track, volume)| format!("[0:a:{track}]volume={volume:.3}{}[a{track}];", silence(mutes, *track, start))).collect();
     let names: String = heard.iter().map(|(track, _)| format!("[a{track}]")).collect();
     (!heard.is_empty()).then(|| format!("{each}{names}amix=inputs={}:duration=longest:normalize=0,alimiter=limit=0.95:level=false[mix]", heard.len()))
 }
@@ -52,7 +69,7 @@ impl Source {
             return Err("the part is too short".to_string());
         }
         let work = WorkDir::create(work_path(&self.path, cut.size_mb.unwrap_or(0))?)?;
-        let filter = mix(&cut.volumes);
+        let filter = mix(&cut.volumes, &cut.mutes, from);
         let made = work.path.join("cut.mp4");
         let damaged = if cut.look.is_plain() {
             self.take(from, to, filter.as_deref(), &made, game, stop)?
@@ -131,7 +148,7 @@ mod tests {
     static NEVER: AtomicBool = AtomicBool::new(false);
 
     fn part(from: f64, to: f64, volumes: &[f32]) -> Cut {
-        Cut { from, to, volumes: volumes.to_vec(), size_mb: None, replace: false, look: Look::default() }
+        Cut { from, to, volumes: volumes.to_vec(), mutes: Vec::new(), size_mb: None, replace: false, look: Look::default() }
     }
 
     /// The first picture of `path` from `at` on.
@@ -143,9 +160,9 @@ mod tests {
 
     #[test]
     fn silent_tracks_are_left_out_of_the_mix() {
-        assert_eq!(mix(&[0.0, 0.0]), None);
-        assert_eq!(mix(&[]), None);
-        assert_eq!(mix(&[1.0, 0.0, 0.5]).unwrap(), "[0:a:0]volume=1.000[a0];[0:a:2]volume=0.500[a2];[a0][a2]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=false[mix]");
+        assert_eq!(mix(&[0.0, 0.0], &[], 0.0), None);
+        assert_eq!(mix(&[], &[], 0.0), None);
+        assert_eq!(mix(&[1.0, 0.0, 0.5], &[], 0.0).unwrap(), "[0:a:0]volume=1.000[a0];[0:a:2]volume=0.500[a2];[a0][a2]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=false[mix]");
     }
 
     #[test]
@@ -162,6 +179,35 @@ mod tests {
         assert!((part.secs() - 1.5).abs() < 0.1, "{} s", part.secs());
         assert_eq!(part.tracks.len(), 1);
         assert!(loudness(&made, 300) > -30.0 && loudness(&made, 1000) < -50.0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_mute_counts_from_the_start_of_the_part() {
+        let mutes = [Mute { track: 1, from: 4.0, to: 6.5 }, Mute { track: 1, from: 8.0, to: 9.0 }, Mute { track: 0, from: 1.0, to: 2.0 }];
+        assert_eq!(silence(&mutes, 1, 5.0), ",volume=0:enable='between(t,0.000,1.500)',volume=0:enable='between(t,3.000,4.000)'");
+        assert_eq!(silence(&mutes, 0, 5.0), "");
+    }
+
+    #[test]
+    fn only_the_muted_stretch_of_one_track_is_silent() {
+        let Some((dir, clip)) = folder("cut-mute", &[300, 1000]) else { return };
+        let source = Source::read(&clip).unwrap();
+        let mutes = vec![Mute { track: 1, from: 1.0, to: 2.0 }];
+        // Once with the picture as it is, once with a changed one.
+        for look in [Look::default(), Look { blurs: vec![Area { x: 0.2, y: 0.2, w: 0.2, h: 0.2 }], ..Look::default() }] {
+            let made = source.cut(&Cut { mutes: mutes.clone(), look, ..part(0.5, 2.9, &[1.0, 1.0]) }, Encoder::Cpu, false, &NEVER).unwrap();
+            let stretch = |from: &str, name: &str| {
+                let path = dir.join(name);
+                let done = system::tool("ffmpeg").args(["-v", "error", "-y", "-ss", from, "-t", "0.4", "-i"]).arg(&made).args(["-vn"]).arg(&path).status().unwrap();
+                assert!(done.success());
+                [300, 1000].map(|tone| loudness(&path, tone))
+            };
+            // The mute is from 0.5 to 1.5 in the part.
+            let [before, within, after] = [("0.05", "a.wav"), ("0.8", "b.wav"), ("1.7", "c.wav")].map(|(from, name)| stretch(from, name));
+            assert!(before[1] > -35.0 && after[1] > -35.0, "{before:?} {after:?}");
+            assert!(within[0] > -35.0 && within[1] < -50.0, "{within:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
