@@ -68,7 +68,7 @@ lines inside it and the flying hair are drawn by hand.
 Video in site/media
 ===================
 
-The reel is cut from gameplay recorded by the project's author.
+The reel and the montage are cut from gameplay recorded by the project's author.
 
 panel.png, keys-standard.png and keys-custom.png are drawn by Renver's own
 code, the same that draws the settings panel and the input overlay.

@@ -128,7 +128,7 @@
 .film.is-live {
   /* One unit of the script, in screens. film.js reads --length. */
   --unit: 82svh;
-  --length: 10.4;
+  --length: 11.55;
   height: calc(var(--unit) * var(--length) + 100svh);
 }
 
@@ -212,11 +212,11 @@
 
 .film__layer--keys img {
   position: absolute;
-  left: 4%;
-  bottom: 6%;
-  width: 52%;
+  left: 0;
+  bottom: 0;
+  width: 23.6%;
   height: auto;
-  mix-blend-mode: screen;
+  transform-origin: 0 100%;
 }
 
 /* The keys, drawn like the ones of the input overlay. */
@@ -268,7 +268,7 @@
   position: absolute;
   inset: 0;
   display: block;
-  background: linear-gradient(20deg, rgb(5 5 5 / 0.94) 8%, rgb(5 5 5 / 0.72) 30%, rgb(5 5 5 / 0) 62%);
+  background: linear-gradient(160deg, rgb(5 5 5 / 0.94) 8%, rgb(5 5 5 / 0.7) 28%, rgb(5 5 5 / 0) 56%);
   opacity: 0;
   pointer-events: none;
 }
@@ -293,9 +293,13 @@
   top: 13svh;
 }
 
-.is-live .beat--start,
 .is-live .beat--press {
   bottom: 10svh;
+}
+
+.is-live .beat--start,
+.is-live .beat--keys {
+  top: 12svh;
 }
 
 .is-live .beat--play {

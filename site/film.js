@@ -31,7 +31,7 @@
   const fragment = `#version 300 es
     precision highp float;
     uniform vec2 size, off, speaker, game;
-    uniform float scale, cell, open, ring, lod, beat, whole;
+    uniform float scale, cell, open, ring, lod, beat, whole, near, big;
     uniform sampler2D print, clip;
     out vec4 color;
     const mat2 turn = mat2(0.7071, 0.7071, -0.7071, 0.7071);
@@ -40,6 +40,9 @@
       // Fills the screen at first, and is the whole picture once it is a frame.
       vec2 room = size / game;
       vec2 cover = (p - size / 2.0) / mix(max(room.x, room.y), min(room.x, room.y), whole) / game + 0.5;
+      // Or goes close to the corner that the input overlay is in.
+      vec2 close = vec2(p.x / big, 1.0 - (size.y - p.y) / big * game.x / game.y);
+      cover = mix(cover, close, near);
       vec3 play = texture(clip, cover).rgb;
       if (open >= 1.0) { color = vec4(play, 1.0); return; }
       vec2 q = turn * (p - size / 2.0);
@@ -75,7 +78,7 @@
       return false;
     }
     gl.useProgram(program);
-    uniforms = Object.fromEntries(["size", "off", "speaker", "game", "scale", "cell", "open", "ring", "lod", "beat", "whole", "print", "clip"].map((name) => [name, gl.getUniformLocation(program, name)]));
+    uniforms = Object.fromEntries(["size", "off", "speaker", "game", "scale", "cell", "open", "ring", "lod", "beat", "whole", "near", "big", "print", "clip"].map((name) => [name, gl.getUniformLocation(program, name)]));
     for (const unit of [0, 1]) {
       textures[unit] = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0 + unit);
@@ -122,12 +125,12 @@
     }
 
     // --- The game --------------------------------------------------------------
-    // Some seconds of the reel in the hero, and which game each part is from.
+    // A montage with the input overlay in it, and which game each part is from.
 
-    const GAMES = [[3.45, "War Thunder"], [4.4, "World War Z"], [5.35, "Star Wars Battlefront 2"], [7.1, "War Thunder"], [8.25, "Minecraft"]];
-    const [FIRST, LAST] = [GAMES[0][0], 9.35];
+    const GAMES = [[0, "War Thunder"], [2.5, "Star Wars Battlefront 2"], [4, "War Thunder"], [6.4, "Star Wars Battlefront 2"], [8.1, "War Thunder"], [9.7, "Star Wars Battlefront 2"]];
+    const POSTER = 10.7;
     const video = document.createElement("video");
-    Object.assign(video, { muted: true, playsInline: true, preload: "none", loop: false });
+    Object.assign(video, { muted: true, playsInline: true, preload: "none", loop: true });
     let fresh = false;
     let picture = null;
     const poster = new Image();
@@ -162,17 +165,16 @@
         fresh = true;
       }, () => {});
       if (!still) {
-        video.src = video.canPlayType('video/webm; codecs="av01.0.05M.08"') ? "media/reel.webm" : "media/reel.mp4";
+        video.src = video.canPlayType('video/webm; codecs="av01.0.08M.10"') ? "media/montage.webm" : "media/montage.mp4";
         video.preload = "auto";
-        video.addEventListener("loadedmetadata", () => (video.currentTime = FIRST), { once: true });
-        video.addEventListener("seeked", () => {
+        video.addEventListener("loadeddata", () => {
           picture = video;
           fresh = true;
           // After a jump the key is down before there is a picture to name.
           if (pressed) {
             press(true);
           }
-        });
+        }, { once: true });
       }
     }
 
@@ -185,9 +187,6 @@
       } else if (!on && !video.paused) {
         video.pause();
         fresh = true;
-      }
-      if (!video.seeking && (video.currentTime > LAST || video.currentTime < FIRST - 0.1)) {
-        video.currentTime = FIRST;
       }
     }
 
@@ -289,7 +288,13 @@
     let drawn = "";
     let shot = -1;
 
-    function draw(p, moved, dt, now) {
+    // The scene stands still for a while for a look at the keys.
+    const [HOLD, HELD] = [1.9, 1.15];
+
+    function draw(raw, moved, dt, now) {
+      const p = raw < HOLD ? raw : Math.max(HOLD, raw - HELD);
+      const look_ = span(raw, HOLD, HOLD + HELD);
+      const near = soft(look_, 0, 0.36) * (1 - soft(look_, 0.72, 1));
       const zoom = soft(p, 0.12, 1.75);
       const open = soft(p, 0.75, 1.65);
       const leave = soft(p, 1.95, 2.8);
@@ -370,6 +375,10 @@
         const place = i === 0 ? 0 : i + 1;
         layer.style.opacity = part * (active < 0 || active === place ? 1 : 0.38);
         layer.style.transform = `translate3d(${pull(place)}px, 0, ${gap * (2.5 - place)}px)`;
+        if (i === 0) {
+          // The overlay grows out of the corner it has in the picture.
+          layer.firstElementChild.style.scale = 1 + part * 1.1;
+        }
       }
       for (const [i, item] of parts.entries()) {
         item.classList.toggle("is-on", i === active);
@@ -383,7 +392,8 @@
 
       // The words.
       show("title", p + 1, 0, 0.5, 1.25, 1.7);
-      show("start", p, 0.85, 1.2, 1.8, 2.1);
+      show("start", p, 0.85, 1.2, 1.65, 1.88);
+      show("keys", look_, 0.2, 0.42, 0.7, 0.88);
       show("play", p, 2.55, 2.9, 3.6, 3.9);
       show("press", p, 3.9, 4.25, 4.95, 5.25);
       show("parts", p, 5.65, 6.05, 8.25, 8.5);
@@ -394,7 +404,7 @@
 
       // The print is only drawn again when something in it changed.
       const beat = open < 1 ? Math.max(0, Math.sin(now * 0.0062)) ** 6 * 0.05 : 0;
-      const state = `${zoom}|${open}|${beat}|${leave}|${canvas.width}`;
+      const state = `${zoom}|${open}|${beat}|${leave}|${near}|${canvas.width}`;
       const next = picture === video && video.currentTime !== shot;
       if (fresh || next || state !== drawn) {
         drawn = state;
@@ -417,6 +427,10 @@
         gl.uniform1f(uniforms.open, open);
         gl.uniform1f(uniforms.beat, beat);
         gl.uniform1f(uniforms.whole, leave);
+        gl.uniform1f(uniforms.near, near);
+        // So large that the overlay takes the left half, or a phone's whole width.
+        const wide = Math.min((W * (W < 900 ? 0.93 : 0.56)) / 0.235, (H * 0.5) / 0.21 * (16 / 9));
+        gl.uniform1f(uniforms.big, Math.max(wide, W, (H * 16) / 9) * sharp);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     }
@@ -427,7 +441,7 @@
       if (!on) {
         return;
       }
-      const time = still || picture !== video ? 5.5 : video.currentTime;
+      const time = still || picture !== video ? POSTER : video.currentTime;
       const game = GAMES.findLast(([from]) => time >= from)?.[1] ?? GAMES[0][1];
       const date = new Date();
       const two = (number) => String(number).padStart(2, "0");
@@ -452,7 +466,7 @@
 
     let p = 0;
     let running = 0;
-    const goal = () => clamp(-film.getBoundingClientRect().top / unit, 0, 11);
+    const goal = () => clamp(-film.getBoundingClientRect().top / unit, 0, 12.2);
 
     function tick(now) {
       const dt = Math.min(0.05, (now - last) / 1000 || 0);
@@ -491,7 +505,7 @@
     measure();
 
     // Links to a chapter, as it has no place of its own on the page.
-    const chapters = { "#tracks": 6.15, "#folders": 9.1 };
+    const chapters = { "#tracks": 7.3, "#folders": 10.25 };
     const follow = () => {
       if (chapters[location.hash]) {
         scrollTo({ top: film.offsetTop + chapters[location.hash] * unit, behavior: "instant" });
