@@ -1,20 +1,20 @@
-In Renver 0.2.5-alpha the settings panel is in 13 languages and takes the language of your system.
+In Renver 0.2.6-alpha videos get an "Edit with Renver" menu, and there is a first version of Renver Clips, an app to look through your clips and cut them.
 
 ## New
 
-- **The settings panel in 13 languages.** English, Spanish, German, French, Brazilian Portuguese, Italian, Polish, Turkish, Russian, Simplified Chinese, Japanese, Korean and Arabic. In Arabic the panel runs from right to left.
-  - The panel takes the language of the system: the display language on Windows, and on Linux the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set. If that language is not among the 13, the panel is in English.
-  - To choose another, click the icon with 文 and A in the top row of the panel, or set `language` in `config.toml` to a code such as `de`. The README lists the codes.
-  - After the update, the list reads "Restart the daemon to use this" until the daemon is started again.
-  - Only the panel is translated. Notifications, the tray menu on Windows, the command line, the log and the config file are in English, and so is the reason that the panel gives when Renver cannot record.
-  - Each language is one file in `crates/nvr-core/lang`. Corrections are welcome, as an issue or a pull request.
-
-## Changed
-
-- The program is larger, because the fonts for these languages are built into it: `nvr` grew from 5.3 MB to 11.1 MB, and `renver.exe` from 4.8 MB to 10.9 MB.
+- **Renver Clips, an optional app of its own.** It shows your clips by game and by day and plays all audio tracks at once, each with a volume of its own.
+  - Cut out a part, crop it, blur a name, or make a copy under 10 MB to paste into Discord. Without crop, blur or watermark the picture is not encoded again.
+  - It is a separate download: `renver-clips` in the pacman repository, a `.deb`, an archive for other distributions, and a `setup.exe` for Windows. [How to install it](https://github.com/zParik/Renver/blob/main/docs/renver-clips.md).
+- **"Edit with Renver" in the right-click menu of videos.** It takes the place of "Compress with Renver".
+  - "Choose tracks and size..." opens a window: pick the audio tracks, mix them into one or keep them apart, and choose a size. A clip that seems to have no sound often has it on another track, and one mixed track plays everywhere.
+  - "Split track" saves a copy with the game, the background, the microphone or Discord alone.
+  - In a terminal the same is `nvr copy video.mp4`.
+- **A website of its own**, <https://renver.app>. The old address leads there.
 
 ## Limits
 
+- Renver Clips is new. It was tried on one computer with Arch Linux and Hyprland. On Windows 11 it was tried in a virtual machine without a graphics card, so not with real graphics yet. It needs a graphics driver with OpenGL 2.0.
+- Renver Clips is in English only.
 - No native speaker has read the translations yet. If a text is wrong or reads oddly, an issue that names the language and the text is enough.
 - The Arabic panel was checked on pictures, and with a mouse that a test program moved. Nobody who reads Arabic has used it yet.
 - On Windows, the panel was opened in English, German, Chinese and Arabic in a virtual machine without a graphics card, with the language set in `config.toml`. Following the language of the system was tried there with English only.
@@ -62,8 +62,8 @@ By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.5-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.5-alpha-x86_64-archlinux
+tar -xzf renver-0.2.6-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.6-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -76,21 +76,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.5-alpha_amd64.deb` below, then:
+Download `renver_0.2.6-alpha_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.5-alpha_amd64.deb
+sudo apt install ./renver_0.2.6-alpha_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, 530.41.03 or newer, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.5-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, 530.41.03 or newer, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.6-alpha_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.5-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.6-alpha-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.5-alpha-x86_64-linux.tar.gz
-cd renver-0.2.5-alpha-x86_64-linux
+tar -xzf renver-0.2.6-alpha-x86_64-linux.tar.gz
+cd renver-0.2.6-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -105,6 +105,6 @@ For Windows 10 (version 2004 or newer) and Windows 11. It is tested with NVIDIA,
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
-Or download `renver-0.2.5-alpha-windows-x86_64-setup.exe` below and open it. It is not signed, so Windows may say that it protected your PC: choose "More info", then "Run anyway".
+Or download `renver-0.2.6-alpha-windows-x86_64-setup.exe` below and open it. It is not signed, so Windows may say that it protected your PC: choose "More info", then "Run anyway".
 
 `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a recording, `CTRL+F8` takes a screenshot, and `CTRL+F9` opens the settings over the game.

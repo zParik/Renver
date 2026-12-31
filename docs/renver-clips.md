@@ -41,6 +41,6 @@ The watermark is off until you turn it on.
 |-----------------|---------------------|
 | `Space`         | Play and pause      |
 | `Left`, `Right` | One second back, on |
-| `I`, `O`        | Start here, end here |
+| `I`, `O`        | Start, end here     |
 | `C`             | Clip                |
 | `Esc`           | Back                |
