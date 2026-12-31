@@ -1,4 +1,4 @@
-"""Adds "Compress with Renver" to the menu of videos in Nautilus."""
+"""Adds Renver to the menu of videos in Nautilus."""
 
 import subprocess
 
@@ -21,7 +21,14 @@ class RenverCompress(GObject.GObject, Nautilus.MenuProvider):
             item = Nautilus.MenuItem(name=f"Renver::compress{size}", label=f"Fit into {size} MB")
             item.connect("activate", self.compress, size, paths)
             menu.append_item(item)
-        return [top]
+        if len(paths) > 1:
+            return [top]
+        copy = Nautilus.MenuItem(name="Renver::copy", label="Save a copy with Renver...")
+        copy.connect("activate", self.copy, paths[0])
+        return [top, copy]
+
+    def copy(self, _item, path):
+        subprocess.Popen(["nvr", "copy", path], start_new_session=True)
 
     def compress(self, _item, size, paths):
         subprocess.Popen(["nvr", "compress", "--size", str(size), *paths], start_new_session=True)

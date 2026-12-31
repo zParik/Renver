@@ -285,14 +285,16 @@ mod tests {
     fn a_video_of_another_program_is_copied_into_a_file_that_takes_it() {
         let Some((dir, clip)) = folder("other", &[400]) else { return };
         let other = dir.join("-old [1] 100%.avi");
-        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "mpeg4", "-c:a", "mp3"]).arg(&other).output().unwrap();
+        let output = system::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&clip).args(["-c:v", "mpeg4", "-c:a", "pcm_s16le"]).arg(&other).output().unwrap();
         assert!(output.status.success());
         let source = Source::read(&other).unwrap();
         assert!(!source.is_clip());
         let copy = source.save(&wish(&[], true, None), Encoder::Cpu, false, &NEVER).unwrap();
         assert!(copy.ends_with("-old [1] 100%_NoSound.mkv"), "{copy:?}");
+        let copy = source.save(&wish(&[0], true, None), Encoder::Cpu, false, &NEVER).unwrap();
+        assert!(copy.ends_with("-old [1] 100%_Copy.mkv") && loudness(&copy, 400) > -35.0, "{copy:?}");
         assert!(Source::read(&dir.join("missing.mp4")).is_err());
-        assert_eq!(names(&dir).len(), 3, "nothing is left over");
+        assert_eq!(names(&dir).len(), 4, "nothing is left over");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

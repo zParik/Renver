@@ -5,6 +5,7 @@
 //! This module connects the panel to the config file and to the daemon.
 
 mod backend;
+pub mod copy;
 mod wayland;
 
 use nvr_core::lang;

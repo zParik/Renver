@@ -5,7 +5,8 @@
 //! or `--always` says so. `nvr save` writes the last minutes to a clip.
 //! `nvr status` shows what the daemon is doing. `nvr overlay` opens the
 //! settings panel on top of the game. `nvr reload` applies an edited config
-//! file to the running daemon. `nvr compress` makes small copies of videos.
+//! file to the running daemon. `nvr compress` makes small copies of videos, and
+//! `nvr copy` asks which audio tracks and which size a copy is to have.
 
 mod audio;
 mod card;
@@ -52,7 +53,7 @@ use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr copy FILE | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
@@ -69,6 +70,8 @@ const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | 
   reload     apply the config file to the running daemon
   compress   make a copy of each video that fits into 10, 50 or 500 MB, by
              default compress_size_mb of the config. Needs no daemon
+  copy       open a window to choose the audio tracks and the size of a copy
+             of the video, and make it. Needs no daemon
   layout     print the keys of the input overlay as a layout file to edit:
              the usual ones, or those of a layout or NohBoard file";
 
@@ -834,6 +837,30 @@ fn compress_command(args: &[OsString]) -> Result<(), String> {
     })
 }
 
+/// `nvr copy`: asks what a copy of a video is to hold, and makes it. File
+/// managers start it, so it tells the outcome in a notification.
+fn copy_command(args: &[OsString]) -> Result<(), String> {
+    let copied = || {
+        let [video] = args else { return Err("pick one video at a time".to_string()) };
+        let config = Config::load()?;
+        let Some((source, wish)) = overlay::copy::ask(Path::new(video), &config)? else { return Ok(None) };
+        source.save(&wish, config.compress_encoder, detect::running_game().is_some(), &*stop_on_signals()?).map(Some)
+    };
+    match copied() {
+        Ok(None) => {}
+        Ok(Some(copy)) => {
+            let text = format!("Copy saved: {}", copy.display());
+            println!("{text}");
+            notify_and_wait(&text);
+        }
+        Err(error) => {
+            notify_and_wait(&format!("No copy was made: {error}"));
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// Prints a layout of the input overlay as a file to edit.
 fn layout_command(args: &[OsString]) -> Result<(), String> {
     let layout = match args {
@@ -858,7 +885,11 @@ fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Ar
     if files.is_empty() {
         return Err("no video given".to_string());
     }
-    // Quitting removes the unfinished copy.
+    Ok((files.iter().map(PathBuf::from).collect(), size, config.compress_encoder, stop_on_signals()?))
+}
+
+/// A flag that a signal sets, so that quitting removes the unfinished copy.
+fn stop_on_signals() -> Result<Arc<AtomicBool>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (events, inbox) = mpsc::channel();
     quit_on_signals(events)?;
@@ -868,7 +899,7 @@ fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Ar
             stopped.store(true, Ordering::Relaxed);
         }
     });
-    Ok((files.iter().map(PathBuf::from).collect(), size, config.compress_encoder, stop))
+    Ok(stop)
 }
 
 fn main() -> ExitCode {
@@ -882,6 +913,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "compress") {
         return finish(compress_command(&args[1..]));
+    }
+    if args.first().is_some_and(|command| command == "copy") {
+        return finish(copy_command(&args[1..]));
     }
     if args.first().is_some_and(|command| command == "layout") {
         return finish(layout_command(&args[1..]));

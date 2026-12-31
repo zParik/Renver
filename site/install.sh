@@ -542,10 +542,10 @@ install_programs() {
 # Every file manager reads entries from this folder of the user.
 MENUS="${XDG_DATA_HOME:-$HOME/.local/share}"
 MENU_FILES=(
-  kio/servicemenus/renver-compress.desktop
+  kio/servicemenus/renver-{compress,copy}.desktop
   nautilus-python/extensions/renver-compress.py
-  nemo/actions/renver-compress-{10,50,500}.nemo_action
-  Thunar/sendto/renver-compress-{10,50,500}.desktop
+  nemo/actions/renver-{compress-{10,50,500},copy}.nemo_action
+  Thunar/sendto/renver-{compress-{10,50,500},copy}.desktop
 )
 
 # Deletes the entries. Fails when there were none.
@@ -576,6 +576,8 @@ context_menu() {
     return 0
   fi
   for file in "${MENU_FILES[@]}"; do
+    # Releases up to 0.2.5-alpha have fewer entries.
+    [[ -e $from/$file ]] || continue
     text=$(<"$from/$file")
     # A file manager finds a plain `nvr` only on the PATH.
     if [[ $NVR != nvr ]]; then

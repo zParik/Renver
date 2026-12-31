@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=video/*;
+Actions=copy;
+X-KDE-RequiredNumberOfUrls=1
+Icon=video-x-generic
+
+[Desktop Action copy]
+Name=Save a copy with Renver...
+Icon=video-x-generic
+Exec=nvr copy %f

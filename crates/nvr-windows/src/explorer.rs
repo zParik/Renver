@@ -1,5 +1,5 @@
-//! "Compress with Renver" in the right-click menu of Explorer: the entries, and
-//! what they start. Explorer starts one process for each selected file.
+//! "Compress with Renver" and "Save a copy with Renver" in the right-click menu
+//! of Explorer: the entries, and what they start. Explorer starts one process for each selected file.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -17,6 +17,10 @@ use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::compress::compress_files;
 use crate::config::{COMPRESS_SIZES, Config};
+use crate::{language, overlay};
+use nvr_core::compress::copy::Source;
+use nvr_core::lang;
+use nvr_core::overlay::copier::Copier;
 
 /// Where the entries of the user are.
 const CLASSES: &str = r"Software\Classes\SystemFileAssociations";
@@ -29,6 +33,11 @@ type Entry = (String, &'static str, String);
 
 fn menu_key(classes: &str, extension: &str) -> String {
     format!(r"{classes}\{extension}\shell\Renver")
+}
+
+/// The entry that opens the window for a copy.
+fn copy_key(classes: &str, extension: &str) -> String {
+    format!(r"{classes}\{extension}\shell\RenverCopy")
 }
 
 /// Everything that the menu consists of, with `exe` as the program it starts.
@@ -46,6 +55,12 @@ fn entries(classes: &str, exe: &str) -> Vec<Entry> {
             entries.push((entry.clone(), "MUIVerb", format!("Fit into {size} MB")));
             entries.push((format!(r"{entry}\command"), "", format!("\"{exe}\" compress --size {size} \"%1\"")));
         }
+        let copy = copy_key(classes, extension);
+        entries.push((copy.clone(), "MUIVerb", "Save a copy with Renver...".to_string()));
+        entries.push((copy.clone(), "Icon", exe.to_string()));
+        // Not shown for several videos, which would each open a window.
+        entries.push((copy.clone(), "MultiSelectModel", "Single".to_string()));
+        entries.push((format!(r"{copy}\command"), "", format!("\"{exe}\" copy \"%1\"")));
     }
     entries
 }
@@ -76,12 +91,14 @@ fn turn_on(classes: &str, exe: &str) -> Result<(), String> {
 
 fn turn_off(classes: &str) -> Result<(), String> {
     each_extension(|extension| {
-        let key = menu_key(classes, extension);
-        // SAFETY: the text outlives the call.
-        match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) } {
-            ERROR_FILE_NOT_FOUND => Ok(()),
-            result => check(result, &key),
-        }
+        let delete = |key: String| {
+            // SAFETY: the text outlives the call.
+            match unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&key)) } {
+                ERROR_FILE_NOT_FOUND => Ok(()),
+                result => check(result, &key),
+            }
+        };
+        delete(menu_key(classes, extension)).and(delete(copy_key(classes, extension)))
     })
 }
 
@@ -112,6 +129,31 @@ pub fn compress(args: &[OsString]) -> Result<(), String> {
         notify(&said.borrow());
     }
     if failed > 0 { Err(format!("{failed} of {} files got no copy", files.len())) } else { Ok(()) }
+}
+
+/// `renver.exe copy FILE`: asks what a copy of the video is to hold, makes it
+/// and says how that ended.
+pub fn copy(args: &[OsString]) -> Result<(), String> {
+    let copied = || {
+        let [video] = args else { return Err("pick one video at a time".to_string()) };
+        let config = Config::load()?;
+        let mut copier = Copier::new(Source::read(Path::new(video))?, lang::chosen(&config.language, language::system()));
+        copier.listen();
+        overlay::ask(&mut copier)?;
+        let Some((source, wish)) = copier.answer() else { return Ok(None) };
+        let save = || source.save(&wish, config.compress_encoder, true, &AtomicBool::new(false));
+        // A copy with the same picture is no work for the processor.
+        if wish.size_mb.is_some() { one_at_a_time(w!(r"Local\RenverCompress"), save) } else { save() }.map(Some)
+    };
+    match copied() {
+        Ok(None) => {}
+        Ok(Some(copy)) => notify(&format!("Copy saved: {}", copy.display())),
+        Err(error) => {
+            notify(&format!("No copy was made: {error}"));
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// The size in MB and the videos that the arguments name.
@@ -210,7 +252,7 @@ mod tests {
     #[test]
     fn every_kind_of_video_gets_the_three_sizes_in_order() {
         let entries = entries("X", r"C:\Program Files\Rénver\renver.exe");
-        assert_eq!(entries.len(), 12 * 9);
+        assert_eq!(entries.len(), 12 * 13);
         let of = |key: &str, name: &str| entries.iter().find(|entry| entry.0 == key && entry.1 == name).map(|entry| entry.2.as_str());
         assert_eq!(of(r"X\.mp4\shell\Renver", "MUIVerb"), Some("Compress with Renver"));
         assert_eq!(of(r"X\.ogv\shell\Renver", "SubCommands"), Some(""));
@@ -218,6 +260,8 @@ mod tests {
         let sizes: Vec<_> = (1..=3).filter_map(|place| of(&format!(r"X\.ts\shell\Renver\shell\{place}"), "MUIVerb")).collect();
         assert_eq!(sizes, ["Fit into 10 MB", "Fit into 50 MB", "Fit into 500 MB"]);
         assert_eq!(of(r"X\.mp4\shell\Renver\shell\3\command", ""), Some(r#""C:\Program Files\Rénver\renver.exe" compress --size 500 "%1""#));
+        assert_eq!(of(r"X\.mp4\shell\RenverCopy", "MultiSelectModel"), Some("Single"));
+        assert_eq!(of(r"X\.mp4\shell\RenverCopy\command", ""), Some(r#""C:\Program Files\Rénver\renver.exe" copy "%1""#));
     }
 
     #[test]
