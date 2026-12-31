@@ -55,8 +55,18 @@ pub fn show(path: &Path) {
     let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).stdin(Stdio::null()).spawn();
 }
 
+/// Says why the app does not open. Without a terminal nobody sees the error.
+#[cfg(windows)]
+pub fn complain(error: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use windows::core::{HSTRING, w};
+    let hint = if error.contains("OpenGL") { "\n\nInstalling the driver of your graphics card usually helps." } else { "" };
+    // SAFETY: a plain call with texts that outlive it.
+    unsafe { MessageBoxW(None, &HSTRING::from(format!("Renver Clips cannot open: {error}{hint}")), w!("Renver Clips"), MB_OK | MB_SETFOREGROUND | MB_ICONERROR) };
+}
+
 /// The clipboard with a file on it. On Linux it is there as long as this value.
-pub struct Copied(#[expect(dead_code, reason = "it answers whoever pastes")] arboard::Clipboard);
+pub struct Copied(#[allow(dead_code, reason = "it answers whoever pastes")] arboard::Clipboard);
 
 pub fn copy(path: &Path) -> Result<Copied, String> {
     #[cfg(feature = "drive")]

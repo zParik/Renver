@@ -19,6 +19,8 @@ slint::include_modules!();
 fn main() {
     if let Err(e) = app::run() {
         eprintln!("renver-clips: {e}");
+        #[cfg(windows)]
+        system::complain(&e);
         std::process::exit(1);
     }
 }
