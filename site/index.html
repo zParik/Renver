@@ -220,7 +220,7 @@
     <div class="app__text">
       <h2>Renver Clips</h2>
       <div>
-        <p class="app__first">An optional app to look through your clips. It comes with the next version.</p>
+        <p class="app__first">An optional app to look through your clips.</p>
         <p class="app__second">Cut out the good part, blur a name, make a copy for Discord. All sound tracks play at once, and each has its own volume.</p>
       </div>
     </div>
@@ -473,7 +473,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
       <li>The Windows version is tested on Windows 11 with an NVIDIA card, and briefly with Intel graphics. AMD graphics and Windows 10 are not tested yet.</li>
       <li>AMD and Intel graphics are new. On Linux they were tried with a test picture on a Radeon RX 6950 XT, a Radeon 610M and the graphics of a Core i7-14700HX.</li>
       <li>Recording one window works on Hyprland only. Other desktops record the whole monitor.</li>
-      <li>With an RTX 5060 laptop card, War Thunder lost 5.8% of its frame rate, World War Z 3.5% and Age of Empires II 0.3%. Graphics that are part of the processor lost 3 to 11% in a test program that keeps them busy.</li>
+      <li>Graphics that are part of the processor lost 3 to 11% of their frame rate in a test program that keeps them busy. For a graphics card, see <a href="#frames">what it costs</a>.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
     </ul>
     <p class="actions">
@@ -489,6 +489,9 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     <h3>Is there a ShadowPlay for Linux?</h3>
     <p>NVIDIA's own app is for Windows only. Renver does the same job on Linux: it keeps the last minutes of your game and saves them when you press a key. Support for AMD and Intel graphics is new.</p>
 
+    <h3 id="frames">Does it cost frames?</h3>
+    <p>Under 6% in our worst case, with the graphics card already flat out. That was War Thunder on Movie settings, on a laptop with an RTX 5060, recorded at 1440p and 60 FPS: it lost 5.8%, so 94 FPS where you had 100. World War Z lost 3.5% and Age of Empires II 0.3%. <a href="https://github.com/zParik/Renver/blob/main/docs/performance.md">All measurements</a></p>
+
     <h3>Is it free?</h3>
     <p>Yes. Renver is open source under the GPL. It has no account, no ads and no watermark.</p>
 
@@ -496,7 +499,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     <p>No. Clips stay on your computer. On Windows, Renver downloads Discord's public list of games about once a week, to know which programs are games. On Linux it does not use the network.</p>
 
     <h3>Why does my clip have no sound?</h3>
-    <p>The sound is probably on another audio track, because most video players play only the first one. We recommend <a href="#clips">Renver Clips</a>, our optional app for watching clips: it plays all tracks at once. It comes with the next version. Until then, right-click the video in VLC and look under Audio &gt; Audio Track.</p>
+    <p>The sound is probably on another audio track, because most video players play only the first one. We recommend <a href="#clips">Renver Clips</a>, our optional app for watching clips: it plays all tracks at once. In VLC, right-click the video and look under Audio &gt; Audio Track.</p>
 
     <h3>How much memory does the replay buffer need?</h3>
     <p>750 MB for 5 minutes at the usual 20 Mbit/s, and 150 MB for one minute. You set both in the settings panel.</p>

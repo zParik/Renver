@@ -6,6 +6,9 @@ What recording costs, measured, and what to know about AMD and Intel graphics.
 
 ## What it costs
 
+With the graphics card already flat out, Renver took 5.8% of the frame rate in
+the worst of three games. That is 94 FPS where you had 100.
+
 Measured on 25 December 2026 with version 0.2.2-alpha and the benchmarks that
 the games bring along, on a laptop with an RTX 5060 and a Core i7-14700HX.
 Renver recorded the game's window at 2560x1440 and 60 FPS in H.264, without a

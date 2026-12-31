@@ -122,12 +122,13 @@ desktop helps a lot.
 
 **My clip has no sound.** It is probably on another audio track. Most video
 players play only the first one. We recommend Renver Clips, our optional app for
-watching and trimming clips, which plays all tracks at once. It comes with the
-next version. Until then, right-click the video in VLC and look under
-Audio > Audio Track.
+watching and trimming clips, which plays all tracks at once. In VLC, right-click
+the video and look under Audio > Audio Track.
 
-**Does it cost frames?** Measured on a laptop with an RTX 5060, recording at 1440p and
-60 FPS: War Thunder lost 5.8%, World War Z 3.5%, and Age of Empires II 0.3%.
+**Does it cost frames?** Under 6% in our worst case, with the graphics card
+already flat out. That was War Thunder on Movie settings, on a laptop with an
+RTX 5060, recorded at 1440p and 60 FPS: it lost 5.8%, so 94 FPS where you had
+100. World War Z lost 3.5% and Age of Empires II 0.3%.
 [The measurements](docs/performance.md) are explained in full, and
 [yours are welcome](https://github.com/zParik/Renver/issues/4).
 
