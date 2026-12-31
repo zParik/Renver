@@ -1,5 +1,6 @@
 //! "Compress with Renver" and "Save a copy with Renver" in the right-click menu
-//! of Explorer: the entries, and what they start. Explorer starts one process for each selected file.
+//! of Explorer: the entries, and what they start. Explorer starts one process
+//! for each selected file.
 
 use std::cell::RefCell;
 use std::ffi::OsString;

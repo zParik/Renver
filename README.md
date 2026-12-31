@@ -54,6 +54,8 @@ Works:
   [The input overlay](#the-input-overlay).
 - An optional small copy of every clip that fits Discord's upload limit. See
   [Small copies](#small-copies).
+- A copy of any clip with only the audio tracks you pick, from the right-click
+  menu. See [Pick the audio tracks of a copy](#pick-the-audio-tracks-of-a-copy).
 - Recording from start to stop, to a file on the disk, with a key of its own. See
   [Recording from start to stop](#recording-from-start-to-stop).
 - An optional phrase that you say to save a clip, with no key pressed. It is
@@ -603,6 +605,25 @@ sudo cp -r packaging/share/. /usr/share/
 Restart the file manager afterwards. In a terminal, the same is
 `nvr compress --size 10 video.mp4`.
 
+### Pick the audio tracks of a copy
+
+Right-click one video and pick "Save a copy with Renver...". In Thunar it is
+under "Send To". A window opens with three choices:
+
+- **Audio tracks:** which of them the copy has. A track in which nothing can be
+  heard is marked "silent". All tracks of a clip are on at first. Of a video that
+  is not a Renver clip only the first one is, because the others may be
+  languages.
+- **Save as:** "One track" mixes them, so that every video player plays all of
+  it. "Separate" keeps them apart for a video editor.
+- **Size:** "Original" leaves the picture as it is. A 60-second test clip of 229
+  MB took under a second. A size in MB makes a [small copy](#small-copies),
+  which takes longer.
+
+The copy appears next to the video, for example as `Replay_<time>_Game.mp4`, and
+the original always stays. In a terminal, the same is `nvr copy video.mp4`. The
+window needs Wayland or Windows.
+
 ### The settings panel
 
 `nvr overlay` shows a panel on top of the game. Running `nvr overlay` again
@@ -898,7 +919,9 @@ them one by one.
 | `discord`    | Sound that a Discord client plays                   |
 
 The microphone and the Discord track are off unless you add them. Most video
-players play only the first track, so list the one you want to hear first.
+players play only the first track, so list the one you want to hear first. If a
+clip seems to have no sound, that track may be silent:
+[save a copy](#pick-the-audio-tracks-of-a-copy) with all tracks in one.
 
 ### The Discord track
 
