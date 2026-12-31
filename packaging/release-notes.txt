@@ -3,6 +3,7 @@ In Renver 0.2.6-alpha videos get an "Edit with Renver" menu, and there is a firs
 ## New
 
 - **Renver Clips, an optional app of its own.** It shows your clips by game and by day and plays all audio tracks at once, each with a volume of its own.
+  - Mute a part of a single track, for example a name in voice chat. The rest of the sound stays.
   - Cut out a part, crop it, blur a name, or make a copy under 10 MB to paste into Discord. Without crop, blur or watermark the picture is not encoded again.
   - It is a separate download: `renver-clips` in the pacman repository, a `.deb`, an archive for other distributions, and a `setup.exe` for Windows. [How to install it](https://github.com/zParik/Renver/blob/main/docs/renver-clips.md).
 - **"Edit with Renver" in the right-click menu of videos.** It takes the place of "Compress with Renver".

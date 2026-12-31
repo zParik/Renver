@@ -46,7 +46,7 @@ over 500 downloads in its first ten days.
 - **Edit from the right-click menu.** Make a small copy of any video, or one with
   only the audio tracks you pick.
 - **[Renver Clips](docs/renver-clips.md)**, an optional app of its own: look through
-  your clips, cut out the good part, crop, blur a name, and copy it for Discord.
+  your clips, cut out the good part, crop, blur or mute a name, and copy it for Discord.
 - **Encodes on the graphics card.** H.264, HEVC and AV1, at up to 240 FPS, on
   NVIDIA, AMD and Intel.
 - **Keys and mouse in the video.** An optional overlay shows what you pressed.
@@ -160,7 +160,7 @@ for the far future.
 |-------|---------------|
 | [Installing](docs/install.md) | Every system, updating, removing, building from source |
 | [Using Renver](docs/using-renver.md) | Clips, recordings, small copies, settings, hotkeys, audio tracks |
-| [Renver Clips](docs/renver-clips.md) | Installing the app, trimming, cropping, blurring, its keys |
+| [Renver Clips](docs/renver-clips.md) | Installing the app, trimming, cropping, blurring, muting, its keys |
 | [Input overlay](docs/input-overlay.md) | Your own keys and layouts, NohBoard files, the key reader and its command |
 | [Configuration](docs/configuration.md) | The config file, and what to do when Renver does not record |
 | [Performance](docs/performance.md) | What it costs, AMD and Intel graphics |

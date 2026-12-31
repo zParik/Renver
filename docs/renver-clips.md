@@ -35,6 +35,8 @@ moment. Drag the box or its edges to pick another part, then:
 - **Copy for Discord** makes a copy under 10 MB that you can paste into a chat.
 - **Crop** keeps a part of the picture, also in the upright shape for phones.
 - **Add blur** hides a name or a chat. The original keeps it.
+- **Mute a part** shows the sound of each track by itself. Drag over a word to
+  silence it in that track only, for example a name in voice chat.
 - **Delete** moves the clip to the trash.
 
 Without crop, blur or watermark the picture is not encoded again, so it is quick.
