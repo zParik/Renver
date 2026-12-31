@@ -69,6 +69,8 @@ Video in site/media
 ===================
 
 The reel and the montage are cut from gameplay recorded by the project's author.
+clips-library.webp and clips-editor.webp are pictures of Renver Clips with some of
+that gameplay.
 
 panel.png, keys-standard.png and keys-custom.png are drawn by Renver's own
 code, the same that draws the settings panel and the input overlay.

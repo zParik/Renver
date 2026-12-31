@@ -46,6 +46,8 @@ alternative to NVIDIA ShadowPlay and Medal, with no account and no ads.
   NVIDIA, AMD and Intel.
 - **Keys and mouse in the video.** An optional overlay shows what you pressed.
   It is only in the clip and not on your screen.
+- **Clip by voice.** Record a phrase of your own and say it to save a clip.
+  Experimental, and off until you turn it on.
 - **Long recordings and screenshots** have keys of their own.
 
 The settings open on top of the game, in 13 languages:
@@ -119,7 +121,9 @@ desktop helps a lot.
 ## Questions
 
 **My clip has no sound.** It is probably on another audio track. Most video
-players play only the first one. In VLC, right-click the video and look under
+players play only the first one. We recommend Renver Clips, our optional app for
+watching and trimming clips, which plays all tracks at once. It comes with the
+next version. Until then, right-click the video in VLC and look under
 Audio > Audio Track.
 
 **Does it cost frames?** Measured on a laptop with an RTX 5060, recording at 1440p and

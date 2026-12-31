@@ -128,7 +128,7 @@
 .film.is-live {
   /* One unit of the script, in screens. film.js reads --length. */
   --unit: 82svh;
-  --length: 11.55;
+  --length: 12.65;
   height: calc(var(--unit) * var(--length) + 100svh);
 }
 
@@ -263,6 +263,27 @@
   color: var(--black);
 }
 
+/* A spoken phrase, in the place of the keys. */
+.film__voice {
+  display: flex;
+  align-items: center;
+  gap: clamp(3px, 0.45vw, 7px);
+  height: clamp(8rem, 17vw, 15rem);
+  translate: -50% -50%;
+  opacity: 0;
+}
+
+.film__voice i {
+  width: clamp(4px, 0.55vw, 8px);
+  height: 100%;
+  border-radius: 8px;
+  background: var(--dim);
+}
+
+.film__voice .is-heard {
+  background: var(--pink);
+}
+
 /* Keeps the words readable over the picture while it fills the screen. */
 .is-live .film__shade {
   position: absolute;
@@ -293,7 +314,8 @@
   top: 13svh;
 }
 
-.is-live .beat--press {
+.is-live .beat--press,
+.is-live .beat--voice {
   bottom: 10svh;
 }
 
@@ -404,6 +426,113 @@
 
 .film:not(.is-live) .film__toast {
   display: none;
+}
+
+/* Renver Clips: from the list of clips into one of them. */
+
+.app__stage {
+  display: grid;
+  gap: 2rem;
+  padding: clamp(4rem, 8vw, 7rem) var(--gutter);
+}
+
+.app h2,
+.app p {
+  margin: 0;
+}
+
+.app h2 {
+  margin-bottom: 1rem;
+}
+
+.app p {
+  max-width: 34rem;
+}
+
+.app p + p {
+  margin-top: 0.75rem;
+}
+
+.app__window {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.app__window img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+}
+
+@media (max-width: 56rem) {
+  /* Only the part that is still readable on a small screen. */
+  .app__window img {
+    aspect-ratio: 1.25;
+    object-fit: cover;
+    object-position: 58% 0;
+  }
+}
+
+@media (min-width: 56.01rem) and (min-height: 38rem) {
+  .app.is-live {
+    height: 330svh;
+  }
+
+  .is-live .app__stage {
+    position: sticky;
+    top: 0;
+    grid-template-rows: auto auto;
+    align-content: center;
+    justify-content: center;
+    gap: 1.75rem;
+    height: 100svh;
+    padding-block: 0;
+    overflow: clip;
+    perspective: 1400px;
+  }
+
+  .is-live .app__text {
+    display: grid;
+    grid-template-columns: auto minmax(0, 31rem);
+    align-items: end;
+    justify-content: space-between;
+    gap: 2rem;
+  }
+
+  .is-live .app__text h2 {
+    margin: 0;
+  }
+
+  .is-live .app__text > div {
+    display: grid;
+    align-items: end;
+  }
+
+  .is-live .app__text p {
+    grid-area: 1 / 1;
+    margin: 0;
+  }
+
+  .is-live .app__window {
+    position: relative;
+    display: block;
+    width: min(100vw - 2 * var(--gutter), 72svh * 1904 / 1018);
+    aspect-ratio: 1904 / 1018;
+    border: 1px solid var(--line);
+    border-radius: 0.9rem;
+    overflow: clip;
+  }
+
+  .is-live .app__window img {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    transform-origin: 0 0;
+  }
 }
 
 /* The settings panel opens on top of a game. */
@@ -538,7 +667,8 @@
     top: 11svh;
   }
 
-  .is-live .beat--press {
+  .is-live .beat--press,
+  .is-live .beat--voice {
     top: 9svh;
     bottom: auto;
   }
@@ -599,7 +729,7 @@
 
   .film__toast.toast {
     position: absolute;
-    top: 21svh;
+    top: 26svh;
     right: var(--gutter);
     left: var(--gutter);
     min-height: 0;

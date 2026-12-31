@@ -56,6 +56,7 @@
     "Small copies of clips for the upload limit of Discord",
     "Recording from start to stop and screenshots, with keys of their own",
     "Optional keyboard and mouse overlay in the clips",
+    "Saving a clip by saying a phrase (experimental)",
     "Settings panel over the game in 13 languages",
     "Setup for Windows, packages for Arch Linux, Debian, Ubuntu and Linux Mint"
   ],
@@ -151,6 +152,7 @@
         <div class="cap"><i></i><i></i><i></i><span>Alt</span></div>
         <div class="cap"><i></i><i></i><i></i><span>F10</span></div>
       </div>
+      <div class="film__voice"></div>
     </div>
     <div class="film__shade" aria-hidden="true"></div>
     <div class="film__copy">
@@ -173,6 +175,10 @@
       <div class="beat beat--press" data-beat="press">
         <h3>You press the key</h3>
         <p>That stretch is written to an MP4.</p>
+      </div>
+      <div class="beat beat--voice" data-beat="voice">
+        <h3>Or you say it</h3>
+        <p>Record a phrase of your own, such as "clip it now". Experimental, and off until you turn it on.</p>
       </div>
       <div class="beat beat--parts" data-beat="parts" id="tracks">
         <h2>What is in the file</h2>
@@ -206,6 +212,22 @@
       </div>
     </div>
     <p class="toast film__toast" aria-hidden="true"><strong>Clip saved</strong><span></span></p>
+  </div>
+</section>
+
+<section class="app" id="clips">
+  <div class="app__stage">
+    <div class="app__text">
+      <h2>Renver Clips</h2>
+      <div>
+        <p class="app__first">An optional app to look through your clips. It comes with the next version.</p>
+        <p class="app__second">Cut out the good part, blur a name, make a copy for Discord. All sound tracks play at once, and each has its own volume.</p>
+      </div>
+    </div>
+    <div class="app__window">
+      <img class="app__library" src="media/clips-library.webp" alt="Renver Clips with a list of games on the left and clips of War Thunder and Star Wars Battlefront 2, sorted by day." width="1904" height="1018" loading="lazy">
+      <img class="app__editor" src="media/clips-editor.webp" alt="A clip open in Renver Clips: the video, a strip to trim it, a volume for each of the tracks Game, Background and Discord, and buttons to crop, blur, clip and copy for Discord." width="1904" height="1018" loading="lazy">
+    </div>
   </div>
 </section>
 
@@ -279,6 +301,14 @@
       <img src="media/keys-custom.png" alt="The same overlay in the Custom theme, with the held inputs in pink." width="880" height="440" loading="lazy">
     </div>
     <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme: Standard, which is black and white, or Custom, whose colors you choose. A layout file can hold other keys, or a keyboard made for NohBoard. The overlay is part of the picture, unless you put it in a video file of its own for editing. It needs the optional <a href="#key-reader">key reader</a>.</p>
+    </div>
+  </details>
+  <details id="voice">
+    <summary>Clip by voice</summary>
+    <div>
+    <p>Say a phrase, and Renver saves a clip as if you had pressed the key. Turn it on under "More options" in the settings panel and record your phrase three times. It is experimental, and a sound close to the phrase can save a clip too.</p>
+    <p>A phrase of three or four syllables works best. "Strictness" sets how close it has to be.</p>
+    <p>The microphone is open while this is on and a recording runs. The sound is compared in memory and sent nowhere. Only the three takes of your phrase are stored, on your computer.</p>
     </div>
   </details>
   <details>
@@ -466,7 +496,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     <p>No. Clips stay on your computer. On Windows, Renver downloads Discord's public list of games about once a week, to know which programs are games. On Linux it does not use the network.</p>
 
     <h3>Why does my clip have no sound?</h3>
-    <p>The sound is probably on another audio track, because most video players play only the first one. In VLC, right-click the video and look under Audio &gt; Audio Track.</p>
+    <p>The sound is probably on another audio track, because most video players play only the first one. We recommend <a href="#clips">Renver Clips</a>, our optional app for watching clips: it plays all tracks at once. It comes with the next version. Until then, right-click the video in VLC and look under Audio &gt; Audio Track.</p>
 
     <h3>How much memory does the replay buffer need?</h3>
     <p>750 MB for 5 minutes at the usual 20 Mbit/s, and 150 MB for one minute. You set both in the settings panel.</p>

@@ -110,6 +110,10 @@
     const group = film.querySelector(".film__group");
     const keys = film.querySelector(".film__keys");
     const saved = film.querySelector(".film__saved");
+    const voice = film.querySelector(".film__voice");
+    const bars = Array.from({ length: 34 }, () => voice.appendChild(document.createElement("i")));
+    // Three words: "clip it now".
+    const syllables = (x) => Math.max(0.05, 0.75 * Math.exp(-(((x - 0.17) / 0.085) ** 2)), 0.5 * Math.exp(-(((x - 0.42) / 0.06) ** 2)), Math.exp(-(((x - 0.75) / 0.14) ** 2))) * (0.72 + 0.28 * Math.sin(x * 91));
     const shade = film.querySelector(".film__shade");
     const note = film.querySelector(".film__toast");
     const held = film.querySelector(".held output");
@@ -288,11 +292,14 @@
     let drawn = "";
     let shot = -1;
 
-    // The scene stands still for a while for a look at the keys.
+    // The scene stands still twice: for a look at the keys, and for the voice.
     const [HOLD, HELD] = [1.9, 1.15];
+    const [SPEAK, SPOKEN] = [4.72, 1.1];
 
     function draw(raw, moved, dt, now) {
-      const p = raw < HOLD ? raw : Math.max(HOLD, raw - HELD);
+      const later = raw < HOLD ? raw : Math.max(HOLD, raw - HELD);
+      const p = later < SPEAK ? later : Math.max(SPEAK, later - SPOKEN);
+      const said = span(later, SPEAK, SPEAK + SPOKEN);
       const look_ = span(raw, HOLD, HOLD + HELD);
       const near = soft(look_, 0, 0.36) * (1 - soft(look_, 0.72, 1));
       const zoom = soft(p, 0.12, 1.75);
@@ -310,7 +317,7 @@
         pressed = now_;
         press(pressed);
       }
-      note.classList.toggle("is-on", p > PRESS + 0.1 && p < 5.15);
+      note.classList.toggle("is-on", p > PRESS + 0.1 && p < 5.15 && (said < 0.08 || said > 0.62));
       run(p > 0.4 && !pressed);
 
       // The group that everything lies in, on its way through the poses.
@@ -349,7 +356,7 @@
       held.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
       // The outline runs from now back to the oldest frame.
-      const sweep = land(p, PRESS, 4.8);
+      const sweep = land(p, PRESS, SPEAK) * (1 - soft(said, 0.04, 0.24) + land(said, 0.58, 0.84));
       const long = (room - 4.6) * frame * 1.05;
       const high = (frame * 9) / 16 + 28;
       saved.style.width = `${long + frame / 2 + 14}px`;
@@ -359,7 +366,7 @@
       saved.style.clipPath = `inset(0 0 0 ${(1 - sweep) * 100}% round 26px)`;
 
       // The keys come up from below and go down when they are pressed.
-      const up = land(p, 3.75, 4.15) * (1 - soft(p, 4.95, 5.25));
+      const up = land(p, 3.75, 4.15) * (1 - soft(p, 4.95, 5.25)) * (1 - soft(said, 0, 0.24));
       const down = span(p, PRESS - 0.12, PRESS) * (1 - span(p, 4.62, 4.8));
       const tall = W < 900;
       keys.style.opacity = up;
@@ -367,6 +374,18 @@
       for (const cap of keys.children) {
         for (const [i, slab] of [...cap.children].entries()) {
           slab.style.transform = `translateZ(${i * 7 * (1 - down * 0.72)}px)`;
+        }
+      }
+
+      // The voice takes the place of the keys. Its bars light up as it is heard.
+      const rise_ = land(said, 0.18, 0.42) * (1 - soft(p, 4.95, 5.25));
+      voice.style.opacity = rise_;
+      voice.style.transform = `translate3d(${tall ? 0 : W * 0.24}px, ${H * (tall ? 0.31 : 0.25)}px, 40px) rotateX(18deg) rotateZ(-4deg)`;
+      if (rise_ > 0) {
+        for (const [i, bar] of bars.entries()) {
+          const x = i / (bars.length - 1);
+          bar.style.transform = `scaleY(${0.06 + rise_ * syllables(x) * (0.86 + 0.14 * Math.sin(now * 0.009 + i * 1.9))})`;
+          bar.classList.toggle("is-heard", x < span(said, 0.3, 0.58) * 1.01 && said > 0.3);
         }
       }
 
@@ -395,7 +414,8 @@
       show("start", p, 0.85, 1.2, 1.65, 1.88);
       show("keys", look_, 0.2, 0.42, 0.7, 0.88);
       show("play", p, 2.55, 2.9, 3.6, 3.9);
-      show("press", p, 3.9, 4.25, 4.95, 5.25);
+      show("press", p + said * 2, 3.9, 4.25, 4.8, 5.15);
+      show("voice", said + Math.max(0, p - SPEAK), 0.2, 0.42, 1.2, 1.5);
       show("parts", p, 5.65, 6.05, 8.25, 8.5);
       show("folder", p, 8.65, 9);
       show("shelf", p, 8.55, 9);
@@ -466,7 +486,7 @@
 
     let p = 0;
     let running = 0;
-    const goal = () => clamp(-film.getBoundingClientRect().top / unit, 0, 12.2);
+    const goal = () => clamp(-film.getBoundingClientRect().top / unit, 0, 13.3);
 
     function tick(now) {
       const dt = Math.min(0.05, (now - last) / 1000 || 0);
@@ -505,7 +525,7 @@
     measure();
 
     // Links to a chapter, as it has no place of its own on the page.
-    const chapters = { "#tracks": 7.3, "#folders": 10.25 };
+    const chapters = { "#tracks": 8.4, "#folders": 11.35 };
     const follow = () => {
       if (chapters[location.hash]) {
         scrollTo({ top: film.offsetTop + chapters[location.hash] * unit, behavior: "instant" });
@@ -559,6 +579,54 @@
     turn();
   }
 
+  // --- Renver Clips: into one of the clips ------------------------------------------------------
+
+  const app = document.getElementById("clips");
+  if (!calm.matches) {
+    app.classList.add("is-live");
+    const wide = matchMedia("(min-width: 56.01rem) and (min-height: 38rem)");
+    const [pane, library, editor, first, second] = ["window", "library", "editor", "first", "second"].map((name) => app.querySelector(`.app__${name}`));
+    // Where the clip is in the list, and where its video is once it is open.
+    const TILE = [398, 606, 470];
+    const OPEN = [420, 87, 951];
+    const place = (image, [x, y, size], [toX, toY, toSize], t) => {
+      const grow = Math.exp(Math.log(toSize / size) * t);
+      const unit = pane.clientWidth / 1904;
+      // The corner of the clip goes straight from one place to the other.
+      const [left, top] = [mix(x, toX, (grow - 1) / (toSize / size - 1)), mix(y, toY, (grow - 1) / (toSize / size - 1))];
+      image.style.transform = `translate(${(left - x * grow) * unit}px, ${(top - y * grow) * unit}px) scale(${grow})`;
+    };
+    let queued = false;
+    const turn = () => {
+      queued = false;
+      const top = -app.getBoundingClientRect().top / innerHeight;
+      if (!wide.matches) {
+        for (const element of [pane, library, editor, first, second]) {
+          element.style.cssText = "";
+        }
+        return;
+      }
+      const come = land(top, -0.7, 0.25);
+      pane.style.transform = `translateY(${(1 - come) * 24}vh) rotateY(${(1 - come) * -34}deg) scale(${mix(0.7, 1, come)})`;
+      pane.style.opacity = span(come, 0.05, 0.6);
+      const dive = soft(top, 0.6, 1.45);
+      place(library, TILE, OPEN, dive);
+      place(editor, OPEN, TILE, 1 - dive);
+      editor.style.opacity = span(dive, 0.5, 0.64);
+      first.style.opacity = 1 - span(top, 0.7, 0.95);
+      second.style.opacity = span(top, 1.05, 1.3);
+    };
+    const queue = () => {
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(turn);
+      }
+    };
+    addEventListener("scroll", queue, { passive: true });
+    addEventListener("resize", queue);
+    turn();
+  }
+
   // --- A link to a folded text opens it -----------------------------------------------------
 
   const unfold = () => {
@@ -571,4 +639,9 @@
   };
   addEventListener("hashchange", unfold);
   unfold();
+  // The scenes above made the page longer after the browser went to the link.
+  const aim = location.hash.length > 1 && document.getElementById(location.hash.slice(1));
+  if (aim && !film.contains(aim)) {
+    aim.scrollIntoView({ behavior: "instant" });
+  }
 }
