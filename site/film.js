@@ -171,7 +171,9 @@
         fresh = true;
       }, () => {});
       if (!still) {
-        video.src = video.canPlayType('video/webm; codecs="av01.0.08M.10"') ? "media/montage.webm" : "media/montage.mp4";
+        // With 8 bits, as Vivaldi draws a video with 10 bits black in WebGL.
+        // The ending keeps the first one, which had 10, out of the cache.
+        video.src = video.canPlayType('video/webm; codecs="av01.0.08M.08"') ? "media/montage.webm?8" : "media/montage.mp4";
         video.preload = "auto";
         video.addEventListener("loadeddata", () => {
           picture = video;
