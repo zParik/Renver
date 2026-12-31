@@ -172,6 +172,11 @@ Bug reports, measurements and corrected translations are all useful.
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test Renver. If you like
 it, a star helps other people find it.
 
+## How it is made
+
+I used [Claude Code](https://claude.com/claude-code) to help write and optimize the
+code.
+
 ## Licence
 
 GPL-3.0-or-later. The full text is in [LICENSE](LICENSE).
