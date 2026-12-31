@@ -1,5 +1,5 @@
 [Nemo Action]
-Name=Save a copy with Renver...
+Name=Edit with Renver...
 Comment=Choose the audio tracks and the size of a copy
 Exec=nvr copy %F
 Icon-Name=video-x-generic

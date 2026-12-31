@@ -1,10 +1,11 @@
-"""Adds Renver to the menu of videos in Nautilus."""
+"""Adds "Edit with Renver" to the menu of videos in Nautilus."""
 
 import subprocess
 
 from gi.repository import GObject, Nautilus
 
 SIZES = (10, 50, 500)
+TRACKS = (("game", "Game"), ("background", "Background"), ("mic", "Microphone"), ("discord", "Discord"))
 
 
 class RenverCompress(GObject.GObject, Nautilus.MenuProvider):
@@ -14,21 +15,29 @@ class RenverCompress(GObject.GObject, Nautilus.MenuProvider):
         paths = [file.get_location().get_path() for file in files]
         if not files or None in paths or not all(file.get_mime_type().startswith("video/") for file in files):
             return []
-        top = Nautilus.MenuItem(name="Renver::compress", label="Compress with Renver")
-        menu = Nautilus.Menu()
-        top.set_submenu(menu)
+        top, menu = self.submenu("edit", "Edit with Renver")
+        # The window takes one video.
+        if len(paths) == 1:
+            menu.append_item(self.item("copy", "Choose tracks and size...", ["copy"], paths))
+        compress, sizes = self.submenu("compress", "Compress")
         for size in SIZES:
-            item = Nautilus.MenuItem(name=f"Renver::compress{size}", label=f"Fit into {size} MB")
-            item.connect("activate", self.compress, size, paths)
-            menu.append_item(item)
-        if len(paths) > 1:
-            return [top]
-        copy = Nautilus.MenuItem(name="Renver::copy", label="Save a copy with Renver...")
-        copy.connect("activate", self.copy, paths[0])
-        return [top, copy]
+            sizes.append_item(self.item(f"compress{size}", f"Fit into {size} MB", ["compress", "--size", str(size)], paths))
+        menu.append_item(compress)
+        split, tracks = self.submenu("split", "Split track")
+        for key, name in TRACKS:
+            tracks.append_item(self.item(f"split{key}", f"Only {name}", ["copy", "--track", key], paths))
+        menu.append_item(split)
+        return [top]
 
-    def copy(self, _item, path):
-        subprocess.Popen(["nvr", "copy", path], start_new_session=True)
+    def submenu(self, name, label):
+        item, menu = Nautilus.MenuItem(name=f"Renver::{name}", label=label), Nautilus.Menu()
+        item.set_submenu(menu)
+        return item, menu
 
-    def compress(self, _item, size, paths):
-        subprocess.Popen(["nvr", "compress", "--size", str(size), *paths], start_new_session=True)
+    def item(self, name, label, args, paths):
+        item = Nautilus.MenuItem(name=f"Renver::{name}", label=label)
+        item.connect("activate", self.run, args, paths)
+        return item
+
+    def run(self, _item, args, paths):
+        subprocess.Popen(["nvr", *args, *paths], start_new_session=True)

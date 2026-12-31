@@ -42,6 +42,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use compress::Compressor;
+use compress::copy::{self, Request};
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use nvr_core::hotkeys::Clip;
 use nvr_core::inputs::layout::Layout;
@@ -53,7 +54,7 @@ use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr copy FILE | nvr layout [FILE] | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr copy [--track NAME] FILE... | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
@@ -71,7 +72,8 @@ const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | 
   compress   make a copy of each video that fits into 10, 50 or 500 MB, by
              default compress_size_mb of the config. Needs no daemon
   copy       open a window to choose the audio tracks and the size of a copy
-             of the video, and make it. Needs no daemon
+             of the video, and make it. With --track game, background, mic or
+             discord, keep that track alone and ask nothing. Needs no daemon
   layout     print the keys of the input overlay as a layout file to edit:
              the usual ones, or those of a layout or NohBoard file";
 
@@ -837,28 +839,42 @@ fn compress_command(args: &[OsString]) -> Result<(), String> {
     })
 }
 
-/// `nvr copy`: asks what a copy of a video is to hold, and makes it. File
-/// managers start it, so it tells the outcome in a notification.
+/// `nvr copy`: asks what a copy of a video is to hold, or keeps the track that
+/// is named, and makes it. File managers start it, so it tells the outcome in a
+/// notification.
 fn copy_command(args: &[OsString]) -> Result<(), String> {
-    let copied = || {
-        let [video] = args else { return Err("pick one video at a time".to_string()) };
-        let config = Config::load()?;
-        let Some((source, wish)) = overlay::copy::ask(Path::new(video), &config)? else { return Ok(None) };
-        source.save(&wish, config.compress_encoder, detect::running_game().is_some(), &*stop_on_signals()?).map(Some)
+    let game = || detect::running_game().is_some();
+    let tell = |text: &str| {
+        println!("{text}");
+        notify_and_wait(text);
     };
-    match copied() {
-        Ok(None) => {}
-        Ok(Some(copy)) => {
-            let text = format!("Copy saved: {}", copy.display());
-            println!("{text}");
-            notify_and_wait(&text);
+    let ask = |video: &Path| {
+        let config = Config::load()?;
+        let Some((source, wish)) = overlay::copy::ask(video, &config)? else { return Ok(()) };
+        let copy = source.save(&wish, config.compress_encoder, game(), &*stop_on_signals()?)?;
+        tell(&format!("Copy saved: {}", copy.display()));
+        Ok(())
+    };
+    let done = Request::read(args).and_then(|request| match request {
+        Request::Ask(video) => ask(video),
+        Request::Keep(track, videos) => {
+            let stop = stop_on_signals()?;
+            let mut failed = 0;
+            for video in &videos {
+                match copy::save_track(video, track, game(), &stop) {
+                    Ok(text) => tell(&text),
+                    Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+                    Err(error) => {
+                        failed += 1;
+                        tell(&format!("No copy of {}: {error}", video.file_name().unwrap_or(video.as_os_str()).to_string_lossy()));
+                    }
+                }
+            }
+            // Each was told already.
+            if failed > 0 { std::process::exit(1) } else { Ok(()) }
         }
-        Err(error) => {
-            notify_and_wait(&format!("No copy was made: {error}"));
-            return Err(error);
-        }
-    }
-    Ok(())
+    });
+    done.inspect_err(|error: &String| notify_and_wait(&format!("No copy was made: {error}")))
 }
 
 /// Prints a layout of the input overlay as a file to edit.

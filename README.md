@@ -222,7 +222,7 @@ It also asks whether to install the key reader for the
 | `--no-start`     | Do not start the daemon now. |
 | `--key-reader`   | Also install the key reader for the [input overlay](#the-input-overlay), without asking. |
 | `--no-key-reader` | Leave the key reader out without asking, and delete it if it is there. |
-| `--context-menu` | Add [Renver to the right-click menu](#compress-any-video-from-the-file-manager) of file managers, without asking. |
+| `--context-menu` | Add [Renver to the right-click menu](#edit-any-video-from-the-file-manager) of file managers, without asking. |
 | `--no-context-menu` | Leave the right-click menu alone without asking, and delete the entries if they are there. |
 | `--version X`    | Install release X instead of the newest. |
 | `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |
@@ -551,7 +551,7 @@ that fits into 10, 50 or 500 MB. It appears next to the clip as
 clip that is already small enough gets no copy.
 
 Copies are made after you close the game. To get one at once, right-click the
-clip in [the file manager](#compress-any-video-from-the-file-manager).
+clip in [the file manager](#edit-any-video-from-the-file-manager).
 
 While copies are made or wait, the settings panel has a "Cancel compressing"
 button beside the status. It drops all of them and keeps the clips.
@@ -579,20 +579,29 @@ one, the unfinished copy is removed and made again later. Clips that wait are
 listed in `~/.local/state/nvr/small-copies`, so they survive a restart. After
 a crash, the next start of the daemon removes what was left in the clip folders.
 
-### Compress any video from the file manager
+### Edit any video from the file manager
 
-Right-click one or more videos and pick 10, 50 or 500 MB. The copy appears
-next to the video, and the original always stays. The daemon does not have to
-run. "Encode on" in the settings panel applies here too. Of a video that is
-not a Renver clip, the copy holds only the first audio track, because the
-others may be languages.
+Right-click one or more videos and open "Edit with Renver":
 
-| File manager | Where                                            |
-|--------------|--------------------------------------------------|
-| Dolphin      | "Compress with Renver"                           |
-| Nautilus     | "Compress with Renver". Needs `nautilus-python`. |
-| Nemo         | "Compress to 10 MB with Renver"                  |
-| Thunar       | "Send To"                                        |
+- **Choose tracks and size...** opens [a window](#pick-the-audio-tracks-of-a-copy)
+  with every choice. It takes one video at a time.
+- **Compress** makes a copy that fits into 10, 50 or 500 MB. "Encode on" in the
+  settings panel applies here too. Of a video that is not a Renver clip, the copy
+  holds only the first audio track, because the others may be languages.
+- **Split track** makes a copy with one audio track alone: Game, Background,
+  Microphone or Discord. The picture stays as it is. A notification says so when
+  the video has no such track, or when that track is silent.
+
+The copy appears next to the video, and the original always stays. The daemon
+does not have to run.
+
+| File manager     | Where                                                      |
+|------------------|------------------------------------------------------------|
+| Windows Explorer | "Edit with Renver". On Windows 11 under "Show more options". |
+| Dolphin          | "Edit with Renver", with all entries in one list           |
+| Nautilus         | "Edit with Renver". Needs `nautilus-python`.               |
+| Nemo             | "Edit with Renver..." for the window, and the three sizes  |
+| Thunar           | "Send To", with the window and the three sizes             |
 
 The installer asks whether to add these entries, and puts them into
 `~/.local/share`. The pacman package always has them. With a build from source
@@ -603,12 +612,12 @@ sudo cp -r packaging/share/. /usr/share/
 ```
 
 Restart the file manager afterwards. In a terminal, the same is
-`nvr compress --size 10 video.mp4`.
+`nvr compress --size 10 video.mp4` or `nvr copy --track game video.mp4`.
 
 ### Pick the audio tracks of a copy
 
-Right-click one video and pick "Save a copy with Renver...". In Thunar it is
-under "Send To". A window opens with three choices:
+Right-click one video and pick "Edit with Renver", then "Choose tracks and
+size...". A window opens with three choices:
 
 - **Audio tracks:** which of them the copy has. A track in which nothing can be
   heard is marked "silent". All tracks of a clip are on at first. Of a video that

@@ -85,7 +85,7 @@ Options:
   --key-reader     Also install nvr-input-helper, which reads the keyboard and
                    the mouse for the input overlay, without asking.
   --no-key-reader  Leave it out without asking, and delete it if it is there.
-  --context-menu   Add "Compress with Renver" to the right-click menu of
+  --context-menu   Add "Edit with Renver" to the right-click menu of
                    videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
   --no-context-menu
                    Leave it out without asking, and delete it if it is there.
@@ -542,7 +542,7 @@ install_programs() {
 # Every file manager reads entries from this folder of the user.
 MENUS="${XDG_DATA_HOME:-$HOME/.local/share}"
 MENU_FILES=(
-  kio/servicemenus/renver-{compress,copy}.desktop
+  kio/servicemenus/renver-compress.desktop
   nautilus-python/extensions/renver-compress.py
   nemo/actions/renver-{compress-{10,50,500},copy}.nemo_action
   Thunar/sendto/renver-{compress-{10,50,500},copy}.desktop
@@ -558,7 +558,7 @@ remove_menus() {
   rm -f "${found[@]}"
 }
 
-# Adds the entries for compressing videos, or leaves them out.
+# Adds the entries for videos, or leaves them out.
 context_menu() {
   local from="$TMP/$ARCHIVE/share" file text
   if [[ ! -d $from ]]; then
@@ -566,9 +566,9 @@ context_menu() {
     return 0
   fi
   if [[ -z $CONTEXT_MENU ]]; then
-    note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a copy that"
-    note "fits into 10, 50 or 500 MB. The video itself stays as it is."
-    if confirm "Do you want to add Renver compress to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
+    note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a smaller copy"
+    note "or one with other audio tracks. The video itself stays as it is."
+    if confirm "Do you want to add Renver to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
   fi
   if ((!CONTEXT_MENU)); then
     remove_menus || true

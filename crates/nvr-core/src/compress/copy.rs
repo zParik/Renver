@@ -2,6 +2,7 @@
 //! tracks, each on its own or all in one. The picture is taken over as it is,
 //! unless the copy has to fit into a size.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -174,6 +175,41 @@ impl Source {
     }
 }
 
+/// Makes a copy of the video with this track alone, and says so in words for the
+/// user.
+pub fn save_track(video: &Path, track: Track, game: bool, stop: &AtomicBool) -> Result<String, String> {
+    let source = Source::read(video)?;
+    let name = track.title();
+    let index = source.tracks.iter().position(|heard| heard.track == Some(track)).ok_or_else(|| format!("it has no {name} track"))?;
+    let wish = Wish { sound: Sound { tracks: vec![index], mixed: true }, size_mb: None };
+    let copy = source.save(&wish, Encoder::Cpu, game, stop)?;
+    let silent = if source.is_silent(index, stop) { format!(". Its {name} track is silent") } else { String::new() };
+    Ok(format!("Copy saved: {}{silent}", copy.display()))
+}
+
+/// What `copy` is asked to do by the arguments after it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request<'a> {
+    /// To ask in the window what the copy is to hold.
+    Ask(&'a Path),
+    /// To keep one track of each video.
+    Keep(Track, Vec<&'a Path>),
+}
+
+impl<'a> Request<'a> {
+    pub fn read(args: &'a [OsString]) -> Result<Self, String> {
+        match args {
+            [flag, track, videos @ ..] if flag == "--track" => {
+                let track = track.to_str().and_then(Track::from_key).ok_or("--track must be game, background, mic or discord")?;
+                if videos.is_empty() { Err("no video given".to_string()) } else { Ok(Self::Keep(track, videos.iter().map(Path::new).collect())) }
+            }
+            [video] => Ok(Self::Ask(Path::new(video))),
+            [] => Err("no video given".to_string()),
+            _ => Err("the window takes one video at a time".to_string()),
+        }
+    }
+}
+
 /// Whether `volumedetect` found nothing that can be heard.
 fn is_silence(printed: &str) -> bool {
     let after = |key: &str| printed.split(key).nth(1).and_then(|rest| rest.split_whitespace().next());
@@ -228,6 +264,32 @@ mod tests {
         // It is still a clip of Renver, with the name of the track.
         assert_eq!(Source::read(&copy).unwrap().tracks[0].track, Some(Track::Background));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_track_is_kept_by_its_name() {
+        let Some((dir, clip)) = folder("keep", &[400, 1500]) else { return };
+        let said = save_track(&clip, Track::Background, false, &NEVER).unwrap();
+        let copy = dir.join("Replay 1_Background.mp4");
+        assert_eq!(said, format!("Copy saved: {}", copy.display()));
+        assert!(loudness(&copy, 1500) > -35.0 && loudness(&copy, 400) < -40.0);
+        assert_eq!(save_track(&clip, Track::Discord, false, &NEVER), Err("it has no Discord track".to_string()));
+        assert_eq!(names(&dir).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_arguments_open_the_window_or_name_a_track() {
+        let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        let (one, track, two) = (args(&["a b.mp4"]), args(&["--track", "mic", "a.mp4", "b.mp4"]), args(&["a.mp4", "b.mp4"]));
+        assert_eq!(Request::read(&one), Ok(Request::Ask(Path::new("a b.mp4"))));
+        assert_eq!(Request::read(&track), Ok(Request::Keep(Track::Mic, vec![Path::new("a.mp4"), Path::new("b.mp4")])));
+        assert_eq!(Request::read(&two), Err("the window takes one video at a time".to_string()));
+        for wrong in [&[][..], &["--track", "desktop", "a.mp4"], &["--track", "mic"], &["--track"]] {
+            let wrong = args(wrong);
+            // A video can have any name, also this one.
+            assert_eq!(Request::read(&wrong).is_err(), wrong.len() != 1, "{wrong:?}");
+        }
     }
 
     #[test]

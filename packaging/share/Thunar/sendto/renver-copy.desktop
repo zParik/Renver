@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Renver, choose tracks and size...
+Name=Renver, edit...
 Icon=video-x-generic
 Exec=nvr copy %F
 TryExec=nvr
