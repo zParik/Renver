@@ -79,6 +79,13 @@ impl Source {
         self.media.bytes
     }
 
+    /// A video that is not there, for tests of what is shown of one.
+    #[cfg(test)]
+    pub(crate) fn sample(name: &str, secs: f64, bytes: u64, tracks: &[(Option<Track>, &str)]) -> Self {
+        let tracks: Vec<Heard> = tracks.iter().map(|(track, name)| Heard { track: *track, name: name.to_string(), rate: Some(160_000) }).collect();
+        Self { path: PathBuf::from(name), media: Media { secs, bytes, height: 1440, fps: 60.0, audio_tracks: 1, sounds: tracks.len() }, tracks }
+    }
+
     /// Whether Renver recorded it. The tracks of any other video may be the
     /// same speech in several languages.
     pub fn is_clip(&self) -> bool {

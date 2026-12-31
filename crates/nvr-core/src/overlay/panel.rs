@@ -785,7 +785,7 @@ fn codec_label(codec: &str) -> &'static str {
     }
 }
 
-fn track_label(texts: &Texts, track: Track) -> &'static str {
+pub(super) fn track_label(texts: &Texts, track: Track) -> &'static str {
     match track {
         Track::Game => texts.get(Text::TrackGame),
         Track::Background => texts.get(Text::TrackBackground),
@@ -1064,7 +1064,7 @@ impl Sketch<'_> {
 }
 
 /// Seconds as `4:09` or `1:04:09`.
-fn clock(secs: u32) -> String {
+pub(super) fn clock(secs: u32) -> String {
     match secs / 3600 {
         0 => format!("{}:{:02}", secs / 60, secs % 60),
         hours => format!("{hours}:{:02}:{:02}", secs / 60 % 60, secs % 60),
