@@ -755,23 +755,116 @@ input[type="range"]::-moz-range-thumb {
   margin-left: auto;
 }
 
-.band__art {
-  position: absolute;
-  top: 50%;
-  z-index: -1;
-  width: min(60vw, 64rem);
-  height: auto;
-  /* The prints fade to black inside the picture, as smaller dots. */
-  opacity: 0.85;
-  translate: 0 -50%;
+.band__text h2 {
+  font-size: clamp(2.4rem, 5.6vw, 4.5rem);
 }
 
-.band--art-right .band__art {
+/* The print stays beside the text for as long as the text lasts. */
+.band__side {
+  position: absolute;
+  inset-block: 0;
+  z-index: -1;
+  width: min(60vw, 64rem);
+}
+
+.band__art {
+  position: sticky;
+  top: calc(50svh - min(20vw, 21.3rem));
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-block: clamp(1rem, 4vw, 4rem);
+}
+
+.band--art-right .band__side {
   right: -7vw;
 }
 
-.band--art-left .band__art {
+.band--art-left .band__side {
   left: -7vw;
+}
+
+/* A print appears dot by dot. film.js sets how large the dots are. */
+.is-printing {
+  mask: radial-gradient(circle, #000 calc(var(--dot) - 0.6px), transparent calc(var(--dot) + 0.6px)) center / 14px 14px;
+}
+
+/* Questions: each beside its answer. */
+
+.ask {
+  padding: clamp(5rem, 11vw, 9.5rem) var(--gutter);
+}
+
+.ask h2 {
+  font-size: clamp(2.4rem, 5.6vw, 4.5rem);
+}
+
+.ask h3 {
+  margin: 0;
+  padding: 1.6rem 2rem 0 0;
+  border-top: 1px solid var(--line);
+  font-size: clamp(1.3rem, 2.1vw, 1.75rem);
+}
+
+.ask p {
+  margin: 0;
+  max-width: none;
+  padding: 0.5rem 0 1.6rem;
+}
+
+@media (min-width: 56.01rem) {
+  .ask__text {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+
+  .ask h2 {
+    grid-column: 1 / -1;
+    margin-bottom: 2.5rem;
+  }
+
+  .ask p {
+    padding: 1.75rem max(0px, 100% - var(--measure)) 1.9rem 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
+/* The last print, with the download on it. */
+
+.end {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: 100svh;
+  padding: 6rem var(--gutter);
+  overflow: clip;
+}
+
+.end__art {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 60% 50%;
+}
+
+@media (min-width: 56.01rem) {
+  .end__art {
+    left: 14%;
+  }
+}
+
+.end h2 {
+  max-width: 6ch;
+  font-size: clamp(3.4rem, 11vw, 9rem);
+  line-height: 0.92;
+}
+
+.end .actions {
+  margin-top: 1.75rem;
 }
 
 /* Steps: a line through time, ending at the key press. */
@@ -1059,7 +1152,6 @@ input[type="range"]::-moz-range-thumb {
   align-items: baseline;
   gap: 1rem 2.5rem;
   padding: 2.5rem var(--gutter) 3rem;
-  border-top: 1px solid var(--line);
   color: var(--dim);
   font-size: 0.95rem;
 }
@@ -1082,15 +1174,30 @@ input[type="range"]::-moz-range-thumb {
     padding-bottom: clamp(3.5rem, 12vw, 5rem);
   }
 
+  .band__side,
+  .band--art-left .band__side,
+  .band--art-right .band__side {
+    position: static;
+    width: auto;
+    margin: 0 calc(-1 * var(--gutter)) -1.5rem;
+  }
+
   .band__art {
     position: static;
-    display: block;
-    width: calc(100% + 2 * var(--gutter));
-    max-width: none;
     height: 62vw;
-    margin: 0 calc(-1 * var(--gutter)) -1.5rem;
+    margin: 0;
     object-fit: cover;
-    translate: none;
+  }
+
+  /* The words stand on the black below the print. */
+  .end {
+    align-items: end;
+    padding-bottom: 3rem;
+  }
+
+  .end__art {
+    height: 62%;
+    object-position: 55% 50%;
   }
 
   .band--art-left .band__text {

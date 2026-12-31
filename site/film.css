@@ -595,14 +595,114 @@
   }
 }
 
+/* What it costs: one frame of a game, the hundred it is one of, and six that fall. */
+
+.cost {
+  position: relative;
+}
+
+.cost__mark {
+  position: absolute;
+  bottom: 0;
+}
+
+.cost__stage {
+  display: grid;
+  gap: 2.5rem;
+  padding: clamp(4rem, 8vw, 7rem) var(--gutter);
+}
+
+.cost__text {
+  position: relative;
+  z-index: 1;
+}
+
+.cost__text h2 {
+  max-width: 9ch;
+  font-size: clamp(2.4rem, 5.6vw, 4.75rem);
+}
+
+.cost__text p:last-child {
+  margin: 0;
+}
+
+.cost__wall {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  aspect-ratio: 16 / 9;
+  background: url("media/wall.webp") 0 0 / 100% 100%;
+}
+
+.cost__hole,
+.cost__frame,
+.cost__one {
+  position: absolute;
+  width: 10%;
+  height: 10%;
+}
+
+/* Without scripts the class never comes, so only .js waits for it. */
+.js .cost:not(.is-near) :is(.cost__wall, .cost__frame, .cost__one) {
+  background-image: none;
+}
+
+.cost__hole {
+  background: var(--black);
+}
+
+.cost__frame {
+  background: url("media/wall.webp") 0 0 / 1000% 1000%;
+  will-change: transform;
+}
+
+.cost__one {
+  background: url("media/wall-one.webp") 0 0 / 100% 100%;
+}
+
+@media (min-width: 56.01rem) and (min-height: 38rem) {
+  .cost.is-live {
+    height: 300svh;
+  }
+
+  .cost.is-live .cost__mark {
+    top: 175svh;
+    bottom: auto;
+  }
+
+  .is-live .cost__stage {
+    position: sticky;
+    top: 0;
+    align-items: center;
+    height: 100svh;
+    padding-block: 0;
+    overflow: clip;
+    perspective: 1600px;
+  }
+
+  .is-live .cost__text {
+    position: relative;
+    grid-area: 1 / 1;
+    max-width: 25rem;
+  }
+
+  .is-live .cost__wall {
+    grid-area: 1 / 1;
+    justify-self: end;
+    width: min(64vw, 128svh);
+    transform-style: preserve-3d;
+    will-change: transform;
+  }
+}
+
 /* The rest of what there is to know, folded. */
 
 .facts {
   padding: clamp(5rem, 11vw, 9.5rem) var(--gutter) 0;
 }
 
-.facts > * {
-  max-width: 56rem;
+.facts h2 {
+  font-size: clamp(2.4rem, 5.6vw, 4.5rem);
 }
 
 .facts details {
@@ -618,14 +718,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1.15rem 0;
+  padding: 0.9rem 0;
   color: var(--white);
-  font-size: 1.3rem;
-  font-weight: 750;
-  letter-spacing: -0.01em;
-  line-height: 1.25;
+  font-size: clamp(1.45rem, 3.2vw, 2.6rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  word-spacing: 0.06em;
+  line-height: 1.15;
   list-style: none;
   cursor: pointer;
+  transition: color 0.3s var(--ease-out), padding 0.5s var(--ease-out);
 }
 
 .facts summary::-webkit-details-marker {
@@ -650,8 +753,10 @@
   translate: 0 0.15rem;
 }
 
-.facts summary:hover {
-  color: var(--pink-pale);
+.facts summary:hover,
+.facts details[open] summary {
+  padding-left: clamp(0.4rem, 1.2vw, 1.2rem);
+  color: var(--pink);
 }
 
 .facts details > :last-child {

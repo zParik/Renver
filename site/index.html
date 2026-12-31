@@ -242,6 +242,18 @@
   </div>
 </section>
 
+<section class="cost" id="cost">
+  <span class="cost__mark" id="frames"></span>
+  <div class="cost__stage">
+    <div class="cost__wall" role="img" aria-label="100 frames from War Thunder"></div>
+    <div class="cost__text">
+      <h2>6 frames in 100, worst case</h2>
+      <p>War Thunder lost 5.8% on Movie settings, with the graphics card of an RTX 5060 laptop already flat out. World War Z lost 3.5% and Age of Empires II 0.3%. Graphics built into the processor <a href="#status">can lose more</a>.</p>
+      <p><a href="https://github.com/zParik/Renver/blob/main/docs/performance.md">All measurements</a></p>
+    </div>
+  </div>
+</section>
+
 <section class="facts" id="details">
   <h2>Details</h2>
   <details>
@@ -352,7 +364,7 @@
 </section>
 
 <section class="band band--art-left" id="install">
-  <img class="band__art" src="art/guitar-wire.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__side"><img class="band__art" src="art/guitar-wire.png" alt="" width="1600" height="1067" loading="lazy"></div>
   <div class="band__text">
     <h2>Install</h2>
     <div class="pick js-only" id="pick" role="tablist" aria-label="Your system">
@@ -432,7 +444,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 </section>
 
 <section class="band band--art-right" id="run">
-  <img class="band__art" src="art/mic.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__side"><img class="band__art" src="art/mic.png" alt="" width="1600" height="1067" loading="lazy"></div>
   <div class="band__text">
     <h2>Run it on Linux</h2>
     <p>Start the daemon with your session. On Hyprland it registers four keys while it runs: <kbd>Alt</kbd>+<kbd>F10</kbd> saves a clip, <kbd>Alt</kbd>+<kbd>F9</kbd> starts and stops a recording, <kbd>Alt</kbd>+<kbd>F8</kbd> takes a screenshot, and <kbd>Alt</kbd>+<kbd>Z</kbd> opens the settings panel. KDE Plasma and GNOME get the same keys, except that GNOME has <kbd>Ctrl</kbd> in place of <kbd>Alt</kbd> for the first three.</p>
@@ -446,7 +458,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 </section>
 
 <section class="band band--art-left" id="needs">
-  <img class="band__art" src="art/keys.png" alt="" width="1600" height="1067" loading="lazy">
+  <div class="band__side"><img class="band__art" src="art/keys.png" alt="" width="1600" height="1067" loading="lazy"></div>
   <div class="band__text">
     <h2>What the Linux version needs</h2>
     <ul class="plain">
@@ -465,7 +477,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 </section>
 
 <section class="band band--art-right" id="status">
-  <img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy">
+  <div class="band__side"><img class="band__art" src="art/amp.png" alt="" width="1600" height="1071" loading="lazy"></div>
   <div class="band__text">
     <h2>Status</h2>
     <p>Version <span data-version>0.2.6-alpha</span>. The Linux version has recorded games on one machine so far: Arch Linux, Hyprland 0.57, an RTX 50-series laptop GPU.</p>
@@ -484,13 +496,13 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
   </div>
 </section>
 
-<section class="band" id="questions">
-  <div class="band__text">
+<section class="ask" id="questions">
+  <div class="ask__text">
     <h2>Questions</h2>
     <h3>Is there a ShadowPlay for Linux?</h3>
     <p>NVIDIA's own app is for Windows only. Renver does the same job on Linux: it keeps the last minutes of your game and saves them when you press a key. Support for AMD and Intel graphics is new.</p>
 
-    <h3 id="frames">Does it cost frames?</h3>
+    <h3>Does it cost frames?</h3>
     <p>Under 6% in our worst case, with the graphics card already flat out. That was War Thunder on Movie settings, on a laptop with an RTX 5060, recorded at 1440p and 60 FPS: it lost 5.8%, so 94 FPS where you had 100. World War Z lost 3.5% and Age of Empires II 0.3%. <a href="https://github.com/zParik/Renver/blob/main/docs/performance.md">All measurements</a></p>
 
     <h3>Is it free?</h3>
@@ -504,6 +516,18 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 
     <h3>How much memory does the replay buffer need?</h3>
     <p>750 MB for 5 minutes at the usual 20 Mbit/s, and 150 MB for one minute. You set both in the settings panel.</p>
+  </div>
+</section>
+
+<section class="end" id="get">
+  <img class="end__art" src="art/headphones.png" alt="" width="1600" height="1068" loading="lazy">
+  <div class="end__text">
+    <h2>Get Renver</h2>
+    <p>Free and open source, for Windows and Linux.</p>
+    <p class="actions">
+      <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases/latest">Download <span data-version>0.2.6-alpha</span></a>
+      <a class="btn" href="#install">Install steps</a>
+    </p>
   </div>
 </section>
 

@@ -547,6 +547,31 @@
     follow();
   }
 
+  // Calls back with how many screens the section's top is above the top of the screen.
+  function follow(section, turn) {
+    let queued = false;
+    let far = false;
+    const update = () => {
+      queued = false;
+      const box = section.getBoundingClientRect();
+      const away = box.top > innerHeight * 1.2 || box.bottom < innerHeight * -0.2;
+      // Once more after it left, so that it ends where it should.
+      if (!away || !far) {
+        turn(-box.top / innerHeight);
+      }
+      far = away;
+    };
+    const queue = () => {
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(update);
+      }
+    };
+    addEventListener("scroll", queue, { passive: true });
+    addEventListener("resize", queue);
+    update();
+  }
+
   if (gl && compile()) {
     start();
   } else {
@@ -637,6 +662,100 @@
     addEventListener("scroll", queue, { passive: true });
     addEventListener("resize", queue);
     turn();
+  }
+
+  // --- What it costs: 100 frames, and six of them fall -------------------------------------------
+
+  const cost = document.getElementById("cost");
+  {
+    const wall = cost.querySelector(".cost__wall");
+    const text = cost.querySelector(".cost__text");
+    // Its pictures load when it is two screens away.
+    new IntersectionObserver(([entry], watch) => {
+      if (entry.isIntersecting) {
+        cost.classList.add("is-near");
+        watch.disconnect();
+      }
+    }, { rootMargin: "200% 0px" }).observe(cost);
+    const wide = matchMedia("(min-width: 56.01rem) and (min-height: 38rem)");
+    const put = (name, column, row) => {
+      const element = wall.appendChild(document.createElement("i"));
+      element.className = name;
+      element.style.left = `${column * 10}%`;
+      element.style.top = `${row * 10}%`;
+      return element;
+    };
+    // The frame that fills the screen at first.
+    const ONE = [4, 4];
+    const LOST = [[7, 1], [2, 3], [8, 4], [5, 2], [1, 6], [6, 9]];
+    const lost = LOST.map(([column, row]) => {
+      put("cost__hole", column, row);
+      const frame = put("cost__frame", column, row);
+      frame.style.backgroundPosition = `${(column / 9) * 100}% ${(row / 9) * 100}%`;
+      return frame;
+    });
+    if (calm.matches) {
+      lost.forEach((frame) => frame.remove());
+    } else {
+      cost.classList.add("is-live");
+      const one = put("cost__one", ...ONE);
+      let size = [0, 0, 0, 0];
+      const measure = () => {
+        // Where the wall is on the stage without its transform.
+        const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = wall;
+        size = [offsetLeft, offsetTop, offsetWidth, offsetHeight];
+      };
+      const fall = (t) => {
+        lost.forEach((frame, i) => {
+          const u = span(t, i * 0.09, i * 0.09 + 0.55);
+          const way = i % 2 ? 1 : -1;
+          frame.style.transform = u ? `translate3d(${u * way * 90}%, ${u * u * 1300}%, ${land(u, 0, 0.4) * 60}px) rotateX(${u * 210}deg) rotateZ(${u * way * 70}deg)` : "none";
+          frame.style.opacity = 1 - span(u, 0.8, 1);
+        });
+      };
+      follow(cost, (top) => {
+        if (!wide.matches) {
+          wall.style.cssText = "";
+          text.style.cssText = "";
+          one.style.opacity = 0;
+          fall(span(top, -0.45, 0.35));
+          return;
+        }
+        measure();
+        const [x, y, w, h] = size;
+        // Back from the one frame to all of them.
+        const back = soft(top, 0.05, 1.15);
+        const start = Math.max(innerWidth / (w / 10), innerHeight / (h / 10)) * 1.02;
+        const grow = Math.exp(Math.log(start) * (1 - back));
+        const near = (grow - 1) / (start - 1);
+        const [cx, cy] = [x + (w * (ONE[0] + 0.5)) / 10, y + (h * (ONE[1] + 0.5)) / 10];
+        const from = [(ONE[0] + 0.5) * 10, (ONE[1] + 0.5) * 10];
+        wall.style.transformOrigin = `${from[0]}% ${from[1]}%`;
+        wall.style.transform = `translate(${(innerWidth / 2 - cx) * near}px, ${(innerHeight / 2 - cy) * near}px) scale(${grow}) rotateY(${soft(top, 0.45, 1.3) * -16}deg) rotateX(${soft(top, 0.45, 1.3) * 5}deg)`;
+        one.style.opacity = 1 - span(start / grow, 1.15, 1.7);
+        fall(span(top, 1.1, 1.95));
+        text.style.opacity = span(top, 1, 1.35);
+        text.style.transform = `translateX(${(1 - land(top, 1, 1.5)) * -60}px)`;
+      });
+    }
+  }
+
+  // --- The prints beside the text ---------------------------------------------------------------
+
+  if (!calm.matches) {
+    // From the centre of a dot to its corner; past that the print is whole.
+    const FULL = 10.6;
+    for (const art of document.querySelectorAll(".band__art, .end__art")) {
+      const last = art.classList.contains("end__art");
+      const section = art.closest("section");
+      follow(section, (top) => {
+        const t = span(top, -0.85, last ? -0.05 : -0.15);
+        const dot = 0.8 + t * (FULL - 0.8);
+        art.classList.toggle("is-printing", t < 1);
+        art.style.setProperty("--dot", `${dot.toFixed(2)}px`);
+        art.style.scale = mix(last ? 1.35 : 1.16, 1, land(top, -0.9, last ? 0 : 0.5));
+      });
+    }
   }
 
   // --- A link to a folded text opens it -----------------------------------------------------
