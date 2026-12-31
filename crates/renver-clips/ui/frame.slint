@@ -1,0 +1,96 @@
+// A frame on the video that is moved by its middle and resized by its corners.
+
+import { Look, Icon } from "parts.slint";
+
+// A part of the picture. All numbers go from 0 to 1.
+export struct Spot { x: float, y: float, w: float, h: float }
+
+component Corner inherits Rectangle {
+    in property <color> tone;
+    in property <length> reach: 26px;
+    in property <MouseCursor> pointer;
+    callback pulled(length, length);
+    callback settled;
+    width: reach;
+    height: reach;
+    Rectangle { width: touch.has-hover || touch.pressed ? 14px : 11px; height: self.width; border-radius: 3px; background: root.tone; border-width: 1px; border-color: Look.back; }
+    touch := TouchArea {
+        mouse-cursor: root.pointer;
+        moved => { root.pulled(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); }
+        pointer-event(event) => { if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.settled(); } }
+    }
+}
+
+// Covers the whole picture, and lets clicks beside the frame through.
+export component Frame inherits Rectangle {
+    in property <Spot> spot;
+    // Width for each height, both as parts of the picture. 0 for any shape.
+    in property <float> ratio;
+    in property <float> least: 0.03;
+    in property <color> tone: Look.pink;
+    in property <bool> closable;
+    in property <string> name;
+    callback changed-to(Spot);
+    callback settled;
+    callback tapped;
+    callback closed;
+    property <length> left: spot.x * root.width;
+    property <length> top: spot.y * root.height;
+    property <length> wide: spot.w * root.width;
+    property <length> high: spot.h * root.height;
+
+    // The corner across from the pulled one stays where it is.
+    function pull(right: bool, low: bool, dx: length, dy: length) {
+        let fixed-x = right ? spot.x : spot.x + spot.w;
+        let fixed-y = low ? spot.y : spot.y + spot.h;
+        let room-w = right ? 1 - fixed-x : fixed-x;
+        let room-h = low ? 1 - fixed-y : fixed-y;
+        let free-w = clamp(spot.w + (right ? 1 : -1) * (dx / root.width), root.least, max(root.least, room-w));
+        let free-h = clamp(spot.h + (low ? 1 : -1) * (dy / root.height), root.least, max(root.least, room-h));
+        let w = root.ratio > 0 ? min(max(free-w, free-h * root.ratio), min(room-w, room-h * root.ratio)) : free-w;
+        let h = root.ratio > 0 ? w / root.ratio : free-h;
+        root.changed-to({ x: right ? fixed-x : fixed-x - w, y: low ? fixed-y : fixed-y - h, w: w, h: h });
+    }
+
+    Rectangle {
+        x: left;
+        y: top;
+        width: wide;
+        height: high;
+        border-width: 2px;
+        border-color: root.tone;
+        accessible-role: image;
+        accessible-label: root.name;
+        move := TouchArea {
+            property <bool> dragged;
+            mouse-cursor: self.pressed ? grabbing : grab;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { self.dragged = false; }
+                if event.kind == PointerEventKind.up { if self.dragged { root.settled(); } else { root.tapped(); } }
+            }
+            moved => {
+                if !self.dragged && abs(self.mouse-x - self.pressed-x) < 3px && abs(self.mouse-y - self.pressed-y) < 3px { return; }
+                self.dragged = true;
+                root.changed-to({
+                    x: clamp(spot.x + (self.mouse-x - self.pressed-x) / root.width, 0, 1 - spot.w),
+                    y: clamp(spot.y + (self.mouse-y - self.pressed-y) / root.height, 0, 1 - spot.h),
+                    w: spot.w,
+                    h: spot.h,
+                });
+            }
+        }
+    }
+    Corner { x: left - 13px; y: top - 13px; tone: root.tone; pointer: nwse-resize; pulled(dx, dy) => { root.pull(false, false, dx, dy); } settled => { root.settled(); } }
+    Corner { x: left + wide - 13px; y: top - 13px; tone: root.tone; pointer: nesw-resize; pulled(dx, dy) => { root.pull(true, false, dx, dy); } settled => { root.settled(); } }
+    Corner { x: left - 13px; y: top + high - 13px; tone: root.tone; pointer: nesw-resize; pulled(dx, dy) => { root.pull(false, true, dx, dy); } settled => { root.settled(); } }
+    Corner { x: left + wide - 13px; y: top + high - 13px; tone: root.tone; pointer: nwse-resize; pulled(dx, dy) => { root.pull(true, true, dx, dy); } settled => { root.settled(); } }
+    if root.closable: Rectangle {
+        x: left + wide / 2 - 14px;
+        y: top > 38px ? top - 36px : top + high + 8px;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: #050505d0;
+        Icon { x: -2px; y: -2px; name: "Remove " + root.name; shape: "M8 8l8 8 M16 8l-8 8"; clicked => { root.closed(); } }
+    }
+}

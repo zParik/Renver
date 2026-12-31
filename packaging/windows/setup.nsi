@@ -3,7 +3,7 @@
 ;
 ; It does what install.ps1 does, in the same places: the folder
 ; %LOCALAPPDATA%\Programs\Renver, a Start menu entry, an entry under Settings >
-; Apps, and "Compress with Renver" in the right-click menu of videos. All of it
+; Apps, and "Edit with Renver" in the right-click menu of videos. All of it
 ; is for one user only, so it needs no administrator. Either one updates what
 ; the other installed.
 ;
@@ -206,7 +206,7 @@ SectionEnd
 Section "Start Renver when you sign in" WithAutostart
 SectionEnd
 
-Section '"Compress with Renver" for videos' WithMenu
+Section '"Edit with Renver" for videos' WithMenu
 SectionEnd
 
 ; After the choices, which can also be to turn something off.

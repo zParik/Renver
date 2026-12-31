@@ -49,9 +49,18 @@ pacman -Q renver-input-helper >/dev/null || fail "another setup removed the key 
 setup --no-key-reader
 if pacman -Q renver-input-helper >/dev/null 2>&1; then fail "--no-key-reader left the key reader behind"; fi
 
+echo "--- Renver Clips"
+if pacman -Q renver-clips >/dev/null 2>&1; then fail "Renver Clips was installed without a yes"; fi
+setup --clips
+pacman -Q renver-clips >/dev/null || fail "--clips did not install Renver Clips"
+setup
+pacman -Q renver-clips >/dev/null || fail "another setup removed Renver Clips"
+setup --no-clips
+if pacman -Q renver-clips >/dev/null 2>&1; then fail "--no-clips left Renver Clips behind"; fi
+
 echo "--- removal"
-setup --key-reader
+setup --key-reader --clips
 setup --uninstall
-if pacman -Qq renver renver-input-helper 2>/dev/null; then fail "a package is still installed"; fi
+if pacman -Qq renver renver-input-helper renver-clips 2>/dev/null; then fail "a package is still installed"; fi
 [[ $(cat "$config") == '# my config' ]] || fail "the config is not as it was"
 echo "The packages and renver-setup passed."

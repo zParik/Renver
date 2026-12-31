@@ -1,0 +1,42 @@
+[package]
+name = "renver-clips"
+version = "0.1.0"
+edition = "2024"
+description = "Renver Clips: look through game clips and trim them"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/zParik/Renver"
+
+# A workspace of its own: the recorder builds without the window toolkit.
+[workspace]
+
+[features]
+# Takes mouse and keys from a file, for tests. Not for a release.
+drive = []
+
+[dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+glow = "0.17"
+libc = "0.2.192"
+libloading = "0.9.1"
+nvr-core = { path = "../nvr-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# For trying things out: builds again within seconds.
+[profile.quick]
+inherits = "release"
+lto = false
+incremental = true
+opt-level = 2

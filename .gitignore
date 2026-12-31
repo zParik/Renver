@@ -26,6 +26,7 @@ rustc-ice-*.txt
 # Notes and drafts stay local. Only these are published.
 *.md
 !README.md
+!docs/*.md
 !CONTRIBUTING.md
 !AI_GUIDELINES.md
 !AGENTS.md

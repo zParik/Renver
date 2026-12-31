@@ -1,0 +1,161 @@
+// The colours and the small parts that every view uses.
+
+import "../../nvr-core/assets/Archivo-Regular.ttf";
+import "../../nvr-core/assets/Archivo-SemiBold.ttf";
+
+export global Look {
+    out property <color> back: #050505;
+    out property <color> panel: #0f0f12;
+    out property <color> line: #2c2c31;
+    out property <color> bright: #f7f7f8;
+    out property <color> text: #dadade;
+    out property <color> dim: #a0a0a8;
+    out property <color> pink: #ff2e88;
+    out property <color> pink-lit: #ff5a9f;
+    out property <color> deep: #a80f55;
+    out property <color> pale: #ffc2dd;
+    out property <int> bold: 600;
+}
+
+export component Label inherits Text {
+    color: Look.text;
+    font-family: "Archivo";
+    font-size: 15px;
+    vertical-alignment: center;
+}
+
+// A round button. `strong` is for the one thing to do, `framed` for the rest.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> framed;
+    in property <bool> enabled: true;
+    in property <length> pad: 15px;
+    in property <length> size: 15px;
+    callback clicked;
+    height: 36px;
+    min-width: label.preferred-width + 2 * pad;
+    border-radius: self.height / 2;
+    opacity: root.enabled ? 1 : 0.38;
+    background: strong ? (touch.has-hover ? Look.pink-lit : Look.pink) : touch.has-hover ? Look.panel : transparent;
+    border-width: framed || focus.has-focus ? (focus.has-focus ? 2px : 1px) : 0px;
+    border-color: focus.has-focus ? Look.pale : Look.line;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Label {
+        text: root.text;
+        font-size: root.size;
+        font-weight: Look.bold;
+        color: strong ? Look.back : Look.bright;
+        horizontal-alignment: center;
+    }
+}
+
+// An underlined word that does something.
+export component Quiet inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Look.dim;
+    callback clicked;
+    min-width: label.preferred-width;
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Label {
+        text: root.text;
+        color: touch.has-hover ? Look.bright : root.tone;
+    }
+    Rectangle { x: 0; y: 21px; height: 1px; width: label.preferred-width; background: label.color; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Icon inherits Rectangle {
+    in property <string> shape;
+    in property <color> tone: Look.bright;
+    in property <brush> fill: transparent;
+    in property <string> name;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    opacity: root.enabled ? 1 : 0.38;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.shape;
+        stroke: touch.has-hover ? Look.pink : root.tone;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        fill: root.fill;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Volume inherits Rectangle {
+    in-out property <float> value: 1;
+    in property <string> name;
+    callback changed-by-user(float);
+    height: 26px;
+    accessible-role: slider;
+    accessible-label: root.name;
+    accessible-value: round(root.value * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    property <length> room: self.width - 16px;
+    function pick(x: length) {
+        root.changed-by-user(clamp((x - 8px) / root.room, 0, 1));
+    }
+    Rectangle { x: 0; height: 5px; width: root.width; border-radius: 3px; background: Look.line; }
+    Rectangle { x: 0; height: 5px; width: 8px + root.room * root.value; border-radius: 3px; background: Look.deep; }
+    Rectangle { x: root.room * root.value; width: 16px; height: 16px; border-radius: 8px; background: touch.has-hover ? Look.pink-lit : Look.pink; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.pick(self.mouse-x); } }
+        moved => { root.pick(self.mouse-x); }
+    }
+}
+
+export component Check inherits Rectangle {
+    in-out property <bool> on;
+    in property <string> text;
+    in property <string> note;
+    callback toggled(bool);
+    height: note == "" ? 24px : 42px;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { touch.clicked(); }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.on ? Look.pink : Look.dim;
+        background: root.on ? Look.pink : transparent;
+        if root.on: Path { width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12; commands: "M2 6.5 L5 9 L10 3.5"; stroke: Look.back; stroke-width: 2px; }
+    }
+    Label { x: 32px; y: 2px; text: root.text; }
+    if root.note != "": Label { x: 32px; y: 22px; text: root.note; color: Look.dim; font-size: 13px; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.on = !root.on; root.toggled(root.on); } }
+}

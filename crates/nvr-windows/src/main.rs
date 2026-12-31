@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     // Beside the Renver that runs, and without its log.
     let result = match args.first().and_then(|word| word.to_str()) {
         Some("compress") => explorer::compress(&args[1..]),
+        Some("copy") => explorer::copy(&args[1..]),
         Some("context-menu") => explorer::context_menu(&args[1..]),
         _ => {
             run();

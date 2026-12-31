@@ -1,0 +1,50 @@
+Where the source code of this download is
+=========================================
+
+Renver Clips @VERSION@ is free software under the GNU General Public License,
+version 3 or later. The licence is in LICENSE.txt, one folder up. This build
+was made from commit @COMMIT@:
+
+  https://github.com/zParik/Renver/tree/@COMMIT@
+
+packaging/windows/package-clips.sh in that source makes this download.
+
+
+mpv is in the file libmpv-2.dll, under the GNU General Public License, version 3,
+as in LICENSE.txt. It is the unchanged file of
+
+  https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
+
+which builds it from this commit of mpv:
+
+  https://github.com/mpv-player/mpv/tree/afd386480c
+
+The folder "packages" of
+
+  https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210
+
+names the source of every library inside it and builds them.
+
+
+FFmpeg is in the files av*.dll, sw*.dll, ffmpeg.exe and ffprobe.exe. They are
+built without changes to its source, under the GNU General Public License,
+version 3, which is in FFmpeg.txt. packaging/build-ffmpeg.sh in the source of
+Renver builds them from these commits:
+
+  FFmpeg    https://github.com/FFmpeg/FFmpeg/tree/b19b76de5528db185d0887a931957afbb16d3194
+  x264      https://code.videolan.org/videolan/x264/-/tree/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
+  Headers   https://github.com/FFmpeg/nv-codec-headers/tree/7c8e7fc751f803c672b42c37d9199c8a4f98b327
+            https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0
+  libvpl    https://github.com/intel/libvpl/tree/d77f9195cf495b937631607333288fd917ae8939
+
+libvpl is Intel's library for Quick Sync, under the MIT license in libvpl.txt.
+It brings GCC's C++ library (libstdc++) into avcodec, under version 3 of the GPL
+with the GCC Runtime Library Exception 3.1.
+
+
+The text in the window is set in Archivo, under the SIL Open Font License 1.1,
+which is in Archivo-OFL.txt.
+
+Rust-crates.txt has the licences of the Rust libraries inside renver-clips.exe,
+Rust-library.html those of Rust's own library, and MinGW-w64-runtime.txt those of
+the MinGW-w64 runtime.

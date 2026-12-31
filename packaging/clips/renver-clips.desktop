@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Renver Clips
+Comment=Look through your game clips and trim them
+Exec=renver-clips
+Icon=renver-clips
+StartupWMClass=renver-clips
+Categories=AudioVideo;Video;

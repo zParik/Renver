@@ -5,7 +5,7 @@ Maintainer: zParik <72788587+zParik@users.noreply.github.com>
 Installed-Size: @SIZE@
 Section: video
 Priority: optional
-Homepage: https://zparik.github.io/Renver/
+Homepage: https://renver.app/
 Depends: renver (= @VERSION@), libc6 (>= 2.36), libgcc-s1, udev
 Description: reads the keyboard and mouse for the input overlay of Renver
  Renver can draw the keys and mouse buttons you hold into your clips. This

@@ -79,7 +79,9 @@ jobs:
           name: windows
           path: zip
       - name: Build the installer
-        run: packaging/windows/setup.sh "zip/renver-${GITHUB_REF_NAME#v}-windows-x86_64.zip" dist
+        run: |
+          packaging/windows/setup.sh "zip/renver-${GITHUB_REF_NAME#v}-windows-x86_64.zip" dist
+          packaging/windows/setup.sh "zip/renver-clips-${GITHUB_REF_NAME#v}-windows-x86_64.zip" dist
       - uses: actions/upload-artifact@v7
         with:
           name: windows-setup

@@ -1,5 +1,6 @@
-//! "Compress with Renver" in the right-click menu of Explorer: the entries, and
-//! what they start. Explorer starts one process for each selected file.
+//! "Edit with Renver" in the right-click menu of videos in Explorer: the
+//! entries, and what they start. Explorer starts one process
+//! for each selected file.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -16,7 +17,11 @@ use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HW
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::compress::compress_files;
-use crate::config::{COMPRESS_SIZES, Config};
+use crate::config::{COMPRESS_SIZES, Config, Scope, Track};
+use crate::settings::Settings;
+use crate::{language, overlay};
+use nvr_core::compress::copy::{Request, Source, save_track};
+use nvr_core::overlay::copier::Copier;
 
 /// Where the entries of the user are.
 const CLASSES: &str = r"Software\Classes\SystemFileAssociations";
@@ -31,20 +36,37 @@ fn menu_key(classes: &str, extension: &str) -> String {
     format!(r"{classes}\{extension}\shell\Renver")
 }
 
+/// The menu with the entries below it, as they are named in the registry.
+/// Explorer sorts them by the names of their keys.
+fn submenu(key: &str, text: &str) -> [Entry; 2] {
+    // Empty, which makes Explorer look for the entries below this key.
+    [(key.to_string(), "MUIVerb", text.to_string()), (key.to_string(), "SubCommands", String::new())]
+}
+
 /// Everything that the menu consists of, with `exe` as the program it starts.
 fn entries(classes: &str, exe: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
+    let command = |key: &str, text: String, args: &str| [(key.to_string(), "MUIVerb", text), (format!(r"{key}\command"), "", format!("\"{exe}\" {args} \"%1\""))];
     for extension in EXTENSIONS {
         let menu = menu_key(classes, extension);
-        entries.push((menu.clone(), "MUIVerb", "Compress with Renver".to_string()));
+        entries.extend(submenu(&menu, "Edit with Renver"));
         entries.push((menu.clone(), "Icon", exe.to_string()));
-        // Empty, which makes Explorer look for the entries below this key.
-        entries.push((menu.clone(), "SubCommands", String::new()));
-        // Explorer sorts them by the names of their keys.
+
+        let window = format!(r"{menu}\shell\1");
+        entries.extend(command(&window, "Choose tracks and size...".to_string(), "copy"));
+        // Not shown for several videos, which would each open a window.
+        entries.push((window, "MultiSelectModel", "Single".to_string()));
+
+        let compress = format!(r"{menu}\shell\2");
+        entries.extend(submenu(&compress, "Compress"));
         for (place, size) in COMPRESS_SIZES.iter().enumerate() {
-            let entry = format!(r"{menu}\shell\{}", place + 1);
-            entries.push((entry.clone(), "MUIVerb", format!("Fit into {size} MB")));
-            entries.push((format!(r"{entry}\command"), "", format!("\"{exe}\" compress --size {size} \"%1\"")));
+            entries.extend(command(&format!(r"{compress}\shell\{}", place + 1), format!("Fit into {size} MB"), &format!("compress --size {size}")));
+        }
+
+        let split = format!(r"{menu}\shell\3");
+        entries.extend(submenu(&split, "Split track"));
+        for (place, track) in Track::ALL.iter().enumerate() {
+            entries.extend(command(&format!(r"{split}\shell\{}", place + 1), format!("Only {}", track.title()), &format!("copy --track {}", track.key())));
         }
     }
     entries
@@ -64,6 +86,8 @@ pub fn context_menu(args: &[OsString]) -> Result<(), String> {
 }
 
 fn turn_on(classes: &str, exe: &str) -> Result<(), String> {
+    // An older version had other entries under the same keys.
+    turn_off(classes)?;
     entries(classes, exe).into_iter().try_for_each(|(key, name, text)| {
         let data = HSTRING::from(&text);
         let bytes = 2 * (data.len() + 1) as u32;
@@ -112,6 +136,38 @@ pub fn compress(args: &[OsString]) -> Result<(), String> {
         notify(&said.borrow());
     }
     if failed > 0 { Err(format!("{failed} of {} files got no copy", files.len())) } else { Ok(()) }
+}
+
+/// `renver.exe copy [--track NAME] FILE...`: asks what a copy of the video is to
+/// hold, or keeps the track that is named, and says how that ended.
+pub fn copy(args: &[OsString]) -> Result<(), String> {
+    let never = AtomicBool::new(false);
+    let ask = |video: &Path| {
+        let config = Config::load()?;
+        let mut copier = Copier::new(Source::read(video)?, &config.language, language::system());
+        copier.listen();
+        overlay::ask(&mut copier)?;
+        if let Some(language) = copier.language() {
+            // The Renver that runs reads the file again once it has changed.
+            let saved = Config::load().and_then(|config| Settings::new(Config::path()).change(&Config { language: language.to_string(), ..config }, Scope::InPlace));
+            if let Err(error) = saved {
+                // No reason to go without the copy.
+                eprintln!("renver: the language was not saved: {error}");
+            }
+        }
+        let Some((source, wish)) = copier.answer() else { return Ok(()) };
+        let save = || source.save(&wish, config.compress_encoder, true, &never);
+        // A copy with the same picture is no work for the processor.
+        let copy = if wish.size_mb.is_some() { one_at_a_time(w!(r"Local\RenverCompress"), save) } else { save() }?;
+        notify(&format!("Copy saved: {}", copy.display()));
+        Ok(())
+    };
+    // Explorer starts one process for each video, so the first error ends it.
+    let done = Request::read(args).and_then(|request| match request {
+        Request::Ask(video) => ask(video),
+        Request::Keep(track, videos) => videos.into_iter().try_for_each(|video| save_track(video, track, true, &never).map(|text| notify(&text))),
+    });
+    done.inspect_err(|error: &String| notify(&format!("No copy was made: {error}")))
 }
 
 /// The size in MB and the videos that the arguments name.
@@ -208,16 +264,21 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_of_video_gets_the_three_sizes_in_order() {
-        let entries = entries("X", r"C:\Program Files\Rénver\renver.exe");
-        assert_eq!(entries.len(), 12 * 9);
+    fn every_kind_of_video_gets_the_menu_in_order() {
+        let exe = r"C:\Program Files\Rénver\renver.exe";
+        let entries = entries("X", exe);
+        assert_eq!(entries.len(), 12 * 24);
         let of = |key: &str, name: &str| entries.iter().find(|entry| entry.0 == key && entry.1 == name).map(|entry| entry.2.as_str());
-        assert_eq!(of(r"X\.mp4\shell\Renver", "MUIVerb"), Some("Compress with Renver"));
+        assert_eq!(of(r"X\.mp4\shell\Renver", "MUIVerb"), Some("Edit with Renver"));
         assert_eq!(of(r"X\.ogv\shell\Renver", "SubCommands"), Some(""));
-        assert_eq!(of(r"X\.mkv\shell\Renver", "Icon"), Some(r"C:\Program Files\Rénver\renver.exe"));
-        let sizes: Vec<_> = (1..=3).filter_map(|place| of(&format!(r"X\.ts\shell\Renver\shell\{place}"), "MUIVerb")).collect();
-        assert_eq!(sizes, ["Fit into 10 MB", "Fit into 50 MB", "Fit into 500 MB"]);
-        assert_eq!(of(r"X\.mp4\shell\Renver\shell\3\command", ""), Some(r#""C:\Program Files\Rénver\renver.exe" compress --size 500 "%1""#));
+        assert_eq!(of(r"X\.mkv\shell\Renver", "Icon"), Some(exe));
+        let texts = |menu: &str, count: u32| (1..=count).filter_map(|place| of(&format!(r"X\.ts\shell\Renver{menu}\shell\{place}"), "MUIVerb")).collect::<Vec<_>>();
+        assert_eq!(texts("", 4), ["Choose tracks and size...", "Compress", "Split track"]);
+        assert_eq!(texts(r"\shell\2", 4), ["Fit into 10 MB", "Fit into 50 MB", "Fit into 500 MB"]);
+        assert_eq!(texts(r"\shell\3", 5), ["Only Game", "Only Background", "Only Microphone", "Only Discord"]);
+        let command = |place: &str| of(&format!(r"X\.mp4\shell\Renver\shell\{place}\command"), "").unwrap().strip_prefix(&format!("\"{exe}\" ")).unwrap();
+        assert_eq!([command("1"), command(r"2\shell\3"), command(r"3\shell\3")], [r#"copy "%1""#, r#"compress --size 500 "%1""#, r#"copy --track mic "%1""#]);
+        assert_eq!(of(r"X\.mp4\shell\Renver\shell\1", "MultiSelectModel"), Some("Single"));
     }
 
     #[test]
@@ -228,7 +289,12 @@ mod tests {
         // SAFETY: the zero at the end of the text is counted.
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&other), &HSTRING::from("MUIVerb"), REG_SZ.0, Some(data.as_ptr().cast()), 14) }.ok().unwrap();
         let exe = r"C:\Jeux d'été\renver.exe";
+        // What 0.2.5-alpha left, where a menu is now.
+        let old = format!(r"{root}\.mp4\shell\Renver\shell\2\command");
+        // SAFETY: as above.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&old), &HSTRING::new(), REG_SZ.0, Some(data.as_ptr().cast()), 14) }.ok().unwrap();
         turn_on(&root, exe).unwrap();
+        assert_eq!(value(&old, ""), None);
         turn_on(&root, exe).unwrap();
         for (key, name, text) in entries(&root, exe) {
             assert_eq!(value(&key, name), Some(text), "{key} {name}");

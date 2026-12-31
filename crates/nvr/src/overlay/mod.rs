@@ -5,6 +5,7 @@
 //! This module connects the panel to the config file and to the daemon.
 
 mod backend;
+pub mod copy;
 mod wayland;
 
 use nvr_core::lang;
@@ -89,6 +90,7 @@ fn test_setting(value: &str) -> Option<(Options, Option<Duration>, Vec<Input>)> 
             "backtab" => Key::BackTab,
             "left" => Key::Left,
             "right" => Key::Right,
+            "down" => Key::Down,
             "home" => Key::Home,
             "end" => Key::End,
             "enter" => Key::Enter,

@@ -15,3 +15,4 @@ rustup default stable
 git config --global --add safe.directory "$root"
 
 "$root/packaging/windows/package.sh" "$1"
+"$root/packaging/windows/package-clips.sh" "$1"

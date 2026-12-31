@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW};
 
 use crate::config::{Config, Scope, Track};
 use crate::front::{self, Program};
@@ -165,6 +165,17 @@ fn show(over: isize, mut overlay: Overlay, opened: &Cell<bool>) -> Result<(), St
         window.give_back();
     }
     outcome
+}
+
+/// Shows `app` over what is in front and waits until it closes. For a window
+/// that a program of its own opens, without a session.
+pub fn ask(app: &mut dyn App) -> Result<(), String> {
+    // SAFETY: takes nothing.
+    let mut window = win32::Window::open(unsafe { GetForegroundWindow() }.0 as isize)?;
+    window.show(app)?;
+    window.run(app)?;
+    window.give_back();
+    Ok(())
 }
 
 /// The program below the panel.

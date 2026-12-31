@@ -4,8 +4,9 @@
 #
 # It downloads a release from GitHub, checks it against the SHA-256 published
 # with that release, and puts it into %LOCALAPPDATA%\Programs\Renver. It adds a
-# Start menu entry, an entry under Settings > Apps, and "Compress with Renver"
-# in the right-click menu of videos. It asks whether Renver starts with Windows.
+# Start menu entry, an entry under Settings > Apps, and "Edit with Renver"
+# in the right-click menu of videos. It asks whether Renver starts with Windows,
+# and whether to install Renver Clips, an app to look through your clips.
 # All of it is for your user only, so it needs no administrator. Run it again to
 # update. Uninstall under Settings > Apps; your clips and settings stay.
 #
@@ -17,15 +18,18 @@
 # byte order mark in the old code page of the system.
 
 param(
-    # The release to install, for example 0.2.5-alpha. Default: the newest one for Windows.
+    # The release to install, for example 0.2.6-alpha. Default: the newest one for Windows.
     [string]$Version,
     # Install this ZIP of a release and download nothing.
     [string]$Zip,
     # Start Renver with Windows, or do not, without asking.
     [switch]$Autostart,
     [switch]$NoAutostart,
-    # Leave "Compress with Renver" out of the right-click menu.
+    # Leave "Edit with Renver" out of the right-click menu.
     [switch]$NoContextMenu,
+    # Install Renver Clips too, or do not, without asking.
+    [switch]$Clips,
+    [switch]$NoClips,
     # Do not start Renver at the end.
     [switch]$NoStart,
     # Remove Renver.
@@ -45,6 +49,7 @@ function Invoke-RenverSetup {
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Renver'
     $menu = 'HKCU:\Software\Classes\SystemFileAssociations\.mp4\shell\Renver'
+    $clipsExe = Join-Path $programs 'Renver Clips\renver-clips.exe'
     # What a release puts into the folder. Nothing else in there is touched.
     $ours = 'renver.exe', 'ffmpeg.exe', 'ffprobe.exe', 'av*.dll', 'sw*.dll', 'install.ps1', 'uninstall.exe', 'LICENSE.txt', 'licenses'
 
@@ -103,6 +108,8 @@ function Invoke-RenverSetup {
 
     # --- Parts ---------------------------------------------------------------
 
+    $asks = [Environment]::UserInteractive -and $terminal -and -not [Console]::IsInputRedirected
+
     function Has-Value($key, $name) { $null -ne (Get-ItemProperty $key -Name $name -ErrorAction SilentlyContinue) }
 
     # Ends the Renver of this folder. Returns whether one was running.
@@ -144,7 +151,7 @@ function Invoke-RenverSetup {
         # its error output for a failure of this script.
         cmd /c 'gh attestation verify --help >nul 2>nul'
         if ($LASTEXITCODE -ne 0) {
-            Note "With GitHub's program gh installed, this would also check who built the ZIP."
+            Note "With GitHub's program gh installed, this would also check who built the download."
             return
         }
         # The first releases have the proof only on GitHub, not as a file.
@@ -156,13 +163,41 @@ function Invoke-RenverSetup {
         try {
             Get-File "https://github.com/$repo/releases/download/v$version/renver-$version.attestation.jsonl" $proof
         } catch {
-            throw "The proof of who built the ZIP did not download, so nothing was installed. $($_.Exception.GetBaseException().Message)"
+            throw "The proof of who built $(Split-Path $file -Leaf) did not download, so it was not installed. $($_.Exception.GetBaseException().Message)"
         }
         $said = cmd /c "gh attestation verify ""$file"" --repo $repo --source-ref refs/tags/v$version --bundle ""$proof"" 2>&1"
         if ($LASTEXITCODE -ne 0) {
-            throw "gh could not confirm that $repo built this ZIP, so nothing was installed. $($said | Select-Object -Last 1)"
+            throw "gh could not confirm that $repo built $(Split-Path $file -Leaf), so it was not installed. $($said | Select-Object -Last 1)"
         }
         Ok "Built by $repo on GitHub from the tag v$version, checked with gh"
+    }
+
+    # The installer of Renver Clips has a folder and an uninstall entry of its own.
+    function Install-Clips($version) {
+        $temp = Join-Path $programs 'Renver Clips.new'
+        try {
+            if (Test-Path $temp) { Remove-Item $temp -Recurse -Force }
+            [void](New-Item $temp -ItemType Directory -Force)
+            $name = "renver-clips-$version-windows-x86_64-setup.exe"
+            $url = "https://github.com/$repo/releases/download/v$version/$name"
+            $file = Join-Path $temp $name
+            Get-File "$url.sha256" "$file.sha256"
+            Get-File $url $file
+            $want = ((Get-Content "$file.sha256" -Raw) -split '\s+')[0]
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $want) { throw 'The download does not match its SHA-256.' }
+            Ok ('Renver Clips {0}, {1:N0} MB, SHA-256 matches' -f $version, ((Get-Item $file).Length / 1MB))
+            Test-Origin $file $version
+            $process = Start-Process $file -ArgumentList '/S' -PassThru -Wait
+            if ($process.ExitCode -eq 2) { throw 'Renver Clips is still open. Close it first.' }
+            if ($process.ExitCode -ne 0) { throw "Its installer ended with $($process.ExitCode)." }
+            Ok 'Renver Clips is in the Start menu'
+        } catch {
+            # Renver itself is installed by now.
+            Say "    $(Pink '!') Renver Clips was not installed. $($_.Exception.GetBaseException().Message)"
+            Note 'To try again, run this installer once more.'
+        } finally {
+            if (Test-Path $temp) { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 
     function Get-File($url, $file) {
@@ -235,6 +270,7 @@ function Invoke-RenverSetup {
         if (Test-Path $entry) { Remove-Item $entry -Recurse }
         Ok 'Renver is removed'
         Note 'Your clips and settings are still there. The settings are in %APPDATA%\Renver.'
+        if (Test-Path $clipsExe) { Note 'Renver Clips stays. It has an entry of its own under Settings > Apps.' }
         Say ''
         return
     }
@@ -243,7 +279,7 @@ function Invoke-RenverSetup {
 
     Banner
 
-    Step 1 4 'CHECK'
+    Step 1 5 'CHECK'
     $build = [Environment]::OSVersion.Version.Build
     if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         throw 'Renver needs 64-bit Windows on an Intel or AMD processor, and a 64-bit PowerShell.'
@@ -258,7 +294,7 @@ function Invoke-RenverSetup {
         if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
         [void](New-Item $staging -ItemType Directory -Force)
 
-        Step 2 4 'DOWNLOAD'
+        Step 2 5 'DOWNLOAD'
         if ($Zip) {
             $file = (Resolve-Path -LiteralPath $Zip).ProviderPath
             Ok "Using $file"
@@ -283,7 +319,7 @@ function Invoke-RenverSetup {
             Test-Origin $file $Version
         }
 
-        Step 3 4 'INSTALL'
+        Step 3 5 'INSTALL'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $files = Join-Path $staging 'files'
         [IO.Compression.ZipFile]::ExtractToDirectory($file, $files)
@@ -323,15 +359,35 @@ function Invoke-RenverSetup {
         Set-Menu 'off'
     } else {
         Set-Menu 'on'
-        Ok '"Compress with Renver" in the right-click menu of videos'
+        Ok '"Edit with Renver" in the right-click menu of videos'
         if ($build -ge 22000) { Note 'Windows 11 shows it under "Show more options".' }
     }
 
-    Step 4 4 'START'
+    Step 4 5 'CLIPS'
+    $hasClips = Test-Path $clipsExe
+    if ($installed -match '^0\.(1\.|2\.[0-5]-)') {
+        Note "Renver $installed has no Renver Clips."
+    } else {
+        $wants = if ($Clips) { $true }
+        elseif ($NoClips) { $false }
+        # With -Zip nothing is downloaded.
+        elseif ($Zip) { $false }
+        elseif ($asks -and -not $hasClips) {
+            Note 'Optional: Renver Clips is an app to look through your clips. It plays all audio'
+            Note 'tracks at once, cuts out the good part, and makes copies for Discord. 54 MB.'
+            Write-Host -NoNewline "    $(Pink '?') Do you want to install the Renver Clips companion app? $(Grey '[y/N]') "
+            (Read-Host) -match '^\s*y'
+        } else { $hasClips }
+        if ($wants) { Install-Clips $installed }
+        elseif ($hasClips) { Ok 'Renver Clips stays as it is' }
+        else { Ok 'Renver Clips is not installed. To add it later, run this installer again.' }
+    }
+
+    Step 5 5 'START'
     $starts = if ($Autostart) { $true }
     elseif ($NoAutostart) { $false }
     elseif ($update) { Has-Value $run 'Renver' }
-    elseif ([Environment]::UserInteractive -and $terminal -and -not [Console]::IsInputRedirected) {
+    elseif ($asks) {
         Write-Host -NoNewline "    $(Pink '?') Start Renver when you sign in to Windows? $(Grey '[Y/n]') "
         (Read-Host) -notmatch '^\s*n'
     } else { $false }

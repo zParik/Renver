@@ -19,6 +19,7 @@ rm -rf dist
 mkdir -p "dist/$name"
 cp target/release/nvr target/release/nvr-kms-helper target/release/nvr-input-helper README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt crates/nvr-core/assets/NotoSans-OFL.txt crates/nvr-core/assets/NotoSansArabic-OFL.txt crates/nvr-core/assets/NotoSansCJK-OFL.txt "dist/$name/"
 cp -r packaging/share "dist/$name/share"
+cp -r docs "dist/$name/docs"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 rm -rf "dist/$name"

@@ -1,0 +1,552 @@
+// One clip: the video, the strip to cut it on, and what to do with the part.
+
+import { Look, Label, Pill, Icon, Quiet, Volume, Check } from "parts.slint";
+import { Frame, Spot } from "frame.slint";
+import { Lane, Hush } from "lane.slint";
+
+export struct Track { name: string, volume: float }
+// A time under the strip, and how far along it is, from 0 to 1.
+export struct Mark { text: string, place: float }
+
+// Frames on top, sound below, and the pink box around the part. All of it has
+// one scale, so the box can be taken anywhere.
+export component Strip inherits Rectangle {
+    in-out property <float> from;
+    in-out property <float> to;
+    in-out property <float> view-from;
+    in-out property <float> view-to: 1;
+    in property <float> secs: 1;
+    in property <float> at;
+    in property <image> frames;
+    in property <image> loud;
+    in property <image> loud-picked;
+    // Shortest part, and room for the edges at both ends.
+    out property <float> shortest: 1;
+    out property <length> pad: 14px;
+    out property <length> inner: max(1px, self.width - 2 * pad);
+    out property <bool> zoomed: view-to - view-from < secs - 0.05;
+    out property <bool> whole: to - from > secs - 0.05;
+    callback scrub(float);
+    callback settle;
+    callback view-changed;
+
+    pure function place(time: float) -> length { pad + (time - view-from) / max(0.001, view-to - view-from) * inner }
+    pure function time(x: length) -> float { view-from + (x - pad) / inner * (view-to - view-from) }
+    public function look(start: float, end: float) {
+        root.view-from = clamp(start, 0, max(0, secs - clamp(end - start, min(4, secs), secs)));
+        root.view-to = root.view-from + clamp(end - start, min(4, secs), secs);
+        root.view-changed();
+    }
+    public function zoom() {
+        if zoomed { look(0, secs); } else { look(from - max(3, (to - from) * 0.35), to + max(3, (to - from) * 0.35)); }
+    }
+
+    public function wheel(x: length, by: length) {
+        look(time(x) - (time(x) - view-from) * (by > 0px ? 0.8 : 1.25), time(x) + (view-to - time(x)) * (by > 0px ? 0.8 : 1.25));
+    }
+
+    // What the mouse holds: 1 the start, 2 the end, 3 the box, 4 the place.
+    property <int> held;
+    property <float> grip;
+    property <float> span;
+    property <bool> dragged;
+    pure function under(x: length) -> int {
+        x >= place(from) - pad - 3px && x < place(from) + (place(to) - place(from) > 24px ? 3px : 0px) ? 1
+            : x <= place(to) + pad + 3px && x > place(to) - (place(to) - place(from) > 24px ? 3px : 0px) ? 2
+            : x > place(from) && x < place(to) && !whole ? 3 : 4
+    }
+    function drag(x: length) {
+        if held == 1 {
+            root.from = clamp(time(x) - grip, 0, to - min(shortest, secs));
+            root.scrub(from);
+        } else if held == 2 {
+            root.to = clamp(time(x) - grip, from + min(shortest, secs), secs);
+            root.scrub(max(from, to - 0.05));
+        } else if held == 3 {
+            root.from = clamp(time(x) - grip, 0, secs - span);
+            root.to = root.from + span;
+            root.scrub(from);
+        } else if held == 4 {
+            root.scrub(clamp(time(x), 0, secs));
+        }
+    }
+
+    height: 112px;
+    border-radius: 10px;
+    clip: true;
+    background: Look.panel;
+    accessible-role: slider;
+    accessible-label: "Part of the clip";
+
+    Image { x: pad; y: 0; width: inner; height: 60px; source: root.frames; image-fit: fill; }
+    Image { x: pad; y: 60px; width: inner; height: 52px; source: root.loud; image-fit: fill; }
+    Rectangle {
+        x: max(pad, place(from));
+        y: 60px;
+        width: max(0px, min(root.width - pad, place(to)) - self.x);
+        height: 52px;
+        clip: true;
+        Image { x: pad - parent.x; y: 0; width: inner; height: 52px; source: root.loud-picked; image-fit: fill; }
+    }
+    // Darker where nothing is kept.
+    Rectangle { x: pad; width: clamp(place(from) - pad, 0px, inner); background: #0505058c; }
+    Rectangle { x: clamp(place(to), pad, root.width - pad); width: max(0px, root.width - pad - self.x); background: #0505058c; }
+    // The box.
+    Rectangle {
+        x: max(-10px, place(from));
+        width: max(0px, min(root.width + 10px, place(to)) - self.x);
+        background: touch.has-hover && under(touch.mouse-x) == 3 ? #ff2e8830 : whole ? transparent : #ff2e8814;
+        Rectangle { y: 0; height: 3px; background: Look.pink; }
+        Rectangle { y: parent.height - 3px; height: 3px; background: Look.pink; }
+    }
+    for edge in [1, 2]: Rectangle {
+        x: edge == 1 ? place(from) - pad : place(to);
+        width: pad;
+        border-top-left-radius: edge == 1 ? 8px : 0px;
+        border-bottom-left-radius: edge == 1 ? 8px : 0px;
+        border-top-right-radius: edge == 2 ? 8px : 0px;
+        border-bottom-right-radius: edge == 2 ? 8px : 0px;
+        background: held == edge || (touch.has-hover && held == 0 && under(touch.mouse-x) == edge) ? Look.pink-lit : Look.pink;
+        for line in [5px, 8px]: Rectangle { x: line; width: 1.5px; height: 26px; background: Look.back; }
+    }
+    if at >= view-from - 0.01 && at <= view-to + 0.01: Rectangle { x: place(at) - 1px; width: 2px; background: Look.bright; }
+
+    touch := TouchArea {
+        mouse-cursor: held == 3 ? grabbing : held == 0 && self.has-hover && under(self.mouse-x) == 3 ? grab : (held == 1 || held == 2 || (held == 0 && under(self.mouse-x) < 3)) ? ew-resize : pointer;
+        pointer-event(event) => {
+            if event.button != PointerEventButton.left { return; }
+            if event.kind == PointerEventKind.down {
+                root.held = under(self.mouse-x);
+                root.grip = time(self.mouse-x) - (held == 2 ? to : from);
+                root.span = to - from;
+                root.dragged = held == 4;
+                if held == 4 { drag(self.mouse-x); }
+            } else if event.kind != PointerEventKind.move && held != 0 {
+                // A click in the box is a look at that moment.
+                if !dragged && held == 3 { root.scrub(clamp(time(self.mouse-x), 0, secs)); }
+                root.held = 0;
+                root.settle();
+                if zoomed { root.view-changed(); }
+            }
+        }
+        moved => {
+            if !dragged && abs(self.mouse-x - self.pressed-x) < 4px { return; }
+            root.dragged = true;
+            drag(self.mouse-x);
+        }
+        scroll-event(event) => {
+            if held != 0 || event.delta-y == 0px { return accept; }
+            wheel(self.mouse-x, event.delta-y);
+            accept
+        }
+    }
+    // Past the end of a zoomed strip, the strip moves along.
+    Timer {
+        interval: 16ms;
+        running: held != 0 && dragged && zoomed && (touch.mouse-x < pad || touch.mouse-x > root.width - pad);
+        triggered => {
+            look(view-from + (touch.mouse-x < pad ? -1 : 1) * (view-to - view-from) * 0.012, view-to + (touch.mouse-x < pad ? -1 : 1) * (view-to - view-from) * 0.012);
+            drag(touch.mouse-x);
+        }
+    }
+}
+
+export component Player inherits Rectangle {
+    in property <string> back;
+    in property <string> number;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    in property <string> title;
+    in property <string> facts;
+    in property <image> frame;
+    in property <string> trouble;
+    in property <bool> playing;
+    in property <string> clock;
+    in property <string> total;
+    in property <[Track]> tracks;
+    in property <[Mark]> marks;
+    in property <string> chosen;
+    in property <string> clip-text;
+    in property <string> replace-text;
+    in property <string> small-note;
+    in property <bool> small-fits;
+    in property <bool> busy;
+    in-out property <bool> replace;
+    in-out property <float> from <=> strip.from;
+    in-out property <float> to <=> strip.to;
+    in-out property <float> view-from <=> strip.view-from;
+    in-out property <float> view-to <=> strip.view-to;
+    in property <float> secs <=> strip.secs;
+    in property <float> at <=> strip.at;
+    in property <image> frames <=> strip.frames;
+    in property <image> loud <=> strip.loud;
+    in property <image> loud-picked <=> strip.loud-picked;
+    out property <length> screen-width: screen.width;
+    out property <length> screen-height: screen.height;
+    out property <length> strip-width: strip.inner;
+
+    callback leave;
+    callback turn(int);
+    callback play;
+    callback scrub(float);
+    callback settle;
+    callback strip-changed;
+    callback part-changed;
+    callback volume(int, float);
+    callback cut;
+    callback small;
+    callback folder;
+    callback delete;
+
+    // What is changed in the picture.
+    in property <float> shape: 16 / 9;
+    in property <[Spot]> blurs;
+    in-out property <bool> cropping;
+    in-out property <Spot> crop: { x: 0, y: 0, w: 1, h: 1 };
+    // Width for each height of the crop, 0 for any.
+    in-out property <float> crop-shape;
+    // 0 for the size it has, 1 for 1080p, 2 for 720p.
+    in-out property <int> size;
+    in property <int> lines;
+    in-out property <bool> watermark;
+    callback look-changed;
+    callback add-blur;
+    callback blur-moved(int, Spot);
+    callback blur-settled;
+    callback blur-closed(int);
+    callback mark-toggled(bool);
+
+    // Where single tracks are silent, and the curve of each track.
+    in-out property <bool> muting;
+    in property <[Hush]> mutes;
+    in property <[image]> lanes;
+    callback mute-added(Hush);
+    callback mute-moved(int, Hush);
+    callback mute-closed(int);
+    callback mutes-settled;
+
+    // The largest crop of this shape, or a part of it, in the middle.
+    function take-shape(wanted: float, part: float) {
+        root.crop-shape = wanted;
+        if wanted > 0 {
+            let ratio = wanted / root.shape;
+            let w = min(1, ratio) * part;
+            root.crop = { x: (1 - w) / 2, y: (1 - w / ratio) / 2, w: w, h: w / ratio };
+        }
+        root.look-changed();
+    }
+
+    function pick(last: float) {
+        strip.to = secs;
+        strip.from = last == 0 ? 0 : max(0, secs - last);
+        root.part-changed();
+        root.scrub(strip.from);
+        root.settle();
+        if strip.zoomed { strip.look(0, secs); }
+    }
+    public function take-keys() { keys.focus(); }
+
+    changed screen-width => { root.strip-changed(); }
+    changed strip-width => { root.strip-changed(); }
+    changed from => { root.part-changed(); }
+    changed to => { root.part-changed(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == " " { root.play(); return accept; }
+            if event.text == Key.Escape { root.leave(); return accept; }
+            if event.text == Key.LeftArrow { root.scrub(max(0, at - 1)); root.settle(); return accept; }
+            if event.text == Key.RightArrow { root.scrub(min(secs, at + 1)); root.settle(); return accept; }
+            if event.text == "i" || event.text == "I" {
+                strip.from = clamp(at, 0, max(0, secs - 1));
+                if strip.to < strip.from + 1 { strip.to = secs; }
+                return accept;
+            }
+            if event.text == "o" || event.text == "O" {
+                strip.to = clamp(at, min(1, secs), secs);
+                if strip.from > strip.to - 1 { strip.from = 0; }
+                return accept;
+            }
+            if (event.text == "c" || event.text == "C") && !root.busy { root.cut(); return accept; }
+            reject
+        }
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-left: 26px;
+                padding-right: 22px;
+                padding-bottom: 18px;
+                HorizontalLayout {
+                    height: 60px;
+                    alignment: start;
+                    Rectangle {
+                        width: back-text.preferred-width + 34px;
+                        accessible-role: button;
+                        accessible-label: "Back to " + root.back;
+                        accessible-action-default => { root.leave(); }
+                        Path { x: -6px; width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24; commands: "M14.5 5.5L8 12l6.5 6.5"; stroke: back-text.color; stroke-width: 2px; }
+                        back-text := Label { x: 20px; text: root.back; font-size: 16px; font-weight: Look.bold; color: back-touch.has-hover ? Look.pink : Look.bright; }
+                        back-touch := TouchArea { mouse-cursor: pointer; clicked => { root.leave(); } }
+                    }
+                }
+                screen := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+                    border-radius: 12px;
+                    // No clip: with round corners, Slint would keep what it
+                    // painted here, and the video would stand still.
+                    background: black;
+                    Image { width: 100%; height: 100%; source: root.frame; image-fit: contain; }
+                    TouchArea { clicked => { keys.focus(); root.play(); } }
+                    stage := Rectangle {
+                        width: min(parent.width, parent.height * root.shape);
+                        height: min(parent.height, parent.width / root.shape);
+                        property <Spot> kept: root.cropping ? root.crop : { x: 0, y: 0, w: 1, h: 1 };
+                        property <length> kept-x: kept.x * self.width;
+                        property <length> kept-y: kept.y * self.height;
+                        property <length> kept-w: kept.w * self.width;
+                        property <length> kept-h: kept.h * self.height;
+                        if root.cropping: Rectangle {
+                            Rectangle { x: 0; y: 0; width: parent.width; height: stage.kept-y; background: #050505b0; }
+                            Rectangle { x: 0; y: stage.kept-y + stage.kept-h; width: parent.width; height: parent.height - self.y; background: #050505b0; }
+                            Rectangle { x: 0; y: stage.kept-y; width: stage.kept-x; height: stage.kept-h; background: #050505b0; }
+                            Rectangle { x: stage.kept-x + stage.kept-w; y: stage.kept-y; width: parent.width - self.x; height: stage.kept-h; background: #050505b0; }
+                        }
+                        if root.watermark: Image {
+                            property <length> short: min(stage.kept-w, stage.kept-h);
+                            source: @image-url("mark.png");
+                            height: short * 0.05;
+                            width: self.height * self.source.width / self.source.height;
+                            x: stage.kept-x + stage.kept-w - self.width - short * 0.03;
+                            y: stage.kept-y + stage.kept-h - self.height - short * 0.03;
+                        }
+                        if root.cropping: Frame {
+                            name: "Crop";
+                            spot: root.crop;
+                            ratio: root.crop-shape / root.shape;
+                            least: 0.12;
+                            changed-to(spot) => { root.crop = spot; }
+                            settled => { root.look-changed(); }
+                            tapped => { keys.focus(); root.play(); }
+                        }
+                        for blur[i] in root.blurs: Frame {
+                            name: "Blur";
+                            tone: Look.pale;
+                            closable: true;
+                            spot: blur;
+                            changed-to(spot) => { root.blur-moved(i, spot); }
+                            settled => { root.blur-settled(); }
+                            tapped => { keys.focus(); root.play(); }
+                            closed => { root.blur-closed(i); }
+                        }
+                    }
+                    if root.trouble != "": Label { text: root.trouble; color: Look.bright; horizontal-alignment: center; }
+                }
+                HorizontalLayout {
+                    height: 58px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+                    Pill { min-width: 78px; horizontal-stretch: 0; strong: true; text: root.playing ? "Pause" : "Play"; clicked => { keys.focus(); root.play(); } }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        Label { text: root.clock; color: Look.bright; }
+                        Label { text: "of " + root.total; color: Look.dim; font-size: 13px; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    for choice in [{ name: "Last 15 s", short: "15 s", last: 15 }, { name: "Last 30 s", short: "30 s", last: 30 }, { name: "Last minute", short: "1 min", last: 60 }, { name: "Everything", short: "All", last: 0 }]: Pill {
+                        text: root.width < 1010px ? choice.short : choice.name;
+                        pad: 12px;
+                        horizontal-stretch: 0;
+                        strong: choice.last < secs && abs(strip.to - secs) < 0.1 && abs(strip.from - (choice.last == 0 ? 0 : max(0, secs - choice.last))) < 0.1;
+                        clicked => { keys.focus(); root.pick(choice.last); }
+                    }
+                }
+                strip := Strip {
+                    scrub(time) => { keys.focus(); root.scrub(time); }
+                    settle => { root.settle(); }
+                    view-changed => { root.strip-changed(); }
+                }
+                if root.muting: VerticalLayout {
+                    padding-top: 6px;
+                    spacing: 4px;
+                    for loud[i] in root.lanes: Lane {
+                        track: i;
+                        name: root.tracks[i].name;
+                        loud: loud;
+                        mutes: root.mutes;
+                        at: root.at;
+                        view-from: strip.view-from;
+                        view-to: strip.view-to;
+                        pad: strip.pad;
+                        scrub(time) => { keys.focus(); root.scrub(time); root.settle(); }
+                        added(mute) => { keys.focus(); root.mute-added(mute); }
+                        changed-to(n, mute) => { root.mute-moved(n, mute); }
+                        settled => { root.mutes-settled(); }
+                        closed(n) => { root.mute-closed(n); }
+                        wheel(x, by) => { strip.wheel(x, by); }
+                    }
+                }
+                Rectangle {
+                    height: 28px;
+                    for mark in root.marks: Label {
+                        property <length> middle: clamp(strip.pad + mark.place * strip.inner, 16px, parent.width - 16px);
+                        x: middle - self.preferred-width / 2;
+                        y: 5px;
+                        text: abs(middle - part.middle) < 52px ? "" : mark.text;
+                        font-size: 12.5px;
+                        color: Look.dim;
+                    }
+                    part := Label {
+                        property <length> middle: clamp((max(strip.pad, strip.pad + (strip.from - strip.view-from) / (strip.view-to - strip.view-from) * strip.inner) + min(strip.pad + strip.inner, strip.pad + (strip.to - strip.view-from) / (strip.view-to - strip.view-from) * strip.inner)) / 2, 34px, parent.width - 34px);
+                        x: middle - self.preferred-width / 2;
+                        y: 4px;
+                        text: root.chosen;
+                        font-size: 13.5px;
+                        font-weight: Look.bold;
+                        color: Look.pink;
+                    }
+                }
+                HorizontalLayout {
+                    height: 26px;
+                    Label { text: root.muting ? "Drag over the sound to mute it" : strip.whole ? "Drag the edges to trim" : "Drag the box or its edges"; font-size: 14px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if strip.zoomed || !strip.whole: Quiet { horizontal-stretch: 0; text: strip.zoomed ? "Zoom out" : "Zoom in"; tone: Look.pale; clicked => { strip.zoom(); } }
+                }
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 16px;
+                    alignment: start;
+                    for key in [{ key: "Space", what: "play" }, { key: "I", what: "start here" }, { key: "O", what: "end here" }, { key: "C", what: "clip" }, { key: "Esc", what: "back" }]: HorizontalLayout {
+                        spacing: 5px;
+                        Rectangle { width: cap.preferred-width + 12px; height: 18px; border-width: 1px; border-radius: 5px; border-color: Look.line; cap := Label { text: key.key; font-size: 12px; font-weight: Look.bold; color: Look.bright; } }
+                        Label { text: key.what; font-size: 13px; color: Look.dim; }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Look.line; }
+            // Scrolls with the wheel in a low window. Not by dragging, which is for
+            // the volumes.
+            Flickable {
+                width: 316px;
+                horizontal-stretch: 0;
+                interactive: false;
+                content-height: side.preferred-height;
+                side := VerticalLayout {
+                    width: 316px;
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-bottom: 18px;
+                    alignment: start;
+                    HorizontalLayout {
+                        height: 60px;
+                        alignment: end;
+                        spacing: 6px;
+                        if root.number != "": Icon { y: 14px; name: "Previous clip"; shape: "M14.5 5.5L8 12l6.5 6.5"; enabled: root.has-previous; clicked => { root.turn(-1); } }
+                        if root.number != "": Label { text: root.number; font-size: 14px; color: Look.dim; }
+                        if root.number != "": Icon { y: 14px; name: "Next clip"; shape: "M9.5 5.5L16 12l-6.5 6.5"; enabled: root.has-next; clicked => { root.turn(1); } }
+                    }
+                    Label { text: root.title; font-size: 19px; font-weight: Look.bold; color: Look.bright; wrap: word-wrap; }
+                    Rectangle { height: 6px; }
+                    Label { text: root.facts; font-size: 13.5px; color: Look.dim; }
+                    Rectangle { height: 20px; }
+                    if root.tracks.length > 0: Label { text: "Sound"; font-size: 14px; font-weight: Look.bold; color: Look.bright; }
+                    for track[i] in root.tracks: HorizontalLayout {
+                        height: 34px;
+                        spacing: 8px;
+                        property <float> before: 1;
+                        Icon {
+                            y: 1px;
+                            name: (track.volume > 0 ? "Mute " : "Unmute ") + track.name;
+                            tone: track.volume > 0 ? Look.text : Look.dim;
+                            shape: track.volume > 0 ? "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M15.5 9a4.2 4.2 0 0 1 0 6 M18 6.5a7.8 7.8 0 0 1 0 11" : "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z M16 9.5l5 5 M21 9.5l-5 5";
+                            clicked => {
+                                if track.volume > 0 { parent.before = track.volume; root.volume(i, 0); } else { root.volume(i, parent.before); }
+                            }
+                        }
+                        Label { width: 86px; text: track.name; overflow: elide; color: track.volume > 0 ? Look.bright : Look.dim; }
+                        Volume { horizontal-stretch: 1; y: 4px; name: track.name; value: track.volume; changed-by-user(value) => { root.volume(i, value); } }
+                        Label { width: 42px; horizontal-alignment: right; font-size: 13px; color: Look.dim; text: track.volume > 0 ? round(track.volume * 100) + "%" : "off"; }
+                    }
+                    if root.tracks.length > 0: HorizontalLayout {
+                        padding-top: 6px;
+                        alignment: start;
+                        Pill {
+                            framed: true;
+                            strong: root.muting;
+                            text: "Mute a part";
+                            clicked => {
+                                root.muting = !root.muting;
+                                root.mutes-settled();
+                                // A word is too short to hit in a whole clip.
+                                if root.muting && !strip.zoomed && !strip.whole { strip.zoom(); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 16px; }
+                    Label { text: "Picture"; font-size: 14px; font-weight: Look.bold; color: Look.bright; }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Pill {
+                            framed: true;
+                            strong: root.cropping;
+                            text: "Crop";
+                            clicked => {
+                                root.cropping = !root.cropping;
+                                if root.cropping { root.take-shape(16 / 9, 0.6); } else { root.look-changed(); }
+                            }
+                        }
+                        Pill { framed: true; text: "Add blur"; clicked => { root.add-blur(); } }
+                    }
+                    if root.cropping: HorizontalLayout {
+                        padding-top: 8px;
+                        alignment: start;
+                        for choice in [{ name: "16:9", shape: 16 / 9 }, { name: "9:16", shape: 9 / 16 }, { name: "1:1", shape: 1 }, { name: "Free", shape: 0 }]: Pill {
+                            pad: 12px;
+                            size: 14px;
+                            text: choice.name;
+                            strong: abs(root.crop-shape - choice.shape) < 0.01;
+                            clicked => { root.take-shape(choice.shape, choice.shape > 1.5 ? 0.6 : 1); }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        alignment: start;
+                        for choice[i] in [{ name: "Same size", lines: 0 }, { name: "1080p", lines: 1080 }, { name: "720p", lines: 720 }]: Pill {
+                            pad: 12px;
+                            size: 14px;
+                            text: choice.name;
+                            // Without a crop, more pixels would only take room.
+                            enabled: i == 0 || root.cropping || choice.lines < root.lines;
+                            strong: root.size == i;
+                            clicked => { root.size = i; root.look-changed(); }
+                        }
+                    }
+                    Rectangle { height: 20px; }
+                    Pill { height: 44px; strong: true; enabled: !root.busy; text: root.busy ? "Clipping" : root.clip-text; clicked => { root.cut(); } }
+                    Rectangle { height: 8px; }
+                    Check { text: root.replace-text; on <=> root.replace; }
+                    Check { text: "Renver watermark"; note: "It'd make us really happy UwU"; on <=> root.watermark; toggled(on) => { root.mark-toggled(on); } }
+                    Rectangle { height: 16px; }
+                    Pill { height: 44px; framed: true; enabled: root.small-fits && !root.busy; text: "Copy for Discord"; clicked => { root.small(); } }
+                    Label { height: 26px; text: " " + root.small-note; font-size: 13.5px; color: Look.dim; }
+                    Rectangle { height: 14px; }
+                    HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        Quiet { text: "Show in folder"; clicked => { root.folder(); } }
+                        Quiet { text: "Delete"; clicked => { root.delete(); } }
+                    }
+                }
+            }
+        }
+    }
+}

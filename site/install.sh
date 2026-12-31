@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Renver installer for Arch Linux with Hyprland.
 #
-#   curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+#   curl -fsSL https://renver.app/install.sh | bash
 #
 # It installs the packages Renver needs, downloads a release from GitHub and
 # checks it against the SHA-256 published with that release, copies the two
 # programs into /usr/local/bin, gives nvr-kms-helper the capability it needs
 # to read the screen, adds one line to your Hyprland config that starts the
 # daemon, and starts the daemon. It asks whether to add nvr-input-helper, the
-# optional program that reads the keyboard for the input overlay, and leaves
-# it out unless you say yes. Options go after `bash -s --`; `--help`
+# optional program that reads the keyboard for the input overlay, and Renver
+# Clips, an app to look through your clips, and leaves both out unless you say
+# yes. Options go after `bash -s --`; `--help`
 # lists them. With --uninstall it takes all of that out again, which is what
 # uninstall.sh at the same address runs.
 #
@@ -24,8 +25,10 @@ set -euo pipefail
 REPO="zParik/Renver"
 PACKAGES=(ffmpeg pipewire libglvnd libxkbcommon libnotify)
 # What an install puts into the program folder.
-PROGRAMS=(nvr nvr-kms-helper nvr-input-helper)
-STEPS=6
+PROGRAMS=(nvr nvr-kms-helper nvr-input-helper renver-clips)
+# What Renver Clips needs beside those.
+CLIPS_PACKAGES=(mpv fontconfig glib2 libxcursor libxi libxkbcommon-x11 wayland)
+STEPS=7
 # The comment the installer writes above its line in a Hyprland config. The
 # uninstaller removes that comment and the line under it, and no other line.
 MARK="Renver: start the replay daemon with the session."
@@ -40,12 +43,15 @@ UNINSTALL=0
 # 1 when this runs as renver-setup from the pacman package.
 SETUP=0
 READER_PACKAGE="renver-input-helper"
+CLIPS_PACKAGE="renver-clips"
 # 1 when the NVIDIA driver is too old for the FFmpeg of Arch.
 OLD_NVIDIA=0
 # Whether to install the key reader: 1, 0, or empty to ask.
 KEY_READER=""
 # Whether to add the entries to the file managers: 1, 0, or empty to ask.
 CONTEXT_MENU=""
+# Whether to install Renver Clips: 1, 0, or empty to ask.
+CLIPS=""
 
 usage() {
   if ((SETUP)); then
@@ -63,6 +69,9 @@ Options:
   --key-reader     Install the package renver-input-helper, which reads the
                    keyboard and the mouse for the input overlay, without asking.
   --no-key-reader  Leave it out without asking, and remove it if it is there.
+  --clips          Install the package renver-clips, an app to look through your
+                   clips and trim them, without asking.
+  --no-clips       Leave it out without asking, and remove it if it is there.
   --yes            Ask nothing and take the default answers.
   --uninstall      Stop the daemon, remove the packages and take the start line
                    out of the Hyprland config. It keeps your clips and settings.
@@ -73,8 +82,8 @@ EOF_SETUP
   cat <<'EOF'
 Renver installer for Arch Linux with Hyprland.
 
-  curl -fsSL https://zparik.github.io/Renver/install.sh | bash
-  curl -fsSL https://zparik.github.io/Renver/install.sh | bash -s -- [options]
+  curl -fsSL https://renver.app/install.sh | bash
+  curl -fsSL https://renver.app/install.sh | bash -s -- [options]
 
 Options:
   --config FILE    The Hyprland config file that gets the line starting the
@@ -85,11 +94,14 @@ Options:
   --key-reader     Also install nvr-input-helper, which reads the keyboard and
                    the mouse for the input overlay, without asking.
   --no-key-reader  Leave it out without asking, and delete it if it is there.
-  --context-menu   Add "Compress with Renver" to the right-click menu of
+  --context-menu   Add "Edit with Renver" to the right-click menu of
                    videos in Dolphin, Nautilus, Nemo and Thunar, without asking.
   --no-context-menu
                    Leave it out without asking, and delete it if it is there.
-  --version X      Install release X, for example 0.2.5-alpha.
+  --clips          Also install Renver Clips, an app to look through your clips
+                   and trim them, without asking.
+  --no-clips       Leave it out without asking, and delete it if it is there.
+  --version X      Install release X, for example 0.2.6-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.
@@ -406,7 +418,6 @@ fetch() {
 }
 
 download() {
-  local base
   if [[ -z $VERSION ]]; then
     # This page forwards to the newest release. GitHub's API would tell it too,
     # but answers an address only 60 times an hour.
@@ -430,18 +441,24 @@ download() {
       note "The FFmpeg of Arch needs NVIDIA driver 610, so this takes the build that brings its own."
     fi
   fi
-  base="https://github.com/$REPO/releases/download/v$VERSION"
   note "Renver $VERSION from github.com/$REPO"
-  if ! fetch "$base/$ARCHIVE.tar.gz" "$TMP/$ARCHIVE.tar.gz"; then
-    die "Could not download $ARCHIVE.tar.gz." "Releases are listed at https://github.com/$REPO/releases"
+  get_archive "$ARCHIVE" "Nothing was installed."
+}
+
+# Downloads the archive $1 of the release and checks it. $2 is what to say
+# about the install when that fails.
+get_archive() {
+  local archive=$1 left=$2 base="https://github.com/$REPO/releases/download/v$VERSION"
+  if ! fetch "$base/$archive.tar.gz" "$TMP/$archive.tar.gz"; then
+    die "Could not download $archive.tar.gz." "Releases are listed at https://github.com/$REPO/releases"
   fi
-  if ! curl -fsSL --retry 2 -o "$TMP/$ARCHIVE.tar.gz.sha256" "$base/$ARCHIVE.tar.gz.sha256"; then
-    die "Could not download the checksum of $ARCHIVE.tar.gz."
+  if ! curl -fsSL --retry 2 -o "$TMP/$archive.tar.gz.sha256" "$base/$archive.tar.gz.sha256"; then
+    die "Could not download the checksum of $archive.tar.gz."
   fi
-  if ! (cd "$TMP" && sha256sum -c --status "$ARCHIVE.tar.gz.sha256"); then
-    die "The download does not match its published SHA-256." "Nothing was installed. Run the installer again."
+  if ! (cd "$TMP" && sha256sum -c --status "$archive.tar.gz.sha256"); then
+    die "The download does not match its published SHA-256." "$left Run the installer again."
   fi
-  if ((!TTY)); then ok "$ARCHIVE.tar.gz, $(megabytes "$(stat -c %s "$TMP/$ARCHIVE.tar.gz")") MB"; fi
+  if ((!TTY)); then ok "$archive.tar.gz, $(megabytes "$(stat -c %s "$TMP/$archive.tar.gz")") MB"; fi
   ok "The SHA-256 matches the one published with the release"
   check_origin
 }
@@ -449,6 +466,7 @@ download() {
 # The checksum lies next to the archive, so who can swap one can swap both.
 # GitHub's signed proof names the commit and the workflow that built the
 # archive. Only GitHub's own program gh can check it, and it needs no login.
+# It takes the names of get_archive, which calls it.
 check_origin() {
   if ! command -v gh >/dev/null || ! gh attestation verify --help >/dev/null 2>&1; then
     note "With GitHub's program gh installed, this would also check who built the archive."
@@ -460,11 +478,11 @@ check_origin() {
     return 0
   fi
   if ! curl -fsSL --retry 2 -o "$TMP/proof.jsonl" "$base/renver-$VERSION.attestation.jsonl"; then
-    die "Could not download the proof of who built $ARCHIVE.tar.gz." "Nothing was installed. Run the installer again."
+    die "Could not download the proof of who built $archive.tar.gz." "$left Run the installer again."
   fi
-  if ! gh attestation verify "$TMP/$ARCHIVE.tar.gz" --repo "$REPO" --source-ref "refs/tags/v$VERSION" \
+  if ! gh attestation verify "$TMP/$archive.tar.gz" --repo "$REPO" --source-ref "refs/tags/v$VERSION" \
     --bundle "$TMP/proof.jsonl" >/dev/null 2>"$TMP/proof.log"; then
-    die "gh could not confirm that $REPO built this archive: $(tail -n 1 "$TMP/proof.log")" "Nothing was installed."
+    die "gh could not confirm that $REPO built this archive: $(tail -n 1 "$TMP/proof.log")" "$left"
   fi
   ok "Built by $REPO on GitHub from the tag v$VERSION, checked with gh"
 }
@@ -544,8 +562,8 @@ MENUS="${XDG_DATA_HOME:-$HOME/.local/share}"
 MENU_FILES=(
   kio/servicemenus/renver-compress.desktop
   nautilus-python/extensions/renver-compress.py
-  nemo/actions/renver-compress-{10,50,500}.nemo_action
-  Thunar/sendto/renver-compress-{10,50,500}.desktop
+  nemo/actions/renver-{compress-{10,50,500},copy}.nemo_action
+  Thunar/sendto/renver-{compress-{10,50,500},copy}.desktop
 )
 
 # Deletes the entries. Fails when there were none.
@@ -558,7 +576,7 @@ remove_menus() {
   rm -f "${found[@]}"
 }
 
-# Adds the entries for compressing videos, or leaves them out.
+# Adds the entries for videos, or leaves them out.
 context_menu() {
   local from="$TMP/$ARCHIVE/share" file text
   if [[ ! -d $from ]]; then
@@ -566,9 +584,9 @@ context_menu() {
     return 0
   fi
   if [[ -z $CONTEXT_MENU ]]; then
-    note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a copy that"
-    note "fits into 10, 50 or 500 MB. The video itself stays as it is."
-    if confirm "Do you want to add Renver compress to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
+    note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a smaller copy"
+    note "or one with other audio tracks. The video itself stays as it is."
+    if confirm "Do you want to add Renver to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
   fi
   if ((!CONTEXT_MENU)); then
     remove_menus || true
@@ -576,6 +594,8 @@ context_menu() {
     return 0
   fi
   for file in "${MENU_FILES[@]}"; do
+    # Releases up to 0.2.5-alpha have fewer entries.
+    [[ -e $from/$file ]] || continue
     text=$(<"$from/$file")
     # A file manager finds a plain `nvr` only on the PATH.
     if [[ $NVR != nvr ]]; then
@@ -595,7 +615,104 @@ context_menu() {
   fi
 }
 
+# --- Renver Clips ------------------------------------------------------------
+
+CLIPS_FILES=(applications/renver-clips.desktop icons/hicolor/scalable/apps/renver-clips.svg)
+
+# Asks about Renver Clips unless an option answered. $1 is y if it is
+# installed already. It then stays when nobody can be asked.
+ask_for_clips() {
+  if [[ -n $CLIPS ]]; then return 0; fi
+  note "Optional: Renver Clips is an app to look through your clips. It plays all audio"
+  note "tracks at once, cuts out the good part, and makes copies for Discord."
+  if confirm "Do you want to install the Renver Clips companion app?" "$1"; then CLIPS=1; else CLIPS=0; fi
+}
+
+# Deletes Renver Clips from the app menu.
+remove_clips_entry() { rm -f "${CLIPS_FILES[@]/#/$MENUS/}"; }
+
+# Installs, updates or leaves out Renver Clips. When that fails, the rest of
+# the install goes on.
+clips() {
+  local to="$PREFIX/renver-clips" present=n
+  if [[ $VERSION =~ ^0\.(1\.|2\.[0-5]-) ]]; then
+    note "Renver $VERSION has no Renver Clips."
+    return 0
+  fi
+  if pacman -Qq "$CLIPS_PACKAGE" >/dev/null 2>&1; then
+    ok "Renver Clips is installed with pacman already"
+    return 0
+  fi
+  if [[ -e $to ]]; then present=y; fi
+  ask_for_clips "$present"
+  if ((!CLIPS)); then
+    if [[ -e $to ]]; then as_root rm -f "$to"; fi
+    remove_clips_entry
+    ok "Renver Clips is not installed. To add it later, run the installer with --clips"
+    return 0
+  fi
+  # In a shell of its own, so that a failure ends only this part.
+  if (install_clips "$to"); then
+    ok "Renver Clips is in your app menu"
+  else
+    warn "Renver Clips was not installed. Renver itself is. To try again, run the installer with --clips"
+  fi
+}
+
+install_clips() {
+  local to=$1 name="renver-clips-$VERSION-x86_64-linux" missing=() run=renver-clips
+  mapfile -t missing < <(pacman -T "${CLIPS_PACKAGES[@]}" 2>/dev/null || true)
+  if ((${#missing[@]})) && ! quietly "Installing ${missing[*]}" as_root pacman -S --needed --noconfirm "${missing[@]}"; then
+    die "pacman could not install ${missing[*]}." "Run 'sudo pacman -Syu', then start the installer again."
+  fi
+  get_archive "$name" "Renver Clips was not installed."
+  tar -xzf "$TMP/$name.tar.gz" -C "$TMP" || die "The archive of Renver Clips cannot be unpacked."
+  if [[ -w $PREFIX ]]; then
+    install -Dm755 "$TMP/$name/renver-clips" "$to" || die "Could not write $to."
+  else
+    as_root install -Dm755 "$TMP/$name/renver-clips" "$to" || die "Could not write $to."
+  fi
+  # The app menu finds a plain name only on the PATH.
+  if [[ $NVR != nvr ]]; then run="\"$to\""; fi
+  mkdir -p "$MENUS/applications" "$MENUS/icons/hicolor/scalable/apps" || die "Could not write to $(short "$MENUS")."
+  sed "s|^Exec=.*|Exec=$run|" "$TMP/$name/renver-clips.desktop" >"$MENUS/${CLIPS_FILES[0]}" || die "Could not write to $(short "$MENUS")."
+  install -m644 "$TMP/$name/renver-clips.svg" "$MENUS/${CLIPS_FILES[1]}" || die "Could not write to $(short "$MENUS")."
+}
+
+# The same for the pacman package.
+clips_package() {
+  local present=n
+  if pacman -Qq "$CLIPS_PACKAGE" >/dev/null 2>&1; then present=y; fi
+  # Releases before 0.2.6 have no such package.
+  if [[ $present == n ]] && ! pacman -Si "$CLIPS_PACKAGE" >/dev/null 2>&1; then
+    note "The package $CLIPS_PACKAGE is not in your repositories. Run 'sudo pacman -Syu' and try again."
+    return 0
+  fi
+  if [[ $present == y || -n $CLIPS_BEFORE ]]; then ask_for_clips y; else ask_for_clips n; fi
+  if ((CLIPS)); then
+    if [[ $present == n ]]; then
+      get_root "Root is needed for pacman."
+      if ! quietly "Installing $CLIPS_PACKAGE" as_root pacman -S --needed --noconfirm "$CLIPS_PACKAGE"; then
+        warn "pacman could not install $CLIPS_PACKAGE. Try: sudo pacman -Syu $CLIPS_PACKAGE"
+        return 0
+      fi
+    fi
+    ok "Renver Clips is in your app menu"
+    return 0
+  fi
+  if [[ $present == y ]]; then
+    get_root "Root is needed for pacman."
+    if ! quietly "Removing $CLIPS_PACKAGE" as_root pacman -R --noconfirm "$CLIPS_PACKAGE"; then
+      die "pacman could not remove $CLIPS_PACKAGE."
+    fi
+  fi
+  ok "Renver Clips is not installed. To add it later, run renver-setup again"
+}
+
 # --- Setup of the pacman package ---------------------------------------------
+
+# Set when old_copies deleted a Renver Clips of install.sh.
+CLIPS_BEFORE=""
 
 check_package() {
   if ((EUID == 0)); then
@@ -613,7 +730,7 @@ check_package() {
   if ((OLD_NVIDIA)); then
     warn "The pacman package cannot record with this NVIDIA driver, because the FFmpeg of Arch needs 610."
     note "Remove the package and use the installer, which takes another build:"
-    note "sudo pacman -Rc renver && curl -fsSL https://zparik.github.io/Renver/install.sh | bash"
+    note "sudo pacman -Rc renver && curl -fsSL https://renver.app/install.sh | bash"
   fi
   old_copies
 }
@@ -630,6 +747,10 @@ old_copies() {
   if ((!INTERACTIVE && !ASSUME_YES)); then
     warn "$folder has an older Renver, which runs in place of this one. Delete it: sudo rm ${found[*]}"
   elif confirm "Delete the older Renver in $folder? It runs in place of this one." y; then
+    if [[ -e $folder/renver-clips ]]; then
+      CLIPS_BEFORE=1
+      remove_clips_entry
+    fi
     as_root rm -f "${found[@]}"
     ok "Deleted the older Renver from $folder"
   else
@@ -941,7 +1062,7 @@ uninstall() {
 
   step 2 REMOVE
   if ((SETUP)); then
-    mapfile -t found < <(pacman -Qq renver "$READER_PACKAGE" 2>/dev/null || true)
+    mapfile -t found < <(pacman -Qq renver "$READER_PACKAGE" "$CLIPS_PACKAGE" 2>/dev/null || true)
     get_root "Root is needed for pacman."
     if ! quietly "Removing ${found[*]}" as_root pacman -R --noconfirm "${found[@]}"; then
       die "pacman could not remove ${found[*]}."
@@ -950,6 +1071,7 @@ uninstall() {
     ok "Removed the packages ${left// / and }"
   else
     remove_programs
+    remove_clips_entry
   fi
   if remove_menus; then ok "Took Renver out of the context menu"; fi
 
@@ -1015,6 +1137,8 @@ main() {
       --no-key-reader) KEY_READER=0 ;;
       --context-menu) CONTEXT_MENU=1 ;;
       --no-context-menu) CONTEXT_MENU=0 ;;
+      --clips) CLIPS=1 ;;
+      --no-clips) CLIPS=0 ;;
       --yes | -y) ASSUME_YES=1 ;;
       --uninstall) UNINSTALL=1 ;;
       --help | -h)
@@ -1043,13 +1167,15 @@ main() {
   fi
 
   if ((SETUP)); then
-    STEPS=3
+    STEPS=4
     banner
     step 1 CHECK
     check_package
     step 2 "KEYS"
     key_reader_package
-    step 3 HYPRLAND
+    step 3 CLIPS
+    clips_package
+    step 4 HYPRLAND
     autostart
     summary
     return 0
@@ -1066,7 +1192,9 @@ main() {
   install_programs
   step 5 MENU
   context_menu
-  step 6 HYPRLAND
+  step 6 CLIPS
+  clips
+  step 7 HYPRLAND
   autostart
   summary
 }
