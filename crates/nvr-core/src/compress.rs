@@ -27,10 +27,14 @@ mod system;
 #[path = "compress/windows.rs"]
 pub mod system;
 
+pub mod copy;
+
 /// Part of the size that the streams may fill. The rest is for the container
 /// and for an encoder that lands above its target.
 const FILL: f64 = 0.95;
 const AUDIO_KBPS: u32 = 96;
+/// The same for a mix in a copy that need not be small, as in a clip.
+const MIX_KBPS: u32 = 160;
 /// Below this an encoder cannot follow the target any more.
 const MIN_VIDEO_KBPS: u32 = 50;
 const MAX_HEIGHT: u32 = 1080;
@@ -284,6 +288,33 @@ struct Media {
     /// are parts of one sound, and the first of any other video, whose tracks
     /// may be languages.
     audio_tracks: usize,
+    /// All audio tracks there are.
+    sounds: usize,
+}
+
+/// The sound of a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sound {
+    /// The audio tracks of the clip that go into it, counted from 0.
+    pub tracks: Vec<usize>,
+    /// Whether they become one track.
+    pub mixed: bool,
+}
+
+impl Sound {
+    /// The first `tracks` tracks as one.
+    fn mix_of(tracks: usize) -> Self {
+        Self { tracks: (0..tracks).collect(), mixed: true }
+    }
+
+    /// How many audio tracks the copy has.
+    fn streams(&self) -> usize {
+        if self.mixed { self.tracks.len().min(1) } else { self.tracks.len() }
+    }
+
+    fn kbps(&self) -> u32 {
+        AUDIO_KBPS * self.streams() as u32
+    }
 }
 
 impl Media {
@@ -310,6 +341,7 @@ impl Media {
             height: values("height").find_map(|value| value.parse().ok()).filter(|height| *height > 0)?,
             fps: values("avg_frame_rate").find_map(rate)?,
             audio_tracks: if ours == audio { audio } else { 1 },
+            sounds: audio,
         })
     }
 }
@@ -326,8 +358,8 @@ struct Plan {
 impl Plan {
     /// Spreads `limit` bytes over the clip. The fewer bits there are, the
     /// smaller the picture gets, because a large one would fall apart.
-    fn new(clip: &Media, limit: u64) -> Self {
-        let audio = if clip.audio_tracks > 0 { AUDIO_KBPS as f64 } else { 0.0 };
+    fn new(clip: &Media, sound: &Sound, limit: u64) -> Self {
+        let audio = sound.kbps() as f64;
         let total = limit as f64 * FILL * 8.0 / 1000.0 / clip.secs;
         let video_kbps = ((total - audio) as u32).max(MIN_VIDEO_KBPS);
         let most = match video_kbps {
@@ -340,9 +372,8 @@ impl Plan {
     }
 
     /// False when even the lowest bitrates fill more than `limit`.
-    fn possible(clip: &Media, limit: u64) -> bool {
-        let audio = if clip.audio_tracks > 0 { AUDIO_KBPS } else { 0 };
-        (audio + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0 * clip.secs <= limit as f64
+    fn possible(clip: &Media, sound: &Sound, limit: u64) -> bool {
+        (sound.kbps() + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0 * clip.secs <= limit as f64
     }
 
     /// The plan after a copy came out at `bytes`, above `limit`.
@@ -352,14 +383,14 @@ impl Plan {
     }
 
     /// The `ffmpeg` arguments of each run that makes the copy.
-    fn runs(&self, clip: &Path, audio_tracks: usize, encoder: Encoder, threads: usize) -> Vec<Vec<OsString>> {
+    fn runs(&self, clip: &Path, sound: &Sound, encoder: Encoder, threads: usize) -> Vec<Vec<OsString>> {
         let fps = self.fps.map(|fps| format!("fps={fps},")).unwrap_or_default();
         let (height, kbps) = (self.height, self.video_kbps);
         let run = |before: &str, after: &str, audio: bool| {
             let mut args: Vec<OsString> = format!("-v error -nostdin -y {before} -i").split_whitespace().map(OsString::from).collect();
             args.push(clip.into());
             args.extend(format!("-map 0:V:0 {after}").split_whitespace().map(OsString::from));
-            args.extend(if audio { audio_args(audio_tracks) } else { vec!["-an".into()] });
+            args.extend(if audio { audio_args(sound, Some(AUDIO_KBPS)) } else { vec!["-an".into()] });
             args
         };
         let to_file = |mut args: Vec<OsString>| {
@@ -385,19 +416,26 @@ impl Plan {
     }
 }
 
-/// Puts every audio track of a clip into one, because players and Discord
-/// play only the first. Each keeps its loudness, and the limiter catches the
-/// sum where it would clip.
-fn audio_args(tracks: usize) -> Vec<OsString> {
-    let mut args: Vec<String> = match tracks {
-        0 => return Vec::new(),
-        1 => ["-map", "0:a:0"].map(String::from).into(),
-        _ => {
-            let inputs: String = (0..tracks).map(|track| format!("[0:a:{track}]")).collect();
-            vec!["-filter_complex".into(), format!("{inputs}amix=inputs={tracks}:duration=longest:normalize=0,alimiter=limit=0.95:level=false[mix]"), "-map".into(), "[mix]".into()]
-        }
-    };
-    args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{AUDIO_KBPS}k"), "-ac".into(), "2".into()]);
+/// The arguments for the sound of a copy, encoded at `kbps` a track. Without
+/// that, a track that is not mixed is taken over as it is.
+///
+/// In a mix each track keeps its loudness, and the limiter catches the sum
+/// where it would clip.
+fn audio_args(sound: &Sound, kbps: Option<u32>) -> Vec<OsString> {
+    let mixed = sound.mixed && sound.tracks.len() > 1;
+    let mut args: Vec<String> = Vec::new();
+    if mixed {
+        let inputs: String = sound.tracks.iter().map(|track| format!("[0:a:{track}]")).collect();
+        let count = sound.tracks.len();
+        args.extend(["-filter_complex".into(), format!("{inputs}amix=inputs={count}:duration=longest:normalize=0,alimiter=limit=0.95:level=false[mix]"), "-map".into(), "[mix]".into()]);
+    } else {
+        args.extend(sound.tracks.iter().flat_map(|track| ["-map".to_string(), format!("0:a:{track}")]));
+    }
+    match kbps.or(mixed.then_some(MIX_KBPS)) {
+        _ if sound.tracks.is_empty() => {}
+        Some(kbps) => args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{kbps}k"), "-ac".into(), "2".into()]),
+        None => args.extend(["-c:a".into(), "copy".into()]),
+    }
     args.into_iter().map(OsString::from).collect()
 }
 
@@ -420,6 +458,8 @@ fn thread_count(processors: usize, game: bool, memory: Option<u64>) -> usize {
 #[derive(Debug, PartialEq)]
 struct Output {
     text: String,
+    /// What it reported beside that.
+    errors: String,
     /// It also reported errors, although it went on to the end.
     complained: bool,
 }
@@ -442,7 +482,7 @@ fn run(command: Command, game: bool, stop: &AtomicBool) -> Result<Output, String
     };
     let (output, errors) = (output.join().unwrap_or_default(), errors.join().unwrap_or_default());
     match status.code() {
-        Some(0) => Ok(Output { text: output, complained: !errors.trim().is_empty() }),
+        Some(0) => Ok(Output { text: output, complained: !errors.trim().is_empty(), errors }),
         // What `nice` answers when there is no such program.
         Some(127) => Err(format!("{program} is not installed")),
         _ => Err(errors.lines().rfind(|line| !line.trim().is_empty()).map_or(format!("{program} failed, {status}"), |line| format!("{program}: {}", line.trim()))),
@@ -515,11 +555,11 @@ fn clear_leftovers(clips: &Path) {
     }
 }
 
-/// A free name beside `clip` for its copy.
-fn copy_path(clip: &Path, size_mb: u32) -> PathBuf {
+/// A free name beside `clip` for its copy, which ends in `what`.
+fn copy_path(clip: &Path, what: &str, kind: &str) -> PathBuf {
     let mut stem = clip.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     stem.truncate(stem.floor_char_boundary(MAX_STEM));
-    free_path(clip.parent().unwrap_or(Path::new("")), &format!("{stem}_{size_mb}MB"), "mp4")
+    free_path(clip.parent().unwrap_or(Path::new("")), &format!("{stem}_{what}"), kind)
 }
 
 /// Makes the small copy of `clip` and says so in words for the user. `None`
@@ -536,35 +576,12 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
     if source.bytes <= limit {
         return Ok(None);
     }
-    if !Plan::possible(&source, limit) {
-        return Err(format!("it is too long to fit into {} MB", settings.size_mb));
-    }
     let work = WorkDir::create(work_path(&clip, settings.size_mb)?)?;
     let copy = work.path.join(COPY);
-    let pace = Pace { game, threads: thread_count(processor_count(), game, system::memory()) };
-
-    let plan = Plan::new(&source, limit);
-    let fit = |encoder: Encoder| {
-        let made = encode(&clip, &source, plan, encoder, pace, &work, stop)?;
-        if made.media.bytes <= limit {
-            return Ok(made);
-        }
-        encode(&clip, &source, plan.lowered(made.media.bytes, limit), encoder, pace, &work, stop)
-    };
-    let mut made = fit(settings.encoder);
-    // The GPU cannot decode every kind of video, and it follows a bitrate
-    // less closely than the processor does.
-    if settings.encoder == Encoder::Gpu && !stop.load(Ordering::Relaxed) && !matches!(&made, Ok(made) if made.media.bytes <= limit) {
-        made = fit(Encoder::Cpu);
-    }
-    let Encoded { media: made, damaged } = made?;
-    if made.bytes > limit {
-        return Err(format!("it does not fit into {} MB", settings.size_mb));
-    }
+    let Encoded { media: made, damaged } = fitted(&clip, &source, &Sound::mix_of(source.audio_tracks), settings, game, &work, stop)?;
 
     // On the disk before the original can go.
-    let target = copy_path(&clip, settings.size_mb);
-    system::sync(&copy).and_then(|()| std::fs::rename(&copy, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    let target = put_in_place(&copy, copy_path(&clip, &format!("{}MB", settings.size_mb), "mp4"))?;
     let megabytes = format!("{:.1}", made.bytes as f64 / (1024.0 * 1024.0));
     let done = |original| Said::SmallCopy { path: target.display().to_string(), megabytes, original }.english();
     Ok(Some(if settings.keep_original {
@@ -577,6 +594,42 @@ fn compress(clip: &Path, settings: Settings, game: bool, stop: &AtomicBool) -> R
             Err(e) => format!("{}. The original could not be deleted: {e}", done(Original::Unsaid)),
         }
     }))
+}
+
+/// Moves the finished file `made` to `target`, once it is on the disk.
+fn put_in_place(made: &Path, target: PathBuf) -> Result<PathBuf, String> {
+    system::sync(made).and_then(|()| std::fs::rename(made, &target)).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    Ok(target)
+}
+
+/// Encodes a copy with this sound into the work folder that fits into the size
+/// of `settings`.
+fn fitted(clip: &Path, source: &Media, sound: &Sound, settings: Settings, game: bool, work: &WorkDir, stop: &AtomicBool) -> Result<Encoded, String> {
+    let limit = settings.limit();
+    if !Plan::possible(source, sound, limit) {
+        return Err(format!("it is too long to fit into {} MB", settings.size_mb));
+    }
+    let pace = Pace { game, threads: thread_count(processor_count(), game, system::memory()) };
+
+    let plan = Plan::new(source, sound, limit);
+    let fit = |encoder: Encoder| {
+        let made = encode(clip, source, sound, plan, encoder, pace, work, stop)?;
+        if made.media.bytes <= limit {
+            return Ok(made);
+        }
+        encode(clip, source, sound, plan.lowered(made.media.bytes, limit), encoder, pace, work, stop)
+    };
+    let mut made = fit(settings.encoder);
+    // The GPU cannot decode every kind of video, and it follows a bitrate
+    // less closely than the processor does.
+    if settings.encoder == Encoder::Gpu && !stop.load(Ordering::Relaxed) && !matches!(&made, Ok(made) if made.media.bytes <= limit) {
+        made = fit(Encoder::Cpu);
+    }
+    let made = made?;
+    if made.media.bytes > limit {
+        return Err(format!("it does not fit into {} MB", settings.size_mb));
+    }
+    Ok(made)
 }
 
 /// How the message about a finished copy starts. Windows tells by it that the
@@ -600,21 +653,28 @@ struct Encoded {
 
 /// Encodes the copy into the work folder and checks that all of the clip is
 /// in it. Its size is for the caller to judge.
-fn encode(clip: &Path, source: &Media, plan: Plan, encoder: Encoder, pace: Pace, work: &WorkDir, stop: &AtomicBool) -> Result<Encoded, String> {
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own")]
+fn encode(clip: &Path, source: &Media, sound: &Sound, plan: Plan, encoder: Encoder, pace: Pace, work: &WorkDir, stop: &AtomicBool) -> Result<Encoded, String> {
     let mut damaged = false;
-    for args in plan.runs(clip, source.audio_tracks, encoder, pace.threads) {
+    for args in plan.runs(clip, sound, encoder, pace.threads) {
         let mut command = system::tool("ffmpeg");
         command.args(args).current_dir(&work.path);
         damaged |= run(command, pace.game, stop)?.complained;
     }
-    let made = Media::read(&work.path.join(COPY), stop)?;
+    Ok(Encoded { media: checked(&work.path.join(COPY), source, sound, stop)?, damaged })
+}
+
+/// Reads the copy at `path` and checks that it has the length of the clip and
+/// the sound it was to have.
+fn checked(path: &Path, source: &Media, sound: &Sound, stop: &AtomicBool) -> Result<Media, String> {
+    let made = Media::read(path, stop)?;
     if (made.secs - source.secs).abs() > LENGTH_TOLERANCE {
         return Err(format!("the copy is {:.0} s long, not {:.0} s", made.secs, source.secs));
     }
-    if made.audio_tracks != source.audio_tracks.min(1) {
+    if made.sounds != sound.streams() {
         return Err("the copy lost its sound".to_string());
     }
-    Ok(Encoded { media: made, damaged })
+    Ok(made)
 }
 
 #[cfg(test)]
@@ -629,7 +689,7 @@ mod tests {
     const KEEP: Settings = Settings { size_mb: 1, encoder: Encoder::Cpu, keep_original: true };
 
     fn clip(secs: f64, height: u32, fps: f64) -> Media {
-        Media { secs, bytes: 1 << 30, height, fps, audio_tracks: 2 }
+        Media { secs, bytes: 1 << 30, height, fps, audio_tracks: 2, sounds: 2 }
     }
 
     const fn mb(size: u64) -> u64 {
@@ -650,14 +710,14 @@ mod tests {
 
     #[test]
     fn the_picture_shrinks_with_the_bits_there_are() {
-        assert_eq!(Plan::new(&clip(30.0, 1440, 60.0), mb(10)), Plan { video_kbps: 2560, height: 1080, fps: None });
-        assert_eq!(Plan::new(&clip(120.0, 1440, 60.0), mb(10)), Plan { video_kbps: 568, height: 720, fps: None });
-        assert_eq!(Plan::new(&clip(301.0, 1440, 60.0), mb(10)), Plan { video_kbps: 168, height: 480, fps: None });
+        assert_eq!(Plan::new(&clip(30.0, 1440, 60.0), &Sound::mix_of(2), mb(10)), Plan { video_kbps: 2560, height: 1080, fps: None });
+        assert_eq!(Plan::new(&clip(120.0, 1440, 60.0), &Sound::mix_of(2), mb(10)), Plan { video_kbps: 568, height: 720, fps: None });
+        assert_eq!(Plan::new(&clip(301.0, 1440, 60.0), &Sound::mix_of(2), mb(10)), Plan { video_kbps: 168, height: 480, fps: None });
         // Never larger than the clip, always even, at most 60 fps.
-        assert_eq!(Plan::new(&clip(30.0, 719, 144.0), mb(10)), Plan { video_kbps: 2560, height: 718, fps: Some(60) });
-        assert_eq!(Plan::new(&clip(30.0, 1080, 60.02), mb(10)).fps, None);
+        assert_eq!(Plan::new(&clip(30.0, 719, 144.0), &Sound::mix_of(2), mb(10)), Plan { video_kbps: 2560, height: 718, fps: Some(60) });
+        assert_eq!(Plan::new(&clip(30.0, 1080, 60.02), &Sound::mix_of(2), mb(10)).fps, None);
         // No sound leaves its share to the video.
-        assert_eq!(Plan::new(&Media { audio_tracks: 0, ..clip(30.0, 1080, 60.0) }, mb(10)).video_kbps, 2656);
+        assert_eq!(Plan::new(&clip(30.0, 1080, 60.0), &Sound::mix_of(0), mb(10)).video_kbps, 2656);
     }
 
     #[test]
@@ -670,7 +730,7 @@ mod tests {
     #[test]
     fn probe_output_is_read() {
         let tracks = |first: &str, second: &str| format!("codec_type=video\nheight=1440\navg_frame_rate=60/1\nTAG:handler_name=VideoHandler\ncodec_type=audio\navg_frame_rate=0/0\nTAG:handler_name={first}\ncodec_type=audio\navg_frame_rate=0/0\nTAG:handler_name={second}\nduration=30.5\n");
-        let media = Media { secs: 30.5, bytes: 7, height: 1440, fps: 60.0, audio_tracks: 2 };
+        let media = Media { secs: 30.5, bytes: 7, height: 1440, fps: 60.0, audio_tracks: 2, sounds: 2 };
         assert_eq!(Media::parse(&tracks("Game", "Microphone"), 7), Some(media));
         // Tracks that Renver did not write may be dubs: only one is used.
         assert_eq!(Media::parse(&tracks("SoundHandler", "Game"), 7), Some(Media { audio_tracks: 1, ..media }));
@@ -701,7 +761,7 @@ mod tests {
 
     /// A folder with a clip of about 3 MB and 3 s, with one sine per
     /// frequency as its audio tracks. `None` where `ffmpeg` is missing.
-    fn folder(name: &str, tones: &[u32]) -> Option<(PathBuf, PathBuf)> {
+    pub(super) fn folder(name: &str, tones: &[u32]) -> Option<(PathBuf, PathBuf)> {
         system::tool("ffmpeg").arg("-version").output().ok()?;
         let dir = std::env::temp_dir().join(format!("nvr-compress-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -723,14 +783,14 @@ mod tests {
         Some((dir, clip))
     }
 
-    fn names(dir: &Path) -> Vec<String> {
+    pub(super) fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
     }
 
     /// Mean loudness of `path` around a frequency, in decibels.
-    fn loudness(path: &Path, tone: u32) -> f64 {
+    pub(super) fn loudness(path: &Path, tone: u32) -> f64 {
         let output = system::tool("ffmpeg").arg("-i").arg(path).args(["-vn", "-af", &format!("bandpass=f={tone}:width_type=h:w=50,volumedetect"), "-f", "null", "-"]).output().unwrap();
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
         text.split("mean_volume: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
