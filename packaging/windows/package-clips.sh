@@ -29,7 +29,7 @@ if [ ! -f "$mpv/libmpv-2.dll" ]; then
 fi
 
 target=x86_64-pc-windows-gnu
-cargo build --release --locked --target $target
+FFMPEG_DIR=$ffmpeg cargo build --release --locked --target $target
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../nvr-windows/Cargo.toml | head -1)
 name=renver-clips-$version-windows-x86_64
