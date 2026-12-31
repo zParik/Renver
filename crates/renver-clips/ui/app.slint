@@ -2,8 +2,9 @@ import { Look, Label, Pill, Quiet } from "parts.slint";
 import { Library, Row, Tile, Pictures } from "library.slint";
 import { Player, Track, Mark } from "player.slint";
 import { Spot } from "frame.slint";
+import { Hush } from "lane.slint";
 
-export { Pictures, Row, Tile, Track, Mark, Spot }
+export { Pictures, Row, Tile, Track, Mark, Spot, Hush }
 
 export struct Shelf { name: string, count: int, chosen: bool }
 
@@ -116,6 +117,13 @@ export component App inherits Window {
     callback blur-moved <=> player.blur-moved;
     callback blur-settled <=> player.blur-settled;
     callback blur-closed <=> player.blur-closed;
+    in-out property <bool> muting <=> player.muting;
+    in property <[Hush]> mutes <=> player.mutes;
+    in property <[image]> lanes <=> player.lanes;
+    callback mute-added <=> player.mute-added;
+    callback mute-moved <=> player.mute-moved;
+    callback mute-closed <=> player.mute-closed;
+    callback mutes-settled <=> player.mutes-settled;
     callback mark-toggled <=> player.mark-toggled;
     public function take-keys() { player.take-keys(); }
 

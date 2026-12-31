@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use nvr_core::compress::copy::Source;
-use nvr_core::compress::cut::Cut;
+use nvr_core::compress::cut::{Cut, Mute};
 use nvr_core::compress::look::{self, Area, Look};
 use nvr_core::config::Config;
 use slint::{ComponentHandle, GraphicsAPI, Image, Model, ModelRc, RenderingState, SharedString, Timer, TimerMode, VecModel};
@@ -21,7 +21,7 @@ use crate::player::Player;
 use crate::screen::Screen;
 use crate::store::{Choices, Info, Previews};
 use crate::strip::{self, Pixels, View};
-use crate::{App, Mark, Pictures, Row, Shelf, Spot, Tile, Track, system};
+use crate::{App, Hush, Mark, Pictures, Row, Shelf, Spot, Tile, Track, system};
 
 /// The size in MB that Discord takes from everyone, and the longest part in
 /// seconds that is made to fit into it. Past `GOOD_SECS` it gets blurry.
@@ -98,6 +98,8 @@ pub struct State {
     /// Size of the video on the screen, in its pixels.
     size: Rc<Cell<(u32, u32)>>,
     blurs: Rc<VecModel<Spot>>,
+    mutes: Rc<VecModel<Hush>>,
+    lanes: Rc<VecModel<Image>>,
     toast: Timer,
 }
 
@@ -143,9 +145,13 @@ pub fn run() -> Result<(), String> {
         copied: RefCell::default(),
         size,
         blurs: Rc::default(),
+        mutes: Rc::default(),
+        lanes: Rc::default(),
         toast: Timer::default(),
     });
     state.app.set_blurs(ModelRc::from(state.blurs.clone()));
+    state.app.set_mutes(ModelRc::from(state.mutes.clone()));
+    state.app.set_lanes(ModelRc::from(state.lanes.clone()));
     state.app.set_watermark(state.choices.borrow().watermark);
     STATE.set(Some(state.clone()));
     state.connect();
@@ -241,6 +247,19 @@ impl State {
             state.blurs.remove(i as usize);
             state.show_blurs();
         });
+        on!(on_mute_added, |state, mute| {
+            state.mutes.push(mute);
+            state.draw_strip();
+        });
+        on!(on_mute_moved, |state, i, mute| {
+            state.mutes.set_row_data(i as usize, mute);
+            state.draw_strip();
+        });
+        on!(on_mute_closed, |state, i| {
+            state.mutes.remove(i as usize);
+            state.show_mutes();
+        });
+        on!(on_mutes_settled, |state| state.show_mutes());
         on!(on_mark_toggled, |state, on| {
             state.choices.borrow_mut().watermark = on;
             state.keep_choices();
@@ -456,6 +475,8 @@ impl State {
         app.set_size(0);
         app.set_lines(info.height as i32);
         self.blurs.set_vec(Vec::new());
+        app.set_muting(false);
+        self.mutes.set_vec(Vec::new());
         let opened = self.player.borrow_mut().open(&clip.path, from, &volumes);
         *self.open.borrow_mut() = Some(Open { clip, info, volumes, sheet, closer: HashMap::new(), tracks, since: Instant::now(), resume: false, scrubbing: false });
         // First the length, as the rest is kept inside of it.
@@ -591,7 +612,17 @@ impl State {
         let Some(open) = &*open else { return };
         let view = self.view();
         self.app.set_frames(strip::frames(view, open.info.secs, &open.sheet, &open.closer));
-        let [grey, pink] = strip::curves(view, &open.info.loudness, &open.volumes);
+        let (loudness, mutes) = (&open.info.loudness, self.mutes());
+        let [grey, pink] = strip::curves(view, loudness, &open.volumes, &mutes);
+        if self.app.get_muting() {
+            let lanes = (0..loudness.len().min(open.volumes.len())).map(|track| strip::lane(view, loudness, &open.volumes, &mutes, track));
+            if self.lanes.row_count() == lanes.len() {
+                // A new lane would let go of what the mouse holds.
+                lanes.enumerate().for_each(|(track, lane)| self.lanes.set_row_data(track, lane));
+            } else {
+                self.lanes.set_vec(lanes.collect::<Vec<_>>());
+            }
+        }
         self.app.set_loud(grey);
         self.app.set_loud_picked(pink);
         self.app.set_marks(model(strip::marks(view).into_iter().map(|(text, place)| Mark { text: text.into(), place: place as f32 }).collect()));
@@ -635,6 +666,19 @@ impl State {
         self.draw_strip();
     }
 
+    /// Where single tracks are silent.
+    fn mutes(&self) -> Vec<Mute> {
+        if !self.app.get_muting() {
+            return Vec::new();
+        }
+        self.mutes.iter().map(|mute| Mute { track: mute.track as usize, from: mute.from.into(), to: mute.to.into() }).collect()
+    }
+
+    fn show_mutes(&self) {
+        self.player.borrow_mut().mute(self.mutes());
+        self.draw_strip();
+    }
+
     /// What is changed in the picture.
     fn look(&self) -> Look {
         let app = &self.app;
@@ -674,7 +718,7 @@ impl State {
         }
         let Some((path, volumes)) = self.open.borrow().as_ref().map(|open| (open.clip.path.clone(), open.volumes.clone())) else { return };
         let (from, to) = self.part();
-        let (replace, look) = (size_mb.is_none() && self.app.get_replace(), self.look());
+        let (replace, look, mutes) = (size_mb.is_none() && self.app.get_replace(), self.look(), self.mutes());
         if replace {
             // Windows replaces no file that is open.
             self.leave();
@@ -683,7 +727,7 @@ impl State {
         self.say(if size_mb.is_some() { "Making a small copy" } else { "Clipping" }, None);
         self.toast.stop();
         std::thread::spawn(move || {
-            let cut = Cut { from, to, volumes, size_mb, replace, look };
+            let cut = Cut { from, to, volumes, mutes, size_mb, replace, look };
             let encoder = Config::load().unwrap_or_default().compress_encoder;
             let made = Source::read(&path).and_then(|source| source.cut(&cut, encoder, false, &NEVER));
             on_window(move |state| state.made(made, &path, &cut));

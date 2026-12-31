@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nvr_core::compress::cut::{Mute, silence};
 use nvr_core::compress::look::{self, Area};
 
 use crate::mpv::Mpv;
@@ -20,16 +21,17 @@ pub struct Player {
     /// Where to go, once the last way is done.
     wanted: Option<f64>,
     volumes: Vec<f32>,
+    mutes: Vec<Mute>,
     mixed: Option<Instant>,
     stale: bool,
 }
 
-/// All tracks in one sound, each with its volume.
-fn mix(volumes: &[f32]) -> String {
+/// All tracks in one sound, each with its volume and silent where it is muted.
+fn mix(volumes: &[f32], mutes: &[Mute]) -> String {
     if volumes.is_empty() {
         return String::new();
     }
-    let each: String = volumes.iter().enumerate().map(|(i, volume)| format!("[aid{}]volume={volume:.3}[a{i}];", i + 1)).collect();
+    let each: String = volumes.iter().enumerate().map(|(i, volume)| format!("[aid{}]volume={volume:.3}{}[a{i}];", i + 1, silence(mutes, i, 0.0))).collect();
     let names: String = (0..volumes.len()).map(|i| format!("[a{i}]")).collect();
     format!("{each}{names}amix=inputs={}:normalize=0,alimiter=limit=0.95:level=false[ao]", volumes.len())
 }
@@ -57,7 +59,7 @@ impl Player {
             // What Renver recorded has no subtitles, but other videos may.
             ("sid", "no"),
         ])?;
-        Ok(Self { mpv, wanted: None, volumes: Vec::new(), mixed: None, stale: false })
+        Ok(Self { mpv, wanted: None, volumes: Vec::new(), mutes: Vec::new(), mixed: None, stale: false })
     }
 
     pub fn mpv(&self) -> &Mpv {
@@ -66,11 +68,11 @@ impl Player {
 
     /// Opens a video at a moment, not playing.
     pub fn open(&mut self, path: &Path, at: f64, volumes: &[f32]) -> Result<(), String> {
-        (self.wanted, self.stale, self.volumes) = (None, false, volumes.to_vec());
+        (self.wanted, self.stale, self.volumes, self.mutes) = (None, false, volumes.to_vec(), Vec::new());
         self.mpv.set("lavfi-complex", "")?;
         self.mpv.set("pause", "yes")?;
         self.mpv.set("vf", PLAIN)?;
-        let options = [option("start", &format!("{at:.3}")), option("lavfi-complex", &mix(volumes))].join(",");
+        let options = [option("start", &format!("{at:.3}")), option("lavfi-complex", &mix(volumes, &[]))].join(",");
         self.mpv.run(&["loadfile", &path.to_string_lossy(), "replace", "0", &options])
     }
 
@@ -115,11 +117,16 @@ impl Player {
         }
     }
 
+    pub fn mute(&mut self, mutes: Vec<Mute>) {
+        self.stale |= self.mutes != mutes;
+        self.mutes = mutes;
+    }
+
     /// Where it is, if a video is open. To be called often: does what waits.
     pub fn at(&mut self) -> Option<f64> {
         if self.stale && self.mixed.is_none_or(|last| last.elapsed() > MIX_PAUSE) {
             (self.stale, self.mixed) = (false, Some(Instant::now()));
-            let _ = self.mpv.set("lavfi-complex", &mix(&self.volumes));
+            let _ = self.mpv.set("lavfi-complex", &mix(&self.volumes, &self.mutes));
         }
         self.follow();
         self.wanted.or_else(|| self.mpv.number("time-pos"))
@@ -156,8 +163,10 @@ mod tests {
 
     #[test]
     fn every_track_is_in_the_sound_with_its_volume() {
-        assert_eq!(mix(&[1.0, 0.0]), "[aid1]volume=1.000[a0];[aid2]volume=0.000[a1];[a0][a1]amix=inputs=2:normalize=0,alimiter=limit=0.95:level=false[ao]");
-        assert_eq!(mix(&[]), "");
+        assert_eq!(mix(&[1.0, 0.0], &[]), "[aid1]volume=1.000[a0];[aid2]volume=0.000[a1];[a0][a1]amix=inputs=2:normalize=0,alimiter=limit=0.95:level=false[ao]");
+        assert_eq!(mix(&[], &[]), "");
+        let muted = mix(&[1.0, 0.5], &[Mute { track: 1, from: 2.0, to: 3.5 }]);
+        assert!(muted.starts_with("[aid1]volume=1.000[a0];[aid2]volume=0.500,volume=0:enable='between(t,2.000,3.500)'[a1];"), "{muted}");
         assert_eq!(option("start", "1,5"), "start=%3%1,5");
     }
 }
