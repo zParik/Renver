@@ -4,7 +4,7 @@
 #
 # It downloads a release from GitHub, checks it against the SHA-256 published
 # with that release, and puts it into %LOCALAPPDATA%\Programs\Renver. It adds a
-# Start menu entry, an entry under Settings > Apps, and "Compress with Renver"
+# Start menu entry, an entry under Settings > Apps, and "Edit with Renver"
 # in the right-click menu of videos. It asks whether Renver starts with Windows.
 # All of it is for your user only, so it needs no administrator. Run it again to
 # update. Uninstall under Settings > Apps; your clips and settings stay.
@@ -24,7 +24,7 @@ param(
     # Start Renver with Windows, or do not, without asking.
     [switch]$Autostart,
     [switch]$NoAutostart,
-    # Leave "Compress with Renver" out of the right-click menu.
+    # Leave "Edit with Renver" out of the right-click menu.
     [switch]$NoContextMenu,
     # Do not start Renver at the end.
     [switch]$NoStart,
@@ -323,7 +323,7 @@ function Invoke-RenverSetup {
         Set-Menu 'off'
     } else {
         Set-Menu 'on'
-        Ok '"Compress with Renver" in the right-click menu of videos'
+        Ok '"Edit with Renver" in the right-click menu of videos'
         if ($build -ge 22000) { Note 'Windows 11 shows it under "Show more options".' }
     }
 

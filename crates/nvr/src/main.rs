@@ -5,7 +5,8 @@
 //! or `--always` says so. `nvr save` writes the last minutes to a clip.
 //! `nvr status` shows what the daemon is doing. `nvr overlay` opens the
 //! settings panel on top of the game. `nvr reload` applies an edited config
-//! file to the running daemon. `nvr compress` makes small copies of videos.
+//! file to the running daemon. `nvr compress` makes small copies of videos, and
+//! `nvr copy` asks which audio tracks and which size a copy is to have.
 
 mod audio;
 mod card;
@@ -41,6 +42,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use compress::Compressor;
+use compress::copy::{self, Request};
 use config::{COMPRESS_SIZES, Config, Encoder, Track};
 use nvr_core::hotkeys::Clip;
 use nvr_core::inputs::layout::Layout;
@@ -52,7 +54,7 @@ use recorder::Recorder;
 use window::remembered::{self, Remembered};
 use window::{Aim, Picked, Source, Window};
 
-const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr layout [FILE] | nvr --version
+const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | nvr save-medium | nvr screenshot | nvr record | nvr status | nvr overlay | nvr reload | nvr compress [--size MB] FILE... | nvr copy [--track NAME] FILE... | nvr layout [FILE] | nvr --version
 
   daemon     record while a game is running, or all the time with
              record = \"always\" in the config
@@ -69,6 +71,9 @@ const USAGE: &str = "usage: nvr daemon [--always] | nvr save | nvr save-short | 
   reload     apply the config file to the running daemon
   compress   make a copy of each video that fits into 10, 50 or 500 MB, by
              default compress_size_mb of the config. Needs no daemon
+  copy       open a window to choose the audio tracks and the size of a copy
+             of the video, and make it. With --track game, background, mic or
+             discord, keep that track alone and ask nothing. Needs no daemon
   layout     print the keys of the input overlay as a layout file to edit:
              the usual ones, or those of a layout or NohBoard file";
 
@@ -834,6 +839,44 @@ fn compress_command(args: &[OsString]) -> Result<(), String> {
     })
 }
 
+/// `nvr copy`: asks what a copy of a video is to hold, or keeps the track that
+/// is named, and makes it. File managers start it, so it tells the outcome in a
+/// notification.
+fn copy_command(args: &[OsString]) -> Result<(), String> {
+    let game = || detect::running_game().is_some();
+    let tell = |text: &str| {
+        println!("{text}");
+        notify_and_wait(text);
+    };
+    let ask = |video: &Path| {
+        let config = Config::load()?;
+        let Some((source, wish)) = overlay::copy::ask(video, &config)? else { return Ok(()) };
+        let copy = source.save(&wish, config.compress_encoder, game(), &*stop_on_signals()?)?;
+        tell(&format!("Copy saved: {}", copy.display()));
+        Ok(())
+    };
+    let done = Request::read(args).and_then(|request| match request {
+        Request::Ask(video) => ask(video),
+        Request::Keep(track, videos) => {
+            let stop = stop_on_signals()?;
+            let mut failed = 0;
+            for video in &videos {
+                match copy::save_track(video, track, game(), &stop) {
+                    Ok(text) => tell(&text),
+                    Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+                    Err(error) => {
+                        failed += 1;
+                        tell(&format!("No copy of {}: {error}", video.file_name().unwrap_or(video.as_os_str()).to_string_lossy()));
+                    }
+                }
+            }
+            // Each was told already.
+            if failed > 0 { std::process::exit(1) } else { Ok(()) }
+        }
+    });
+    done.inspect_err(|error: &String| notify_and_wait(&format!("No copy was made: {error}")))
+}
+
 /// Prints a layout of the input overlay as a file to edit.
 fn layout_command(args: &[OsString]) -> Result<(), String> {
     let layout = match args {
@@ -858,7 +901,11 @@ fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Ar
     if files.is_empty() {
         return Err("no video given".to_string());
     }
-    // Quitting removes the unfinished copy.
+    Ok((files.iter().map(PathBuf::from).collect(), size, config.compress_encoder, stop_on_signals()?))
+}
+
+/// A flag that a signal sets, so that quitting removes the unfinished copy.
+fn stop_on_signals() -> Result<Arc<AtomicBool>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (events, inbox) = mpsc::channel();
     quit_on_signals(events)?;
@@ -868,7 +915,7 @@ fn compress_request(args: &[OsString]) -> Result<(Vec<PathBuf>, u32, Encoder, Ar
             stopped.store(true, Ordering::Relaxed);
         }
     });
-    Ok((files.iter().map(PathBuf::from).collect(), size, config.compress_encoder, stop))
+    Ok(stop)
 }
 
 fn main() -> ExitCode {
@@ -882,6 +929,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "compress") {
         return finish(compress_command(&args[1..]));
+    }
+    if args.first().is_some_and(|command| command == "copy") {
+        return finish(copy_command(&args[1..]));
     }
     if args.first().is_some_and(|command| command == "layout") {
         return finish(layout_command(&args[1..]));

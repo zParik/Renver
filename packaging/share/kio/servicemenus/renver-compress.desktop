@@ -1,21 +1,46 @@
 [Desktop Entry]
 Type=Service
 MimeType=video/*;
-Actions=size10;size50;size500;
-X-KDE-Submenu=Compress with Renver
+Actions=copy;_SEPARATOR_;size10;size50;size500;_SEPARATOR_;game;background;mic;discord;
+X-KDE-Submenu=Edit with Renver
 Icon=video-x-generic
 
+[Desktop Action copy]
+Name=Choose tracks and size...
+Icon=video-x-generic
+Exec=nvr copy %F
+
 [Desktop Action size10]
-Name=Fit into 10 MB
+Name=Compress to 10 MB
 Icon=video-x-generic
 Exec=nvr compress --size 10 %F
 
 [Desktop Action size50]
-Name=Fit into 50 MB
+Name=Compress to 50 MB
 Icon=video-x-generic
 Exec=nvr compress --size 50 %F
 
 [Desktop Action size500]
-Name=Fit into 500 MB
+Name=Compress to 500 MB
 Icon=video-x-generic
 Exec=nvr compress --size 500 %F
+
+[Desktop Action game]
+Name=Split track: only Game
+Icon=video-x-generic
+Exec=nvr copy --track game %F
+
+[Desktop Action background]
+Name=Split track: only Background
+Icon=video-x-generic
+Exec=nvr copy --track background %F
+
+[Desktop Action mic]
+Name=Split track: only Microphone
+Icon=video-x-generic
+Exec=nvr copy --track mic %F
+
+[Desktop Action discord]
+Name=Split track: only Discord
+Icon=video-x-generic
+Exec=nvr copy --track discord %F

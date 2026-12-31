@@ -124,7 +124,7 @@ It also asks whether to install the key reader for the
 | `--no-start`     | Do not start the daemon now. |
 | `--key-reader`   | Also install the key reader for the [input overlay](input-overlay.md#the-input-overlay), without asking. |
 | `--no-key-reader` | Leave the key reader out without asking, and delete it if it is there. |
-| `--context-menu` | Add [Renver to the right-click menu](using-renver.md#compress-any-video-from-the-file-manager) of file managers, without asking. |
+| `--context-menu` | Add [Renver to the right-click menu](using-renver.md#edit-any-video-from-the-file-manager) of file managers, without asking. |
 | `--no-context-menu` | Leave the right-click menu alone without asking, and delete the entries if they are there. |
 | `--version X`    | Install release X instead of the newest. |
 | `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |

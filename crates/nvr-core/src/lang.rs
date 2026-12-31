@@ -427,6 +427,17 @@ texts! {
     SaidSmallCopy => "said_small_copy",
     SaidSmallCopyKept => "said_small_copy_kept",
     SaidSmallCopyDeleted => "said_small_copy_deleted",
+    CopySaveAs => "copy_save_as",
+    CopyOneTrack => "copy_one_track",
+    CopySeparate => "copy_separate",
+    CopySize => "copy_size",
+    CopyOriginalSize => "copy_original_size",
+    CopySilent => "copy_silent",
+    CopyTrack => "copy_track",
+    CopyNoSound => "copy_no_sound",
+    CopyFirstOnly => "copy_first_only",
+    CopyPlaysAll => "copy_plays_all",
+    CopySave => "copy_save",
 }
 
 /// Width of the column of labels, for a file that does not set it.

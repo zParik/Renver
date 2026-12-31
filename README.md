@@ -43,6 +43,10 @@ over 500 downloads in its first ten days.
   kept apart, so you can turn a loud friend down later.
 - **Clips that fit on Discord.** Renver can make a copy of each clip that stays
   under 10, 50 or 500 MB.
+- **Edit from the right-click menu.** Make a small copy of any video, or one with
+  only the audio tracks you pick.
+- **[Renver Clips](docs/renver-clips.md)**, an optional app of its own: look through
+  your clips, cut out the good part, crop, blur a name, and copy it for Discord.
 - **Encodes on the graphics card.** H.264, HEVC and AV1, at up to 240 FPS, on
   NVIDIA, AMD and Intel.
 - **Keys and mouse in the video.** An optional overlay shows what you pressed.
@@ -122,9 +126,10 @@ desktop helps a lot.
 ## Questions
 
 **My clip has no sound.** It is probably on another audio track. Most video
-players play only the first one. We recommend Renver Clips, our optional app for
-watching and trimming clips, which plays all tracks at once. In VLC, right-click
-the video and look under Audio > Audio Track.
+players play only the first one. We recommend
+[Renver Clips](docs/renver-clips.md), our optional app for watching and trimming
+clips, which plays all tracks at once. In VLC, right-click the video and look
+under Audio > Audio Track.
 
 **Does it cost frames?** Under 6% in our worst case, with the graphics card
 already flat out. That was War Thunder on Movie settings, on a laptop with an
@@ -155,6 +160,7 @@ for the far future.
 |-------|---------------|
 | [Installing](docs/install.md) | Every system, updating, removing, building from source |
 | [Using Renver](docs/using-renver.md) | Clips, recordings, small copies, settings, hotkeys, audio tracks |
+| [Renver Clips](docs/renver-clips.md) | Installing the app, trimming, cropping, blurring, its keys |
 | [Input overlay](docs/input-overlay.md) | Your own keys and layouts, NohBoard files, the key reader and its command |
 | [Configuration](docs/configuration.md) | The config file, and what to do when Renver does not record |
 | [Performance](docs/performance.md) | What it costs, AMD and Intel graphics |

@@ -1,0 +1,24 @@
+//! Renver Clips: look through game clips and trim them.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod app;
+#[cfg(feature = "drive")]
+mod drive;
+mod library;
+mod loader;
+mod mpv;
+mod player;
+mod screen;
+mod store;
+mod strip;
+mod system;
+
+slint::include_modules!();
+
+fn main() {
+    if let Err(e) = app::run() {
+        eprintln!("renver-clips: {e}");
+        std::process::exit(1);
+    }
+}

@@ -189,7 +189,7 @@ that fits into 10, 50 or 500 MB. It appears next to the clip as
 clip that is already small enough gets no copy.
 
 Copies are made after you close the game. To get one at once, right-click the
-clip in [the file manager](#compress-any-video-from-the-file-manager).
+clip in [the file manager](#edit-any-video-from-the-file-manager).
 
 While copies are made or wait, the settings panel has a "Cancel compressing"
 button beside the status. It drops all of them and keeps the clips.
@@ -217,20 +217,30 @@ one, the unfinished copy is removed and made again later. Clips that wait are
 listed in `~/.local/state/nvr/small-copies`, so they survive a restart. After
 a crash, the next start of the daemon removes what was left in the clip folders.
 
-## Compress any video from the file manager
+## Edit any video from the file manager
 
-Right-click one or more videos and pick 10, 50 or 500 MB. The copy appears
-next to the video, and the original always stays. The daemon does not have to
-run. "Encode on" in the settings panel applies here too. Of a video that is
-not a Renver clip, the copy holds only the first audio track, because the
-others may be languages.
+Right-click one or more videos and open "Edit with Renver":
 
-| File manager | Where                                            |
-|--------------|--------------------------------------------------|
-| Dolphin      | "Compress with Renver"                           |
-| Nautilus     | "Compress with Renver". Needs `nautilus-python`. |
-| Nemo         | "Compress to 10 MB with Renver"                  |
-| Thunar       | "Send To"                                        |
+- **Choose tracks and size...** opens [a window](#pick-the-audio-tracks-of-a-copy)
+  with every choice. It takes one video at a time.
+- **Compress** makes a copy that fits into 10, 50 or 500 MB. "Encode on" in the
+  settings panel applies here too. Of a video that is not a Renver clip, the copy
+  holds only the first audio track, because the others may be languages.
+- **Split track** makes a copy with one audio track alone: Game, Background,
+  Microphone or Discord. The picture stays as it is. A notification says so when
+  the video has no such track, or when that track is silent.
+
+The copy appears next to the video, and the original always stays. The daemon
+does not have to run.
+
+| File manager                                        | Where                                                                                                   |
+|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------|
+| Windows Explorer                                    | "Edit with Renver". On Windows 11 under "Show more options".                                            |
+| Dolphin                                             | "Edit with Renver", with all entries in one list                                                        |
+| [Kern](https://github.com/verycareful/kern-desktop) | "Actions", with all entries in one list. Turn on "Actions of installed programs" in its settings first. |
+| Nautilus                                            | "Edit with Renver". Needs `nautilus-python`.                                                            |
+| Nemo                                                | "Edit with Renver..." for the window, and the three sizes                                               |
+| Thunar                                              | "Send To", with the window and the three sizes                                                          |
 
 The installer asks whether to add these entries, and puts them into
 `~/.local/share`. The pacman package always has them. With a build from source
@@ -241,7 +251,29 @@ sudo cp -r packaging/share/. /usr/share/
 ```
 
 Restart the file manager afterwards. In a terminal, the same is
-`nvr compress --size 10 video.mp4`.
+`nvr compress --size 10 video.mp4` or `nvr copy --track game video.mp4`.
+
+## Pick the audio tracks of a copy
+
+Right-click one video and pick "Edit with Renver", then "Choose tracks and
+size...". A window opens with three choices:
+
+- **Audio tracks:** which of them the copy has. A track in which nothing can be
+  heard is marked "silent". All tracks of a clip are on at first. Of a video that
+  is not a Renver clip only the first one is, because the others may be
+  languages.
+- **Save as:** "One track" mixes them, so that every video player plays all of
+  it. "Separate" keeps them apart for a video editor.
+- **Size:** "Original" leaves the picture as it is. A 60-second test clip of 229
+  MB took under a second. A size in MB makes a [small copy](#small-copies),
+  which takes longer.
+
+The icon with 文 and A changes the language of this window and of the settings
+panel.
+
+The copy appears next to the video, for example as `Replay_<time>_Game.mp4`, and
+the original always stays. In a terminal, the same is `nvr copy video.mp4`. The
+window needs Wayland or Windows.
 
 ## The settings panel
 
@@ -538,7 +570,9 @@ them one by one.
 | `discord`    | Sound that a Discord client plays                   |
 
 The microphone and the Discord track are off unless you add them. Most video
-players play only the first track, so list the one you want to hear first.
+players play only the first track, so list the one you want to hear first. If a
+clip seems to have no sound, that track may be silent:
+[save a copy](#pick-the-audio-tracks-of-a-copy) with all tracks in one.
 
 ### The Discord track
 
