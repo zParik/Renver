@@ -1,0 +1,177 @@
+import { Look, Label, Pill, Quiet } from "parts.slint";
+import { Library, Row, Tile, Pictures } from "library.slint";
+import { Player, Track, Mark } from "player.slint";
+
+export { Pictures, Row, Tile, Track, Mark }
+
+export struct Shelf { name: string, count: int, chosen: bool }
+
+component Entry inherits Rectangle {
+    in property <Shelf> shelf;
+    callback chosen;
+    height: 38px;
+    border-radius: 19px;
+    background: shelf.chosen ? Look.pink : touch.has-hover ? Look.panel : transparent;
+    accessible-role: button;
+    accessible-label: shelf.name;
+    accessible-action-default => { root.chosen(); }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        Label { text: shelf.name; overflow: elide; color: shelf.chosen ? Look.back : touch.has-hover ? Look.bright : Look.text; font-weight: shelf.chosen ? Look.bold : 400; horizontal-stretch: 1; }
+        Label { text: shelf.count; font-size: 13px; color: shelf.chosen ? Look.back : Look.dim; horizontal-stretch: 0; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+}
+
+export component App inherits Window {
+    title: "Renver Clips";
+    icon: @image-url("horse.svg");
+    background: Look.back;
+    default-font-family: "Archivo";
+    default-font-size: 15px;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 900px;
+    min-height: 600px;
+
+    in-out property <bool> in-clip;
+    in property <[Shelf]> shelves;
+    in property <[Shelf]> games;
+    in property <string> room;
+    in property <string> room-note;
+    in property <string> toast;
+    in property <string> toast-action;
+    callback shelf(int);
+    callback game(int);
+    callback largest;
+    callback toast-clicked;
+
+    in property <[Row]> rows <=> library.rows;
+    in-out property <int> order <=> library.order;
+    in-out property <string> words <=> library.words;
+    in property <string> empty <=> library.empty;
+    in property <string> empty-note <=> library.empty-note;
+    out property <int> columns <=> library.columns;
+    callback list-changed <=> library.changed-view;
+    callback open <=> library.open;
+    callback star <=> library.star;
+
+    in property <string> back <=> player.back;
+    in property <string> number <=> player.number;
+    in property <bool> has-previous <=> player.has-previous;
+    in property <bool> has-next <=> player.has-next;
+    in property <string> name <=> player.title;
+    in property <string> facts <=> player.facts;
+    in property <image> frame <=> player.frame;
+    in property <string> trouble <=> player.trouble;
+    in property <bool> playing <=> player.playing;
+    in property <string> clock <=> player.clock;
+    in property <string> total <=> player.total;
+    in property <[Track]> tracks <=> player.tracks;
+    in property <[Mark]> marks <=> player.marks;
+    in property <string> chosen <=> player.chosen;
+    in property <string> clip-text <=> player.clip-text;
+    in property <string> replace-text <=> player.replace-text;
+    in property <string> small-note <=> player.small-note;
+    in property <bool> small-fits <=> player.small-fits;
+    in property <bool> busy <=> player.busy;
+    in-out property <bool> replace <=> player.replace;
+    in-out property <float> from <=> player.from;
+    in-out property <float> to <=> player.to;
+    in-out property <float> view-from <=> player.view-from;
+    in-out property <float> view-to <=> player.view-to;
+    in property <float> secs <=> player.secs;
+    in property <float> at <=> player.at;
+    in property <image> frames <=> player.frames;
+    in property <image> loud <=> player.loud;
+    in property <image> loud-picked <=> player.loud-picked;
+    out property <length> screen-width <=> player.screen-width;
+    out property <length> screen-height <=> player.screen-height;
+    out property <length> strip-width <=> player.strip-width;
+    callback leave <=> player.leave;
+    callback turn <=> player.turn;
+    callback play <=> player.play;
+    callback scrub <=> player.scrub;
+    callback settle <=> player.settle;
+    callback strip-changed <=> player.strip-changed;
+    callback part-changed <=> player.part-changed;
+    callback volume <=> player.volume;
+    callback cut <=> player.cut;
+    callback small <=> player.small;
+    callback folder <=> player.folder;
+    callback delete <=> player.delete;
+    public function take-keys() { player.take-keys(); }
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: 236px;
+            horizontal-stretch: 0;
+            padding: 14px;
+            padding-top: 20px;
+            padding-bottom: 18px;
+            HorizontalLayout {
+                height: 52px;
+                padding-left: 10px;
+                padding-bottom: 20px;
+                spacing: 10px;
+                alignment: start;
+                Image { width: 46px; source: @image-url("horse.svg"); image-fit: contain; }
+                Label { text: "Clips"; font-size: 20px; font-weight: Look.bold; color: Look.bright; }
+            }
+            for shelf[i] in root.shelves: Entry { shelf: shelf; chosen => { root.shelf(i); } }
+            HorizontalLayout {
+                height: 46px;
+                padding-left: 14px;
+                Label { text: "Games"; font-size: 13px; font-weight: Look.bold; color: Look.dim; }
+            }
+            Flickable {
+                vertical-stretch: 1;
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    alignment: start;
+                    for shelf[i] in root.games: Entry { shelf: shelf; chosen => { root.game(i); } }
+                }
+            }
+            VerticalLayout {
+                padding-left: 14px;
+                padding-top: 14px;
+                spacing: 1px;
+                Label { text: root.room; font-weight: Look.bold; color: Look.bright; }
+                Label { text: root.room-note; font-size: 13.5px; color: Look.dim; }
+                HorizontalLayout { alignment: start; Quiet { text: "Show the largest"; tone: Look.pale; clicked => { root.largest(); } } }
+            }
+        }
+        Rectangle { width: 1px; horizontal-stretch: 0; background: Look.line; }
+        Rectangle {
+            horizontal-stretch: 1;
+            library := Library { visible: !root.in-clip; width: 100%; height: 100%; }
+            player := Player { visible: root.in-clip; width: 100%; height: 100%; }
+        }
+    }
+    if root.toast != "": Rectangle {
+        y: root.height - self.height - 26px;
+        width: line.preferred-width;
+        height: 44px;
+        border-radius: 22px;
+        background: Look.bright;
+        accessible-role: text;
+        accessible-label: root.toast;
+        TouchArea { }
+        line := HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 14px;
+            Label { text: root.toast; color: Look.back; font-weight: Look.bold; }
+            if root.toast-action != "": Rectangle {
+                width: action.preferred-width;
+                accessible-role: button;
+                accessible-label: root.toast-action;
+                accessible-action-default => { root.toast-clicked(); }
+                action := Label { text: root.toast-action; color: Look.deep; font-weight: Look.bold; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.toast-clicked(); } }
+            }
+        }
+    }
+}

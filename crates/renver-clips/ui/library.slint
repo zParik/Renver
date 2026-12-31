@@ -1,0 +1,173 @@
+// The clips as pictures, by day.
+
+import { Look, Label, Pill, Icon } from "parts.slint";
+import { ListView, LineEdit } from "std-widgets.slint";
+
+export struct Tile { id: int, title: string, sub: string, length: string, secs: float, star: bool, ready: bool }
+export struct Row { heading: string, count: string, tiles: [Tile] }
+
+export global Pictures {
+    // The picture of a clip, and the sheet that the mouse moves through.
+    pure callback cover(int) -> image;
+    pure callback sheet(int) -> image;
+    pure callback length(float) -> string;
+}
+
+component Card inherits Rectangle {
+    in property <Tile> tile;
+    callback open(float);
+    callback star;
+    property <float> place: clamp(touch.mouse-x / self.width, 0, 0.999);
+    property <bool> looking: touch.has-hover && tile.ready && touch.mouse-y < picture.height;
+    property <int> number: floor(place * 20);
+    accessible-role: button;
+    accessible-label: tile.title + ", " + tile.sub;
+    accessible-action-default => { root.open(-1); }
+
+    picture := Rectangle {
+        y: 0;
+        height: root.width * 9 / 16;
+        border-radius: 12px;
+        clip: true;
+        background: Look.panel;
+        if tile.ready && !looking: Image { width: 100%; height: 100%; source: Pictures.cover(tile.id); image-fit: fill; }
+        if looking: Image {
+            width: 100%;
+            height: 100%;
+            source: Pictures.sheet(tile.id);
+            image-fit: fill;
+            source-clip-x: Math.mod(number, 5) * 320;
+            source-clip-y: floor(number / 5) * 180;
+            source-clip-width: 320;
+            source-clip-height: 180;
+        }
+        if looking: Rectangle { x: place * parent.width; width: 2px; background: Look.pink; }
+        if tile.length != "": Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 8px;
+            width: time.preferred-width + 14px;
+            height: 21px;
+            border-radius: 6px;
+            background: #050505d9;
+            time := Label { text: looking ? Pictures.length(place * tile.secs) : tile.length; font-size: 12.5px; font-weight: Look.bold; color: Look.bright; }
+        }
+    }
+    Rectangle {
+        y: 0;
+        height: picture.height;
+        border-radius: 12px;
+        border-width: touch.has-hover ? 2px : 0px;
+        border-color: Look.pink;
+    }
+    Label { x: 0; y: picture.height + 7px; width: root.width; height: 22px; text: tile.title; font-weight: Look.bold; color: Look.bright; overflow: elide; }
+    Label { x: 0; y: picture.height + 29px; width: root.width; height: 20px; text: tile.sub; font-size: 13.5px; color: Look.dim; overflow: elide; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(looking ? place : -1); } }
+    Rectangle {
+        opacity: touch.has-hover || star-touch.has-hover || tile.star ? 1 : 0;
+        x: 8px;
+        y: 8px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: #050505b8;
+        accessible-role: button;
+        accessible-label: "Favorite";
+        Path { width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24; commands: "M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1L3.2 9.6l6.1-.8z"; stroke: tile.star ? Look.pink : Look.bright; stroke-width: 1.8px; fill: tile.star ? Look.pink : transparent; }
+        star-touch := TouchArea { mouse-cursor: pointer; clicked => { root.star(); } }
+    }
+}
+
+export component Library inherits Rectangle {
+    in property <[Row]> rows;
+    in-out property <int> order;
+    in-out property <string> words;
+    in property <string> empty;
+    in property <string> empty-note;
+    out property <int> columns: max(1, floor((self.width - 42px) / 280px));
+    callback changed-view;
+    callback open(int, float);
+    callback star(int);
+    property <length> card: (self.width - 60px - (columns - 1) * 18px) / columns;
+    changed columns => { root.changed-view(); }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        HorizontalLayout {
+            padding: 20px;
+            padding-left: 30px;
+            padding-bottom: 6px;
+            spacing: 18px;
+            alignment: start;
+            Rectangle {
+                width: min(330px, root.width * 0.4);
+                height: 38px;
+                border-radius: 19px;
+                background: Look.panel;
+                border-width: 1px;
+                border-color: input.has-focus ? Look.pink : Look.line;
+                accessible-role: text-input;
+                accessible-label: "Search";
+                TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+                if input.text == "": Label { x: 17px; text: "Search game or date"; color: Look.dim; }
+                input := TextInput {
+                    accessible-role: none;
+                    x: 17px;
+                    width: parent.width - 34px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    single-line: true;
+                    font-family: "Archivo";
+                    font-size: 15px;
+                    color: Look.bright;
+                    selection-background-color: Look.pink;
+                    selection-foreground-color: Look.back;
+                    text <=> root.words;
+                    edited => { root.changed-view(); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { self.text = ""; root.changed-view(); self.clear-focus(); return accept; }
+                        reject
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                for name[i] in ["Newest", "Longest", "Largest"]: Pill { text: name; strong: root.order == i; clicked => { root.order = i; root.changed-view(); } }
+            }
+        }
+        Rectangle {
+            if root.rows.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Label { text: root.empty; color: Look.bright; font-size: 19px; font-weight: Look.bold; horizontal-alignment: center; }
+                Label { text: root.empty-note; color: Look.dim; horizontal-alignment: center; }
+            }
+            if root.rows.length > 0: ListView {
+                for row in root.rows: Rectangle {
+                    property <length> top: row.heading == "" ? 10px : 52px;
+                    height: top + root.card * 9 / 16 + 62px;
+                    if row.heading != "": HorizontalLayout {
+                        x: 30px;
+                        y: 16px;
+                        height: 26px;
+                        spacing: 9px;
+                        alignment: start;
+                        Label { text: row.heading; font-size: 19px; font-weight: Look.bold; color: Look.bright; }
+                        Label { text: row.count; font-size: 14px; color: Look.dim; }
+                    }
+                    for tile[i] in row.tiles: Card {
+                        x: 30px + i * (root.card + 18px);
+                        y: parent.top;
+                        width: root.card;
+                        height: root.card * 9 / 16 + 50px;
+                        tile: tile;
+                        open(place) => { root.open(tile.id, place); }
+                        star => { root.star(tile.id); }
+                    }
+                }
+            }
+        }
+    }
+}
