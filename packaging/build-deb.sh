@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds renver_<version>_amd64.deb and renver-input-helper_<version>_amd64.deb
-# in DIR, and renver-<version>-x86_64-linux.tar.gz with the same programs for
-# every other distribution. One package for Debian 12, Ubuntu 23.04 and everything newer or based
+# Builds renver_<version>_amd64.deb, renver-input-helper_<version>_amd64.deb and
+# renver-clips_<version>_amd64.deb in DIR, and two archives for every other
+# distribution: renver-<version>-x86_64-linux.tar.gz and the same for
+# renver-clips. One package for Debian 12, Ubuntu 23.04 and everything newer or based
 # on them: it is built on the oldest of these, and FFmpeg's libraries, whose
 # versions differ on each, are inside nvr. Runs as root in a container:
 #   docker run --rm -v "$PWD":/src -w /src debian:12 packaging/build-deb.sh dist
@@ -16,7 +17,7 @@ cd "$root"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates git build-essential nasm pkg-config clang libclang-dev ffmpeg \
-    libva-dev libdrm-dev libpipewire-0.3-dev libegl-dev libopengl-dev libxkbcommon-dev >/dev/null
+    libva-dev libdrm-dev libpipewire-0.3-dev libegl-dev libopengl-dev libxkbcommon-dev libfontconfig-dev >/dev/null
 command -v cargo >/dev/null || {
     curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal
     . "$HOME/.cargo/env"
@@ -28,6 +29,8 @@ ffmpeg=$CARGO_TARGET_DIR/ffmpeg
 export PKG_CONFIG_PATH="$ffmpeg/lib/pkgconfig" LIBAVCODEC_STATIC=1 LIBAVFORMAT_STATIC=1 LIBAVUTIL_STATIC=1
 cargo build --release --locked
 cargo test --release --locked
+cargo build --release --locked --manifest-path crates/renver-clips/Cargo.toml
+cargo test --release --locked --manifest-path crates/renver-clips/Cargo.toml
 
 programs=$CARGO_TARGET_DIR/release
 version=$("$programs/nvr" --version | cut -d' ' -f2)
@@ -42,7 +45,7 @@ pack() {
     mkdir -p "$work/$1/DEBIAN"
     size=$(du -sk --exclude=DEBIAN "$work/$1" | cut -f1)
     sed "s/@VERSION@/$deb/g; s/@SIZE@/$size/" "packaging/debian/$1.control" > "$work/$1/DEBIAN/control"
-    install -m755 "packaging/debian/$1.postinst" "$work/$1/DEBIAN/postinst"
+    if [ -f "packaging/debian/$1.postinst" ]; then install -m755 "packaging/debian/$1.postinst" "$work/$1/DEBIAN/postinst"; fi
     if [ -d "$work/$1/etc" ]; then (cd "$work/$1" && find etc -type f | sed 's|^|/|') > "$work/$1/DEBIAN/conffiles"; fi
     chmod -R u=rwX,go=rX "$work/$1"
     dpkg-deb --build --root-owner-group "$work/$1" "$out/$1_${version}_amd64.deb"
@@ -61,12 +64,31 @@ install -Dm755 -s -t "$files/usr/bin" "$programs/nvr-input-helper"
 install -Dm644 -t "$files/usr/share/doc/renver-input-helper" packaging/debian/copyright
 pack renver-input-helper
 
+files=$work/renver-clips
+install -Dm755 -s -t "$files/usr/bin" "$programs/renver-clips"
+install -Dm644 -t "$files/usr/share/applications" packaging/clips/renver-clips.desktop
+install -Dm644 site/icon.svg "$files/usr/share/icons/hicolor/scalable/apps/renver-clips.svg"
+install -Dm644 -t "$files/usr/share/doc/renver-clips" crates/nvr-core/assets/Archivo-OFL.txt packaging/debian/copyright
+pack renver-clips
+
+# archive NAME: makes the archive from $work/NAME
+archive() {
+    chmod -R u=rwX,go=rX "$work/$1"
+    tar -C "$work" --owner=0 --group=0 -czf "$out/$1.tar.gz" "$1"
+    (cd "$out" && sha256sum "$1.tar.gz" > "$1.tar.gz.sha256")
+}
+
 name=renver-$version-x86_64-linux
 mkdir "$work/$name"
 install -m755 -s -t "$work/$name" "$programs/nvr" "$programs/nvr-kms-helper" "$programs/nvr-input-helper"
 install -m644 -t "$work/$name" README.md LICENSE crates/nvr-core/assets/Archivo-OFL.txt crates/nvr-core/assets/NotoSans-OFL.txt crates/nvr-core/assets/NotoSansArabic-OFL.txt crates/nvr-core/assets/NotoSansCJK-OFL.txt packaging/debian/copyright
 install -m644 "$ffmpeg/LICENSE.txt" "$work/$name/FFmpeg-LGPL-2.1.txt"
 cp -r packaging/share "$work/$name/share"
-chmod -R u=rwX,go=rX "$work/$name"
-tar -C "$work" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
-(cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+archive "$name"
+
+name=renver-clips-$version-x86_64-linux
+mkdir "$work/$name"
+install -m755 -s -t "$work/$name" "$programs/renver-clips"
+install -m644 -t "$work/$name" LICENSE crates/nvr-core/assets/Archivo-OFL.txt packaging/debian/copyright packaging/clips/renver-clips.desktop
+install -m644 site/icon.svg "$work/$name/renver-clips.svg"
+archive "$name"

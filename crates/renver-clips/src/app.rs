@@ -115,6 +115,8 @@ pub fn run() -> Result<(), String> {
     let config = Config::load().unwrap_or_default();
     let player = Player::new()?;
     let app = App::new().map_err(|e| e.to_string())?;
+    // The desktop finds the icon by the name of the .desktop file.
+    let _ = slint::set_xdg_app_id("renver-clips");
     let size = Rc::new(Cell::new((0, 0)));
     show_video(&app, &player, size.clone())?;
     let previews = Previews::open();

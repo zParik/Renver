@@ -1,0 +1,14 @@
+Package: renver-clips
+Version: @VERSION@
+Architecture: amd64
+Maintainer: zParik <72788587+zParik@users.noreply.github.com>
+Installed-Size: @SIZE@
+Section: video
+Priority: optional
+Homepage: https://zparik.github.io/Renver/
+Depends: libc6 (>= 2.36), libgcc-s1, libmpv2, ffmpeg, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libegl1, libgl1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libglib2.0-bin
+Recommends: renver, xdg-utils
+Description: look through game clips and trim them
+ Renver Clips shows the clips that Renver saved, by game and by day. It plays
+ all audio tracks at once, cuts out a part, crops and blurs the picture, and
+ makes small copies for Discord.

@@ -1,7 +1,7 @@
 # Maintainer: zParik <72788587+zParik@users.noreply.github.com>
 
 pkgbase=renver
-pkgname=(renver renver-input-helper)
+pkgname=(renver renver-input-helper renver-clips)
 _version=0.2.5-alpha
 # A pacman version cannot hold a hyphen. 0.1.7alpha sorts before 0.1.7.
 pkgver=${_version/-/}
@@ -12,7 +12,7 @@ license=(GPL-3.0-or-later)
 # The library names get the version they were built against, so that pacman
 # never pairs the programs with an FFmpeg they cannot load.
 depends=(libavcodec.so libavformat.so libavutil.so libpipewire-0.3.so libxkbcommon.so libglvnd)
-makedepends=(cargo clang ffmpeg pipewire libxkbcommon libglvnd)
+makedepends=(cargo clang ffmpeg pipewire libxkbcommon libglvnd fontconfig)
 options=(!debug)
 # renver-setup is site/install.sh, which build-pacman.sh puts beside this file.
 source=(renver-setup
@@ -23,16 +23,19 @@ sha256sums=(SKIP SKIP)
 prepare() {
   cd "Renver-$_version"
   cargo fetch --locked --target x86_64-unknown-linux-gnu
+  cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path crates/renver-clips/Cargo.toml
 }
 
 build() {
   cd "Renver-$_version"
   CARGO_TARGET_DIR=target cargo build --release --frozen
+  CARGO_TARGET_DIR=target cargo build --release --frozen --manifest-path crates/renver-clips/Cargo.toml
 }
 
 check() {
   cd "Renver-$_version"
   CARGO_TARGET_DIR=target cargo test --release --frozen
+  CARGO_TARGET_DIR=target cargo test --release --frozen --manifest-path crates/renver-clips/Cargo.toml
 }
 
 package_renver() {
@@ -67,4 +70,18 @@ package_renver-input-helper() {
 
   cd "Renver-$_version"
   install -Dm755 target/release/nvr-input-helper -t "$pkgdir/usr/bin"
+}
+
+package_renver-clips() {
+  pkgdesc='Look through game clips and trim them'
+  # mpv for its library, ffmpeg for its programs, glib2 for the trash.
+  depends=(ffmpeg fontconfig gcc-libs glib2 libglvnd libx11 libxcursor libxi libxkbcommon libxkbcommon-x11 mpv wayland)
+  optdepends=('renver: record the clips'
+              'xdg-utils: open the folder of a clip')
+
+  cd "Renver-$_version"
+  install -Dm755 target/release/renver-clips -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/clips/renver-clips.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 site/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/renver-clips.svg"
+  install -Dm644 crates/nvr-core/assets/Archivo-OFL.txt -t "$pkgdir/usr/share/licenses/renver-clips"
 }
