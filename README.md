@@ -17,7 +17,8 @@
 **Renver is a free, open-source game clip recorder for Windows and Linux.** It
 keeps the last 5 seconds to 5 minutes of your game in memory. When something
 good happens, press a key and that stretch is saved as an MP4. It is an
-alternative to NVIDIA ShadowPlay and Medal, with no account and no ads.
+alternative to NVIDIA ShadowPlay and Medal, with no account and no ads. It had
+over 500 downloads in its first ten days.
 
 ```
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
