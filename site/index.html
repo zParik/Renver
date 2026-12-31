@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="6oEq_tf1xUqrzgPqAeHx71kW3eQKscvp-yzKYCR2a14" />
-<title>Renver: ShadowPlay-style instant replay for Linux gamers</title>
-<meta name="description" content="Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA, AMD and Intel graphics on Arch, Debian, Ubuntu and Mint.">
+<title>Renver: free ShadowPlay alternative for Windows and Linux</title>
+<meta name="description" content="Free, open-source game clip recorder for Windows and Linux. Press a key to save the last seconds or minutes of your game. No account, no ads.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
-<meta property="og:title" content="Renver: ShadowPlay-style instant replay for Linux gamers">
-<meta property="og:description" content="Clip it after it happens. A replay buffer for Linux gamers, encoded on the GPU.">
+<meta property="og:title" content="Renver: free ShadowPlay alternative for Windows and Linux">
+<meta property="og:description" content="Clip it after it happens. Free instant replay for Windows and Linux, encoded on your graphics card.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://zparik.github.io/Renver/">
 <meta property="og:site_name" content="Renver">
 <meta property="og:image" content="https://zparik.github.io/Renver/social.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Renver, instant replay for Linux gamers. A guitarist in black against a pink light.">
+<meta property="og:image:alt" content="Renver, instant replay for Windows and Linux. A guitarist in black against a pink light.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://zparik.github.io/Renver/">
 <script type="application/ld+json">
@@ -25,15 +25,15 @@
   "@type": "SoftwareApplication",
   "name": "Renver",
   "alternateName": "nvr",
-  "description": "Free, open-source game clip recorder for Linux. Renver keeps the last 5 minutes in memory and saves them when you press a key. For NVIDIA, AMD and Intel graphics on Arch, Debian, Ubuntu and Mint.",
+  "description": "Free, open-source game clip recorder for Windows and Linux. Press a key to save the last seconds or minutes of your game. No account, no ads.",
   "url": "https://zparik.github.io/Renver/",
   "image": "https://zparik.github.io/Renver/social.png",
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Game recorder",
-  "operatingSystem": "Linux",
+  "operatingSystem": "Windows 10, Windows 11, Linux",
   "softwareVersion": "0.2.5-alpha",
-  "softwareRequirements": "NVIDIA, AMD or Intel graphics with a video encoder, PipeWire, FFmpeg",
-  "downloadUrl": "https://github.com/zParik/Renver/releases",
+  "softwareRequirements": "NVIDIA, AMD or Intel graphics with a video encoder. On Linux also Wayland and PipeWire.",
+  "downloadUrl": "https://github.com/zParik/Renver/releases/latest",
   "releaseNotes": "https://github.com/zParik/Renver/releases",
   "license": "https://www.gnu.org/licenses/gpl-3.0.html",
   "isAccessibleForFree": true,
@@ -49,18 +49,18 @@
   },
   "sameAs": "https://github.com/zParik/Renver",
   "featureList": [
-    "Replay buffer of 5 seconds to 5 minutes, held in memory",
-    "Recording from start to stop with a key of its own",
-    "Starts by itself with Steam, Heroic, Lutris and Prism Launcher games",
-    "H.264, HEVC and AV1 encoding on the graphics card, with NVENC or VA-API",
+    "Instant replay of 5 seconds to 5 minutes, held in memory",
+    "Starts and stops recording with the game",
+    "H.264, HEVC and AV1 encoding on NVIDIA, AMD and Intel graphics",
     "Separate audio tracks for the game, Discord, the microphone and everything else",
-    "Records the game's window only on Hyprland",
-    "Captures any window you pick on Hyprland",
-    "Registers its own hotkeys on Hyprland, KDE Plasma and GNOME",
+    "Small copies of clips for the upload limit of Discord",
+    "Recording from start to stop and screenshots, with keys of their own",
     "Optional keyboard and mouse overlay in the clips",
-    "Optional small copies of clips for the upload limit of Discord",
-    "Packages for Arch Linux, Debian, Ubuntu and Linux Mint"
-  ]
+    "Settings panel over the game in 13 languages",
+    "Setup for Windows, packages for Arch Linux, Debian, Ubuntu and Linux Mint"
+  ],
+  "screenshot": "https://zparik.github.io/Renver/media/panel.png",
+  "softwareHelp": "https://github.com/zParik/Renver/blob/main/docs/using-renver.md"
 }
 </script>
 <link rel="icon" href="tab.svg" type="image/svg+xml">
@@ -92,12 +92,12 @@
 
     <div class="hero__copy">
       <h1>Clip it after it happens.</h1>
-      <p class="lede">Renver is an instant-replay recorder for Linux gamers. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
+      <p class="lede">Renver is a free game clip recorder for Windows and Linux. It holds the last few minutes in memory while you play, and writes them to a file when you press a key.</p>
       <p class="actions">
-        <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases">Download <span data-version>0.2.5-alpha</span></a>
+        <a class="btn btn--primary" href="https://github.com/zParik/Renver/releases/latest">Download <span data-version>0.2.5-alpha</span></a>
         <a class="btn" href="#install">Install steps</a>
       </p>
-      <p class="fits">For Arch Linux, Debian, Ubuntu and Linux Mint, with NVIDIA, AMD or Intel graphics. Windows is an early test.</p>
+      <p class="fits">For Windows 10 and 11, Arch Linux, Debian, Ubuntu and Linux Mint, with NVIDIA, AMD or Intel graphics. An open-source alternative to ShadowPlay and Medal, still in alpha.</p>
     </div>
 
     <video class="reel-inline" id="reel-inline" muted loop playsinline preload="none" poster="media/reel-poster.jpg" width="1280" height="720" aria-label="Gameplay clips cut together. No sound.">
@@ -210,7 +210,7 @@
     <p>The panel is in 13 languages and takes the one of your system. The icon in its top row opens the list. In Arabic the panel runs from right to left.</p>
   </div>
   <div class="shot">
-    <img src="media/panel.png" alt="The settings panel while a game is recorded. Left column: Record, This window, Buffer length, Frame rate, Bitrate, Codec, Audio tracks and both keys. Right column: Input overlay with its place and theme, and Auto-compress with size, encoder and what happens to the original." width="2153" height="1689" loading="lazy">
+    <img src="media/panel.png" alt="The settings panel of Renver over a game. Left: Record, This window, Buffer length, Frame rate, Bitrate, Codec, Audio tracks and the hotkeys. Right: the shorter clips, After a clip, Input overlay and Auto-compress." width="2120" height="1664" loading="lazy">
   </div>
 </section>
 
@@ -317,7 +317,7 @@ cd renver-<span data-version>0.2.5-alpha</span>-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
     </div>
-    <p>The programs were started on Fedora and openSUSE Tumbleweed. Recording has only been done on Arch Linux. Small copies need <code>ffmpeg</code> with x264, and <a href="https://github.com/zParik/Renver#other-distributions">the README</a> says where Fedora and openSUSE get it.</p>
+    <p>The programs were started on Fedora and openSUSE Tumbleweed. Recording has only been done on Arch Linux. Small copies need <code>ffmpeg</code> with x264, and <a href="https://github.com/zParik/Renver/blob/main/docs/install.md#other-distributions">the install guide</a> says where Fedora and openSUSE get it.</p>
     </div>
   </div>
 </section>
@@ -331,7 +331,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
       <div class="cmd__bar"><span>hyprland.conf</span><button type="button" class="copy js-only">Copy</button></div>
 <pre><code>exec-once = nvr daemon</code></pre>
     </div>
-    <p>On other compositors, bind <code>nvr save</code>, <code>nvr record</code>, <code>nvr screenshot</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in the <a href="https://github.com/zParik/Renver#readme">README</a>.</p>
+    <p>On other compositors, bind <code>nvr save</code>, <code>nvr record</code>, <code>nvr screenshot</code> and <code>nvr overlay</code> to keys yourself. Lua configs and every setting are covered in <a href="https://github.com/zParik/Renver/blob/main/docs/using-renver.md">the guide</a>.</p>
 
   </div>
 </section>
@@ -351,7 +351,7 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
 
     <h3 id="key-reader">The key reader</h3>
     <p>Wayland shows key presses only to the window that has the focus, so the input overlay needs a second helper, <code>nvr-input-helper</code>, which reads the keyboard and the mouse from <code>/dev/input</code>. It is optional, and everything except the overlay works without it. It has the rights of the group <code>input</code>, not those of root. It reports the overlay's keys and the mouse, drops every other key, writes nothing to disk and opens no network connection.</p>
-    <p>It does not know which window you type in. While a recording runs with the overlay on, the overlay's letters light up in the video also when you type them into another window. The <a href="https://github.com/zParik/Renver#the-key-reader">README</a> lists what it checks and what it does not protect against.</p>
+    <p>It does not know which window you type in. While a recording runs with the overlay on, the overlay's letters light up in the video also when you type them into another window. The <a href="https://github.com/zParik/Renver/blob/main/docs/input-overlay.md#the-key-reader">guide</a> lists what it checks and what it does not protect against.</p>
   </div>
 </section>
 
@@ -365,13 +365,33 @@ sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper</code></pre>
       <li>The Windows version is tested on Windows 11 with an NVIDIA card, and briefly with Intel graphics. AMD graphics and Windows 10 are not tested yet.</li>
       <li>AMD and Intel graphics are new. On Linux they were tried with a test picture on a Radeon RX 6950 XT, a Radeon 610M and the graphics of a Core i7-14700HX.</li>
       <li>Recording one window works on Hyprland only. Other desktops record the whole monitor.</li>
-      <li>No drop in frame rate has been noticed in games on NVIDIA. Graphics that are part of the processor lost 3 to 11% in a test program that keeps them busy.</li>
+      <li>With an RTX 5060 laptop card, War Thunder lost 5.8% of its frame rate, World War Z 3.5% and Age of Empires II 0.3%. Graphics that are part of the processor lost 3 to 11% in a test program that keeps them busy.</li>
       <li>A clip can run up to 2 seconds longer than the buffer length, because a clip has to start on a keyframe.</li>
     </ul>
     <p class="actions">
       <a class="btn" href="https://github.com/zParik/Renver/issues">Report a problem</a>
       <a class="btn" href="https://github.com/zParik/Renver/releases">All releases</a>
     </p>
+  </div>
+</section>
+
+<section class="band" id="questions">
+  <div class="band__text">
+    <h2>Questions</h2>
+    <h3>Is there a ShadowPlay for Linux?</h3>
+    <p>NVIDIA's own app is for Windows only. Renver does the same job on Linux: it keeps the last minutes of your game and saves them when you press a key. Support for AMD and Intel graphics is new.</p>
+
+    <h3>Is it free?</h3>
+    <p>Yes. Renver is open source under the GPL. It has no account, no ads and no watermark.</p>
+
+    <h3>Does it upload my clips?</h3>
+    <p>No. Clips stay on your computer. On Windows, Renver downloads Discord's public list of games about once a week, to know which programs are games. On Linux it does not use the network.</p>
+
+    <h3>Why does my clip have no sound?</h3>
+    <p>The sound is probably on another audio track, because most video players play only the first one. In VLC, right-click the video and look under Audio &gt; Audio Track.</p>
+
+    <h3>How much memory does the replay buffer need?</h3>
+    <p>750 MB for 5 minutes at the usual 20 Mbit/s, and 150 MB for one minute. You set both in the settings panel.</p>
   </div>
 </section>
 

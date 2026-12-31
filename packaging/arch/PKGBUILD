@@ -55,6 +55,8 @@ package_renver() {
   mkdir -p "$pkgdir/usr"
   cp -r packaging/share "$pkgdir/usr/share"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/renver"
+  # Releases up to 0.2.5-alpha have everything in the README.
+  if [[ -d docs ]]; then install -Dm644 docs/*.md -t "$pkgdir/usr/share/doc/renver/docs"; fi
   # Every font licence that this version has. A release with fewer of them is
   # built again with this file when Arch moves on.
   install -Dm644 crates/nvr-core/assets/*-OFL.txt -t "$pkgdir/usr/share/licenses/renver"

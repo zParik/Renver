@@ -31,7 +31,7 @@ A virtual machine is good for the tests, the installer, the hotkeys and the sett
 
 ### On Linux
 
-[Build from source](README.md#build-from-source) lists the packages.
+[Build from source](docs/install.md#build-from-source) lists the packages.
 
 ```sh
 cargo test --workspace
