@@ -131,10 +131,10 @@
     // --- The game --------------------------------------------------------------
     // A montage with the input overlay in it, and which game each part is from.
 
-    const GAMES = [[0, "War Thunder"], [2.5, "Star Wars Battlefront 2"], [4.1, "War Thunder"], [6.5, "Star Wars Battlefront 2"], [8.1, "Hollow Knight"], [10.1, "Black Ops 3"], [11.8, "Hollow Knight Silksong"]];
+    const GAMES = [[0, "War Thunder"], [2.5, "Star Wars Battlefront 2"], [4.1, "War Thunder"], [6.5, "Star Wars Battlefront 2"], [9.83, "Hollow Knight"], [11.83, "Black Ops 3"], [13.53, "Hollow Knight Silksong"]];
     const POSTER = 3.5;
     // The parts from here on have no input overlay in the picture.
-    const BARE = 8;
+    const BARE = 9.7;
     const video = document.createElement("video");
     Object.assign(video, { muted: true, playsInline: true, preload: "none", loop: true });
     let fresh = false;
