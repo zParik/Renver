@@ -51,7 +51,7 @@ In Renver 0.2.5-alpha the settings panel is in 13 languages and takes the langua
 ## Install or update
 
 ```sh
-curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+curl -fsSL https://renver.app/install.sh | bash
 ```
 
 The installer asks before it restarts a running daemon. Until the daemon is restarted it stays on the old version.

@@ -43,7 +43,7 @@ On Arch Linux, add Renver's package repository once. The first three commands
 fetch the key that signs the packages and tell pacman to trust it:
 
 ```sh
-curl -fsSLO https://zparik.github.io/Renver/renver.asc
+curl -fsSLO https://renver.app/renver.asc
 sudo pacman-key --add renver.asc
 sudo pacman-key --lsign-key 96CA9A77D45C2E8E6D098010FFDD690AB9A1625F
 printf '\n[renver]\nServer = https://github.com/zParik/Renver/releases/latest/download\n' | sudo tee -a /etc/pacman.conf
@@ -105,7 +105,7 @@ On Arch Linux with Hyprland, the installer does every step of this section
 and the next:
 
 ```sh
-curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+curl -fsSL https://renver.app/install.sh | bash
 ```
 
 It installs the packages, downloads the newest release and checks its SHA-256,
@@ -131,12 +131,12 @@ It also asks whether to install the key reader for the
 | `--yes`          | Ask nothing and take the default answers. |
 
 Options go after `bash -s --`, for example
-`curl -fsSL https://zparik.github.io/Renver/install.sh | bash -s -- --no-start`.
+`curl -fsSL https://renver.app/install.sh | bash -s -- --no-start`.
 
 To remove Renver again:
 
 ```sh
-curl -fsSL https://zparik.github.io/Renver/uninstall.sh | bash
+curl -fsSL https://renver.app/uninstall.sh | bash
 ```
 
 That stops the daemon, deletes the programs and takes the start line back

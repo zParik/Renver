@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Renver installer for Arch Linux with Hyprland.
 #
-#   curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+#   curl -fsSL https://renver.app/install.sh | bash
 #
 # It installs the packages Renver needs, downloads a release from GitHub and
 # checks it against the SHA-256 published with that release, copies the two
@@ -73,8 +73,8 @@ EOF_SETUP
   cat <<'EOF'
 Renver installer for Arch Linux with Hyprland.
 
-  curl -fsSL https://zparik.github.io/Renver/install.sh | bash
-  curl -fsSL https://zparik.github.io/Renver/install.sh | bash -s -- [options]
+  curl -fsSL https://renver.app/install.sh | bash
+  curl -fsSL https://renver.app/install.sh | bash -s -- [options]
 
 Options:
   --config FILE    The Hyprland config file that gets the line starting the
@@ -613,7 +613,7 @@ check_package() {
   if ((OLD_NVIDIA)); then
     warn "The pacman package cannot record with this NVIDIA driver, because the FFmpeg of Arch needs 610."
     note "Remove the package and use the installer, which takes another build:"
-    note "sudo pacman -Rc renver && curl -fsSL https://zparik.github.io/Renver/install.sh | bash"
+    note "sudo pacman -Rc renver && curl -fsSL https://renver.app/install.sh | bash"
   fi
   old_copies
 }

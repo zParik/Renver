@@ -11,14 +11,14 @@
 <meta property="og:title" content="Renver: free ShadowPlay alternative for Windows and Linux">
 <meta property="og:description" content="Clip it after it happens. Free instant replay for Windows and Linux, encoded on your graphics card.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://zparik.github.io/Renver/">
+<meta property="og:url" content="https://renver.app/">
 <meta property="og:site_name" content="Renver">
-<meta property="og:image" content="https://zparik.github.io/Renver/social.png">
+<meta property="og:image" content="https://renver.app/social.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Renver, instant replay for Windows and Linux. A guitarist in black against a pink light.">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="canonical" href="https://zparik.github.io/Renver/">
+<link rel="canonical" href="https://renver.app/">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -26,8 +26,8 @@
   "name": "Renver",
   "alternateName": "nvr",
   "description": "Free, open-source game clip recorder for Windows and Linux. Press a key to save the last seconds or minutes of your game. No account, no ads.",
-  "url": "https://zparik.github.io/Renver/",
-  "image": "https://zparik.github.io/Renver/social.png",
+  "url": "https://renver.app/",
+  "image": "https://renver.app/social.png",
   "applicationCategory": "MultimediaApplication",
   "applicationSubCategory": "Game recorder",
   "operatingSystem": "Windows 10, Windows 11, Linux",
@@ -59,7 +59,7 @@
     "Settings panel over the game in 13 languages",
     "Setup for Windows, packages for Arch Linux, Debian, Ubuntu and Linux Mint"
   ],
-  "screenshot": "https://zparik.github.io/Renver/media/panel.png",
+  "screenshot": "https://renver.app/media/panel.png",
   "softwareHelp": "https://github.com/zParik/Renver/blob/main/docs/using-renver.md"
 }
 </script>
@@ -258,7 +258,7 @@
     <p>Add the package repository once. Updates then come with <code>pacman -Syu</code>. <code>renver-setup</code> asks how you want it set up.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>pacman</span><button type="button" class="copy js-only">Copy</button></div>
-<pre><code>curl -fsSLO https://zparik.github.io/Renver/renver.asc
+<pre><code>curl -fsSLO https://renver.app/renver.asc
 sudo pacman-key --add renver.asc
 sudo pacman-key --lsign-key 96CA9A77D45C2E8E6D098010FFDD690AB9A1625F
 printf '\n[renver]\nServer = https://github.com/zParik/Renver/releases/latest/download\n' | sudo tee -a /etc/pacman.conf
@@ -269,7 +269,7 @@ renver-setup</code></pre>
     <p>Or without the repository: on Arch Linux with Hyprland, one command does every step below. It checks the SHA-256 of the download and asks before it writes to your Hyprland config. It also asks whether to install the key reader for the input overlay, and the default answer is no.</p>
     <div class="cmd">
       <div class="cmd__bar"><span>Installer</span><button type="button" class="copy js-only">Copy</button></div>
-<pre><code>curl -fsSL https://zparik.github.io/Renver/install.sh | bash</code></pre>
+<pre><code>curl -fsSL https://renver.app/install.sh | bash</code></pre>
     </div>
     <p>Read <a href="install.sh">the script</a> first if you like. If GitHub's program <code>gh</code> is installed, the script also checks that GitHub built the download from this repository. The same line with <code>uninstall.sh</code> removes Renver again. Or do the steps by hand:</p>
     <div class="cmd">

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Removes Renver from a machine where install.sh put it.
 #
-#   curl -fsSL https://zparik.github.io/Renver/uninstall.sh | bash
+#   curl -fsSL https://renver.app/uninstall.sh | bash
 #
 # It stops the daemon, deletes nvr and its helpers, and takes the line
 # that starts the daemon back out of your Hyprland config. Your clips, your
@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-URL="https://zparik.github.io/Renver/install.sh"
+URL="https://renver.app/install.sh"
 
 main() {
   local self=${BASH_SOURCE[0]:-} script

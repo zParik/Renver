@@ -5,7 +5,7 @@ Maintainer: zParik <72788587+zParik@users.noreply.github.com>
 Installed-Size: @SIZE@
 Section: video
 Priority: optional
-Homepage: https://zparik.github.io/Renver/
+Homepage: https://renver.app/
 Depends: libc6 (>= 2.36), libgcc-s1, libpipewire-0.3-0, libxkbcommon0, libegl1, libopengl0, libcap2-bin
 Recommends: ffmpeg, libnotify-bin, libva2, libva-drm2, va-driver-all
 Suggests: renver-input-helper, python3-nautilus

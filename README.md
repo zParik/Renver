@@ -7,7 +7,7 @@
 [![Newest release](https://img.shields.io/github/v/release/zParik/Renver?include_prereleases&label=release&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
 [![Downloads](https://img.shields.io/github/downloads/zParik/Renver/total?label=downloads&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/zParik/Renver/ci.yml?branch=main&label=build&labelColor=0b0b0d&color=ff2e88)](https://github.com/zParik/Renver/actions/workflows/ci.yml)
-[![Runs on Linux and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-ff2e88?labelColor=0b0b0d)](https://zparik.github.io/Renver/)
+[![Runs on Linux and Windows](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-ff2e88?labelColor=0b0b0d)](https://renver.app/)
 [![Written in Rust](https://img.shields.io/badge/written%20in-Rust-ff2e88?labelColor=0b0b0d&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/github/license/zParik/Renver?label=license&labelColor=0b0b0d&color=ff2e88)](LICENSE)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/renver/)
@@ -27,7 +27,7 @@ alternative to NVIDIA ShadowPlay and Medal, with no account and no ads.
 
 <p align="center">
 <b><a href="https://github.com/zParik/Renver/releases/latest">Download</a></b> &nbsp;·&nbsp;
-<a href="https://zparik.github.io/Renver/">Website</a> &nbsp;·&nbsp;
+<a href="https://renver.app/">Website</a> &nbsp;·&nbsp;
 <a href="docs/install.md">Install guide</a> &nbsp;·&nbsp;
 <a href="docs/using-renver.md">How to use it</a>
 </p>
@@ -69,7 +69,7 @@ The setup is not signed, so Windows may say that it protected your PC. Choose
 config:
 
 ```sh
-curl -fsSL https://zparik.github.io/Renver/install.sh | bash
+curl -fsSL https://renver.app/install.sh | bash
 ```
 
 There is also a [pacman repository](docs/install.md#install-with-pacman).

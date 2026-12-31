@@ -7,7 +7,7 @@ _version=0.2.5-alpha
 pkgver=${_version/-/}
 pkgrel=1
 arch=(x86_64)
-url='https://zparik.github.io/Renver/'
+url='https://renver.app/'
 license=(GPL-3.0-or-later)
 # The library names get the version they were built against, so that pacman
 # never pairs the programs with an FFmpeg they cannot load.
