@@ -1,0 +1,843 @@
+/* The middle of the page: one clip, from the start of a game to its folder.
+   Without the script, or with reduced motion, the chapters stand one under the
+   other. With it, .is-live turns them into one pinned scene that film.js
+   drives from the scroll position. */
+
+.film {
+  position: relative;
+  background: var(--black);
+}
+
+.film__world,
+.film__shade {
+  display: none;
+}
+
+.film__copy {
+  display: grid;
+  gap: clamp(3.5rem, 9vw, 6rem);
+  padding: clamp(5rem, 11vw, 9.5rem) var(--gutter);
+}
+
+.beat h2,
+.beat h3 {
+  max-width: 14ch;
+  margin: 0 0 1rem;
+  font-size: clamp(2.4rem, 6.4vw, 5.25rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.035em;
+  word-spacing: 0.08em;
+  line-height: 0.98;
+}
+
+.beat p {
+  max-width: 27rem;
+  margin: 0;
+  font-size: clamp(1.1rem, 1.5vw, 1.3rem);
+  line-height: 1.5;
+}
+
+.beat .held {
+  display: none;
+}
+
+/* What a clip is made of, as a list. In the scene the layers beside it say the
+   rest. */
+.parts {
+  display: grid;
+  gap: 1.1rem;
+  margin: 1.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.parts b {
+  display: block;
+  color: var(--white);
+  font-size: 1.3rem;
+  font-weight: 750;
+}
+
+/* The folders. */
+.shelf {
+  display: grid;
+  gap: 0.35rem;
+  margin: 1.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shelf b {
+  color: var(--dim);
+  font-size: clamp(1.6rem, 3.6vw, 3.1rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.shelf .is-new b {
+  color: var(--white);
+}
+
+.shelf__file {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.75rem 0;
+}
+
+.shelf__file code {
+  color: var(--pink-pale);
+  font-size: clamp(0.72rem, 1.15vw, 0.95rem);
+  overflow-wrap: anywhere;
+}
+
+.thumb {
+  flex: none;
+  width: clamp(6rem, 13vw, 12.5rem);
+  aspect-ratio: 16 / 9;
+  border-radius: 0.6rem;
+  background: url("media/strip.webp") 0 0 / 500% 300%;
+}
+
+/* Standing still, the chapters have the photos beside them. */
+@media (min-width: 56rem) {
+  .film.is-still {
+    background:
+      url("art/boombox.png") 100% 2rem / 58% auto no-repeat,
+      url("art/headphones.png") 100% 50% / 58% auto no-repeat,
+      url("art/turntable.png") 100% 100% / 58% auto no-repeat,
+      var(--black);
+  }
+
+  @media (scripting: none) {
+    .film {
+      background:
+        url("art/boombox.png") 100% 2rem / 58% auto no-repeat,
+        url("art/headphones.png") 100% 50% / 58% auto no-repeat,
+        url("art/turntable.png") 100% 100% / 58% auto no-repeat,
+        var(--black);
+    }
+  }
+}
+
+/* The scene */
+
+.film.is-live {
+  /* One unit of the script, in screens. film.js reads --length. */
+  --unit: 82svh;
+  --length: 12.65;
+  height: calc(var(--unit) * var(--length) + 100svh);
+}
+
+.is-live .film__stage {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  overflow: clip;
+  perspective: 1200px;
+}
+
+.is-live .film__world,
+.is-live .film__group {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-style: preserve-3d;
+}
+
+.is-live .film__world > *,
+.film__group > * {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  backface-visibility: visible;
+}
+
+.film__world > .film__group {
+  inset: 0;
+}
+
+/* The picture that is live. It fills the screen at first, and is the newest
+   frame of the strip and then the video layer after that. */
+.film__print {
+  width: 100%;
+  height: 100%;
+  translate: -50% -50%;
+}
+
+.film__frame {
+  width: var(--frame);
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  background: url("media/strip.webp") 0 0 / 500% 300%;
+  translate: -50% -50%;
+  opacity: 0;
+}
+
+/* The outline of a saved clip, the same as on the bar in the hero. */
+.film__saved {
+  border: 5px solid var(--white);
+  border-radius: 26px;
+  opacity: 0;
+}
+
+.film__layer {
+  width: var(--frame);
+  aspect-ratio: 16 / 9;
+  border: 2px solid var(--pink-deep);
+  border-radius: 16px;
+  background: rgb(15 15 18 / 0.86);
+  translate: -50% -50%;
+  opacity: 0;
+}
+
+.film__layer canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.film__layer--off {
+  border: 2px dashed var(--dim);
+}
+
+.film__layer--keys {
+  border-color: transparent;
+  background: none;
+}
+
+.film__layer--keys img {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 23.6%;
+  height: auto;
+  transform-origin: 0 100%;
+}
+
+/* The keys, drawn like the ones of the input overlay. */
+.film__keys {
+  display: flex;
+  gap: clamp(0.75rem, 1.6vw, 1.5rem);
+  translate: -50% -50%;
+  transform-style: preserve-3d;
+  opacity: 0;
+}
+
+.cap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(6rem, 13vw, 12.5rem);
+  aspect-ratio: 1.12;
+  transform-style: preserve-3d;
+}
+
+.cap i,
+.cap span {
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--line);
+  border-radius: 20%;
+  background: var(--panel);
+}
+
+.cap span {
+  display: grid;
+  place-items: center;
+  border-color: var(--white);
+  color: var(--white);
+  font-size: clamp(1.75rem, 4vw, 3.75rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+}
+
+.is-pressed .cap span {
+  border-color: var(--pink);
+  background: var(--pink);
+  color: var(--black);
+}
+
+/* A spoken phrase, in the place of the keys. */
+.film__voice {
+  display: flex;
+  align-items: center;
+  gap: clamp(3px, 0.45vw, 7px);
+  height: clamp(8rem, 17vw, 15rem);
+  translate: -50% -50%;
+  opacity: 0;
+}
+
+.film__voice i {
+  width: clamp(4px, 0.55vw, 8px);
+  height: 100%;
+  border-radius: 8px;
+  background: var(--dim);
+}
+
+.film__voice .is-heard {
+  background: var(--pink);
+}
+
+/* Keeps the words readable over the picture while it fills the screen. */
+.is-live .film__shade {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: linear-gradient(160deg, rgb(5 5 5 / 0.94) 8%, rgb(5 5 5 / 0.7) 28%, rgb(5 5 5 / 0) 56%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.is-live .film__copy {
+  position: absolute;
+  inset: 0;
+  display: block;
+  padding: 0;
+  perspective: 1000px;
+  pointer-events: none;
+}
+
+.is-live .beat {
+  position: absolute;
+  left: var(--gutter);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.is-live .beat--title {
+  top: 13svh;
+}
+
+.is-live .beat--press,
+.is-live .beat--voice {
+  bottom: 10svh;
+}
+
+.is-live .beat--start,
+.is-live .beat--keys {
+  top: 12svh;
+}
+
+.is-live .beat--play {
+  top: 12svh;
+}
+
+.is-live .beat .held {
+  display: block;
+  margin-top: 1.5rem;
+  color: var(--white);
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.held output {
+  display: inline-block;
+  min-width: 2.1em;
+  color: var(--pink);
+  font-size: clamp(2.4rem, 5vw, 4rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.is-live .beat--parts {
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.is-live .beat--parts h2 {
+  margin-bottom: 1.75rem;
+  font-size: clamp(2.1rem, 4.6vw, 3.4rem);
+}
+
+.is-live .parts {
+  position: relative;
+  gap: 0.1rem;
+  margin: 0;
+  padding-bottom: 7.5rem;
+}
+
+.is-live .parts b {
+  color: var(--dim);
+  font-size: clamp(1.5rem, 2.6vw, 2.25rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+  transition: color 0.25s var(--ease-out), translate 0.45s var(--ease-out);
+}
+
+.is-live .parts .is-on b {
+  color: var(--pink);
+  translate: 0.6rem 0;
+}
+
+.is-live .parts span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: min(25rem, 100%);
+  height: 6.25rem;
+  opacity: 0;
+  transition: opacity 0.2s var(--ease-out);
+}
+
+.is-live .parts .is-on span {
+  opacity: 1;
+}
+
+.is-live .beat--folder {
+  top: 14svh;
+}
+
+.is-live .beat--discord {
+  bottom: 12svh;
+}
+
+.is-live .beat--shelf {
+  top: 50%;
+  right: var(--gutter);
+  left: auto;
+  width: min(46vw, 44rem);
+  translate: 0 -50%;
+}
+
+.is-live .shelf {
+  margin: 0;
+}
+
+.is-live .shelf .thumb {
+  background-image: none;
+}
+
+.film__toast.toast {
+  right: var(--gutter);
+  bottom: auto;
+  top: 5.5rem;
+}
+
+.film:not(.is-live) .film__toast {
+  display: none;
+}
+
+/* Renver Clips: from the list of clips into one of them. */
+
+.app__stage {
+  display: grid;
+  gap: 2rem;
+  padding: clamp(4rem, 8vw, 7rem) var(--gutter);
+}
+
+.app h2,
+.app p {
+  margin: 0;
+}
+
+.app h2 {
+  margin-bottom: 1rem;
+}
+
+.app p {
+  max-width: 34rem;
+}
+
+.app p + p {
+  margin-top: 0.75rem;
+}
+
+.app__window {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.app__window img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+}
+
+@media (max-width: 56rem) {
+  /* Only the part that is still readable on a small screen. */
+  .app__window img {
+    aspect-ratio: 1.25;
+    object-fit: cover;
+    object-position: 58% 0;
+  }
+}
+
+@media (min-width: 56.01rem) and (min-height: 38rem) {
+  .app.is-live {
+    height: 330svh;
+  }
+
+  .is-live .app__stage {
+    position: sticky;
+    top: 0;
+    grid-template-rows: auto auto;
+    align-content: center;
+    justify-content: center;
+    gap: 1.75rem;
+    height: 100svh;
+    padding-block: 0;
+    overflow: clip;
+    perspective: 1400px;
+  }
+
+  .is-live .app__text {
+    display: grid;
+    grid-template-columns: auto minmax(0, 31rem);
+    align-items: end;
+    justify-content: space-between;
+    gap: 2rem;
+  }
+
+  .is-live .app__text h2 {
+    margin: 0;
+  }
+
+  .is-live .app__text > div {
+    display: grid;
+    align-items: end;
+  }
+
+  .is-live .app__text p {
+    grid-area: 1 / 1;
+    margin: 0;
+  }
+
+  .is-live .app__window {
+    position: relative;
+    display: block;
+    width: min(100vw - 2 * var(--gutter), 72svh * 1904 / 1018);
+    aspect-ratio: 1904 / 1018;
+    border: 1px solid var(--line);
+    border-radius: 0.9rem;
+    overflow: clip;
+  }
+
+  .is-live .app__window img {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    transform-origin: 0 0;
+  }
+}
+
+/* The settings panel opens on top of a game. */
+
+.over {
+  position: relative;
+}
+
+.over__stage {
+  position: relative;
+  display: grid;
+  gap: 2.5rem;
+  padding: clamp(4rem, 8vw, 7rem) var(--gutter);
+}
+
+.over__game {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.55;
+  mask-image: linear-gradient(transparent, #000 45%);
+}
+
+.over__panel {
+  display: block;
+  width: min(100%, 67.25rem);
+  height: auto;
+  border-radius: 1.1rem;
+}
+
+.over p {
+  margin: 0;
+}
+
+@media (min-width: 72rem) and (min-height: 38rem) {
+  .over.is-live {
+    height: 230svh;
+  }
+
+  .is-live .over__stage {
+    position: sticky;
+    top: 0;
+    grid-template-columns: minmax(16rem, 22rem) 1fr;
+    align-items: center;
+    height: 100svh;
+    padding-block: 0;
+    overflow: clip;
+    perspective: 1400px;
+  }
+
+  .over__panel {
+    justify-self: end;
+    width: auto;
+    max-width: 100%;
+    max-height: 84svh;
+    transform-origin: 50% 100%;
+  }
+}
+
+/* What it costs: one frame of a game, the hundred it is one of, and six that fall. */
+
+.cost {
+  position: relative;
+}
+
+.cost__mark {
+  position: absolute;
+  bottom: 0;
+}
+
+.cost__stage {
+  display: grid;
+  gap: 2.5rem;
+  padding: clamp(4rem, 8vw, 7rem) var(--gutter);
+}
+
+.cost__text {
+  position: relative;
+  z-index: 1;
+}
+
+.cost__text h2 {
+  max-width: 9ch;
+  font-size: clamp(2.4rem, 5.6vw, 4.75rem);
+}
+
+.cost__text p:last-child {
+  margin: 0;
+}
+
+.cost__wall {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  aspect-ratio: 16 / 9;
+  background: url("media/wall.webp") 0 0 / 100% 100%;
+}
+
+.cost__hole,
+.cost__frame,
+.cost__one {
+  position: absolute;
+  width: 10%;
+  height: 10%;
+}
+
+/* Without scripts the class never comes, so only .js waits for it. */
+.js .cost:not(.is-near) :is(.cost__wall, .cost__frame, .cost__one) {
+  background-image: none;
+}
+
+.cost__hole {
+  background: var(--black);
+}
+
+.cost__frame {
+  background: url("media/wall.webp") 0 0 / 1000% 1000%;
+  will-change: transform;
+}
+
+.cost__one {
+  background: url("media/wall-one.webp") 0 0 / 100% 100%;
+}
+
+@media (min-width: 56.01rem) and (min-height: 38rem) {
+  .cost.is-live {
+    height: 300svh;
+  }
+
+  .cost.is-live .cost__mark {
+    top: 175svh;
+    bottom: auto;
+  }
+
+  .is-live .cost__stage {
+    position: sticky;
+    top: 0;
+    align-items: center;
+    height: 100svh;
+    padding-block: 0;
+    overflow: clip;
+    perspective: 1600px;
+  }
+
+  .is-live .cost__text {
+    position: relative;
+    grid-area: 1 / 1;
+    max-width: 25rem;
+  }
+
+  .is-live .cost__wall {
+    grid-area: 1 / 1;
+    justify-self: end;
+    width: min(64vw, 128svh);
+    transform-style: preserve-3d;
+    will-change: transform;
+  }
+}
+
+/* The rest of what there is to know, folded. */
+
+.facts {
+  padding: clamp(5rem, 11vw, 9.5rem) var(--gutter) 0;
+}
+
+.facts h2 {
+  font-size: clamp(2.4rem, 5.6vw, 4.5rem);
+}
+
+.facts details {
+  border-top: 1px solid var(--line);
+}
+
+.facts details:last-of-type {
+  border-bottom: 1px solid var(--line);
+}
+
+.facts summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 0;
+  color: var(--white);
+  font-size: clamp(1.45rem, 3.2vw, 2.6rem);
+  font-weight: 800;
+  font-stretch: 88%;
+  letter-spacing: -0.03em;
+  word-spacing: 0.06em;
+  line-height: 1.15;
+  list-style: none;
+  cursor: pointer;
+  transition: color 0.3s var(--ease-out), padding 0.5s var(--ease-out);
+}
+
+.facts summary::-webkit-details-marker {
+  display: none;
+}
+
+.facts summary::after {
+  content: "";
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.35rem;
+  border: solid var(--pink);
+  border-width: 0 3px 3px 0;
+  rotate: 45deg;
+  translate: 0 -0.2rem;
+  transition: rotate 0.3s var(--ease-out);
+}
+
+.facts details[open] summary::after {
+  rotate: 225deg;
+  translate: 0 0.15rem;
+}
+
+.facts summary:hover,
+.facts details[open] summary {
+  padding-left: clamp(0.4rem, 1.2vw, 1.2rem);
+  color: var(--pink);
+}
+
+.facts details > :last-child {
+  margin-bottom: 1.75rem;
+}
+
+@media (max-width: 56rem) {
+  .is-live .beat {
+    right: var(--gutter);
+  }
+
+  .is-live .beat--title {
+    top: 11svh;
+  }
+
+  .is-live .beat--press,
+  .is-live .beat--voice {
+    top: 9svh;
+    bottom: auto;
+  }
+
+  .is-live .beat--parts {
+    top: auto;
+    bottom: 3svh;
+    translate: none;
+  }
+
+  .is-live .beat--parts h2 {
+    margin-bottom: 0.6rem;
+    font-size: 1.9rem;
+  }
+
+  .is-live .parts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.9rem;
+    padding-bottom: 6.5rem;
+  }
+
+  .is-live .parts li {
+    position: static;
+  }
+
+  .is-live .parts b {
+    font-size: 1.2rem;
+  }
+
+  .is-live .parts .is-on b {
+    translate: none;
+  }
+
+  .is-live .parts span {
+    height: 5.5rem;
+    font-size: 1rem;
+  }
+
+  .is-live .beat--folder {
+    top: 9svh;
+  }
+
+  .is-live .beat--shelf {
+    top: 53%;
+    right: var(--gutter);
+    left: var(--gutter);
+    width: auto;
+  }
+
+  .is-live .beat--discord {
+    bottom: 5svh;
+  }
+
+  .is-live .beat--discord h3 {
+    font-size: 1.9rem;
+  }
+
+  .film__toast.toast {
+    position: absolute;
+    top: 26svh;
+    right: var(--gutter);
+    left: var(--gutter);
+    min-height: 0;
+    margin: 0;
+  }
+}
