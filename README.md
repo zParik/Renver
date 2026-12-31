@@ -595,13 +595,14 @@ Right-click one or more videos and open "Edit with Renver":
 The copy appears next to the video, and the original always stays. The daemon
 does not have to run.
 
-| File manager     | Where                                                      |
-|------------------|------------------------------------------------------------|
-| Windows Explorer | "Edit with Renver". On Windows 11 under "Show more options". |
-| Dolphin          | "Edit with Renver", with all entries in one list           |
-| Nautilus         | "Edit with Renver". Needs `nautilus-python`.               |
-| Nemo             | "Edit with Renver..." for the window, and the three sizes  |
-| Thunar           | "Send To", with the window and the three sizes             |
+| File manager                                        | Where                                                                                                   |
+|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------|
+| Windows Explorer                                    | "Edit with Renver". On Windows 11 under "Show more options".                                            |
+| Dolphin                                             | "Edit with Renver", with all entries in one list                                                        |
+| [Kern](https://github.com/verycareful/kern-desktop) | "Actions", with all entries in one list. Turn on "Actions of installed programs" in its settings first. |
+| Nautilus                                            | "Edit with Renver". Needs `nautilus-python`.                                                            |
+| Nemo                                                | "Edit with Renver..." for the window, and the three sizes                                               |
+| Thunar                                              | "Send To", with the window and the three sizes                                                          |
 
 The installer asks whether to add these entries, and puts them into
 `~/.local/share`. The pacman package always has them. With a build from source
