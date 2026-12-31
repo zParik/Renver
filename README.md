@@ -620,6 +620,9 @@ under "Send To". A window opens with three choices:
   MB took under a second. A size in MB makes a [small copy](#small-copies),
   which takes longer.
 
+The icon with 文 and A changes the language of this window and of the settings
+panel.
+
 The copy appears next to the video, for example as `Replay_<time>_Game.mp4`, and
 the original always stays. In a terminal, the same is `nvr copy video.mp4`. The
 window needs Wayland or Windows.

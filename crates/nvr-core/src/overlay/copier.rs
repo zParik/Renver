@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use super::canvas::{BLACK, Canvas, Color, Face, Fonts, GREY, LINE, Line, PALE_PINK, PINK, Rect, WHITE};
+use super::canvas::{BLACK, Canvas, Color, Face, Fonts, GREY, LINE, Line, PALE_PINK, PINK, Rect, Stencil, WHITE};
 use super::panel::{clock, track_label};
 use super::surface::{App, Damage, Flow, Frame, Input, Key};
-use crate::compress::copy::{Source, Wish};
+use crate::compress::copy::{Heard, Source, Wish};
 use crate::compress::{Sound, good_secs};
-use crate::lang::{Lang, Text, Texts};
+use crate::lang::{self, Lang, Text, Texts};
 
 /// Width of the window in its own units, as in the panel.
 const WIDTH: f32 = 620.0;
@@ -26,6 +26,11 @@ const CONTROL: f32 = 32.0;
 const BELOW: f32 = 20.0;
 /// How dark what is behind the window gets, from 0 to 1.
 const DIM: f32 = 0.5;
+/// Height of the horse beside the name.
+const HORSE: f32 = 32.0;
+/// How many languages stand below each other in the open list. In one column it
+/// would be taller than the window.
+const ROWS: usize = (Lang::ALL.len() + 1).div_ceil(2);
 /// Widest name of a track.
 const MAX_NAME: f32 = 170.0;
 /// How often the window looks whether a track was found to be silent.
@@ -38,6 +43,11 @@ enum Control {
     Size(Option<u32>),
     Cancel,
     Save,
+    /// The icon that opens and closes the list of languages.
+    Languages,
+    /// A row of the list: the language of the system, then those of `Lang::ALL`.
+    Language(usize),
+    Close,
 }
 
 /// How a control looks.
@@ -47,6 +57,8 @@ enum Look {
     Filled,
     /// One that can be turned on by itself.
     Outlined,
+    /// Any other button.
+    Button,
     /// The other choices of a row.
     Bare,
 }
@@ -57,6 +69,18 @@ enum Item {
     Ring { rect: Rect, thickness: f32, color: Color },
     /// `rect` is as wide as the text, and `rect.y` is its baseline.
     Text { rect: Rect, face: Face, size: f32, color: Color, line: Line },
+    Horse { rect: Rect },
+    Translate { rect: Rect },
+    /// The ground of the open list, which covers what is below it.
+    List { rect: Rect },
+}
+
+impl Item {
+    fn rect(&mut self) -> &mut Rect {
+        match self {
+            Self::Pill { rect, .. } | Self::Ring { rect, .. } | Self::Text { rect, .. } | Self::Horse { rect } | Self::Translate { rect } | Self::List { rect } => rect,
+        }
+    }
 }
 
 /// Everything that is shown, from the top left corner of the window.
@@ -75,6 +99,14 @@ struct Track {
 
 pub struct Copier {
     source: Source,
+    /// The language as the config names it.
+    language: String,
+    /// Whether that was picked here.
+    picked: bool,
+    /// The language of the system.
+    system: Lang,
+    /// The list of languages is open.
+    listing: bool,
     texts: &'static Texts,
     fonts: Fonts,
     tracks: Vec<Track>,
@@ -101,20 +133,17 @@ impl Drop for Copier {
 }
 
 impl Copier {
-    /// The window for `source` in the language `lang`. All tracks of a clip are
+    /// The window for `source`, in the language that the config names as
+    /// `language` on a system that speaks `system`. All tracks of a clip are
     /// on at first, and only the first one of any other video, whose tracks may
     /// be the same speech in several languages.
-    pub fn new(source: Source, lang: Lang) -> Self {
-        let texts = Texts::of(lang);
+    pub fn new(source: Source, language: &str, system: Lang) -> Self {
+        let texts = Texts::of(lang::chosen(language, system));
         let fonts = Fonts::for_lang(texts.lang());
         let clip = source.is_clip();
-        let name = |(index, heard): (usize, &crate::compress::copy::Heard)| match heard.track {
-            Some(track) => track_label(texts, track).to_string(),
-            None if !heard.name.is_empty() && fonts.shows(&heard.name) => heard.name.clone(),
-            None => texts.fill(Text::CopyTrack, &[("n", &(index + 1).to_string())]),
-        };
-        let tracks = source.tracks.iter().enumerate().map(|(index, heard)| Track { name: name((index, heard)), on: clip || index == 0, silent: false }).collect();
-        Self { source, texts, fonts, tracks, mixed: true, size: None, silent: None, look_at: Instant::now(), done: Arc::default(), scene: Scene::default(), surface: (0.0, 0.0), hover: None, focus: None, wish: None }
+        let names = names(&source, texts, &fonts);
+        let tracks = names.into_iter().enumerate().map(|(index, name)| Track { name, on: clip || index == 0, silent: false }).collect();
+        Self { source, language: language.to_string(), picked: false, system, listing: false, texts, fonts, tracks, mixed: true, size: None, silent: None, look_at: Instant::now(), done: Arc::default(), scene: Scene::default(), surface: (0.0, 0.0), hover: None, focus: None, wish: None }
     }
 
     /// Finds the silent tracks on a thread, while the window is open already.
@@ -137,6 +166,31 @@ impl Copier {
         self.wish.take().map(|wish| (self.source.clone(), wish))
     }
 
+    /// The language for the config, if the user picked one here.
+    pub fn language(&self) -> Option<&str> {
+        self.picked.then_some(self.language.as_str())
+    }
+
+    /// The row of the list for the language that is set, if it is a known one.
+    fn row(&self) -> Option<usize> {
+        if self.language == "system" {
+            return Some(0);
+        }
+        Lang::ALL.iter().position(|lang| lang.code() == self.language).map(|at| at + 1)
+    }
+
+    fn pick_language(&mut self, row: usize) {
+        let language = row.checked_sub(1).map_or("system", |at| Lang::ALL[at].code());
+        if self.language == language {
+            return;
+        }
+        (self.language, self.picked) = (language.to_string(), true);
+        self.texts = Texts::of(lang::chosen(language, self.system));
+        self.fonts = self.fonts.followed_by(self.texts.lang());
+        let names = names(&self.source, self.texts, &self.fonts);
+        self.tracks.iter_mut().zip(names).for_each(|(track, name)| track.name = name);
+    }
+
     fn sound(&self) -> Sound {
         Sound { tracks: (0..self.tracks.len()).filter(|&track| self.tracks[track].on).collect(), mixed: self.mixed }
     }
@@ -157,7 +211,7 @@ impl Copier {
             controls.extend([true, false].map(Control::Mixed));
         }
         controls.extend(self.sizes().into_iter().map(Control::Size));
-        controls.extend([Control::Cancel, Control::Save]);
+        controls.extend([Control::Cancel, Control::Save, Control::Languages, Control::Close]);
         controls
     }
 
@@ -173,7 +227,13 @@ impl Copier {
                 self.size = self.size.filter(|size| self.sizes().contains(&Some(*size)));
             }
             Control::Size(size) => self.size = size,
-            Control::Cancel => return Flow::Close,
+            Control::Languages => {
+                self.listing = !self.listing;
+                // The arrows move in the list, whoever opened it.
+                self.focus = Some(Control::Languages);
+            }
+            Control::Language(row) => self.pick_language(row),
+            Control::Cancel | Control::Close => return Flow::Close,
             Control::Save => {
                 self.wish = Some(Wish { sound: self.sound(), size_mb: self.size });
                 return Flow::Close;
@@ -205,7 +265,23 @@ impl Copier {
             }
         };
 
-        let mut y = 28.0;
+        let mut y = 26.0;
+        // The horse stands to the left of the name in every language, so that a
+        // window that is turned round begins with the name.
+        let (name, horse) = (fonts.width(Face::Wordmark, 28.0, "Renver"), HORSE * Stencil::horse().aspect());
+        let (name_x, horse_x) = if texts.lang().rtl() { (PAD, PAD + name + 12.0) } else { (PAD + horse + 12.0, PAD) };
+        sketch.scene.items.push(Item::Horse { rect: Rect::new(horse_x, y, horse, HORSE) });
+        sketch.text(Face::Wordmark, 28.0, name_x, y + HORSE / 2.0, WHITE, "Renver".to_string().into());
+        let label = texts.get(Text::Close);
+        let width = (fonts.width(Face::SemiBold, 14.0, label) + 28.0).max(72.0);
+        let close = Rect::new(right - width, y, width, CONTROL);
+        sketch.control(Control::Close, close, Look::Button, label.to_string().into());
+        let icon = Rect::new(close.x - 10.0 - CONTROL, y, CONTROL, CONTROL);
+        sketch.scene.items.push(Item::Ring { rect: icon, thickness: 1.0, color: if self.listing || self.hover == Some(Control::Languages) { WHITE } else { LINE } });
+        sketch.scene.items.push(Item::Translate { rect: icon.grown(-7.0) });
+        sketch.scene.hits.push((Control::Languages, icon));
+        y += HORSE + 18.0;
+
         let megabytes = (self.source.bytes() as f64 / (1024.0 * 1024.0)).ceil().to_string();
         let about = [clock(self.source.secs().round() as u32), texts.fill(Text::Megabytes, &[("n", &megabytes)])].join("   ");
         let width = fonts.width(Face::Regular, 14.0, &about);
@@ -267,19 +343,19 @@ impl Copier {
         let ((save, save_width), (cancel, cancel_width)) = (button(Text::CopySave), button(Text::Cancel));
         let place = Rect::new(right - save_width, y, save_width, 40.0);
         sketch.control(Control::Save, place, Look::Filled, save.to_string().into());
-        sketch.control(Control::Cancel, Rect::new(place.x - 10.0 - cancel_width, y, cancel_width, 40.0), Look::Outlined, cancel.to_string().into());
+        sketch.control(Control::Cancel, Rect::new(place.x - 10.0 - cancel_width, y, cancel_width, 40.0), Look::Button, cancel.to_string().into());
         y += 40.0 + 28.0;
 
+        if self.listing {
+            sketch.languages(icon);
+        }
         let mut scene = sketch.scene;
-        if let Some((_, rect)) = scene.hits.iter().find(|(control, _)| Some(*control) == self.focus) {
+        if let Some((_, rect)) = scene.hits.iter().find(|(control, _)| Some(*control) == self.focus && !self.listing) {
             scene.items.push(Item::Ring { rect: rect.grown(4.0), thickness: 2.0, color: PALE_PINK });
         }
         scene.height = y;
         if texts.lang().rtl() {
-            let items = scene.items.iter_mut().map(|item| match item {
-                Item::Pill { rect, .. } | Item::Ring { rect, .. } | Item::Text { rect, .. } => rect,
-            });
-            for rect in items.chain(scene.hits.iter_mut().map(|(_, rect)| rect)) {
+            for rect in scene.items.iter_mut().map(Item::rect).chain(scene.hits.iter_mut().map(|(_, rect)| rect)) {
                 rect.x = WIDTH - rect.right();
             }
         }
@@ -315,6 +391,16 @@ impl Copier {
     }
 }
 
+/// The names of the tracks, in the words of the window where they have one.
+fn names(source: &Source, texts: &Texts, fonts: &Fonts) -> Vec<String> {
+    let name = |(index, heard): (usize, &Heard)| match heard.track {
+        Some(track) => track_label(texts, track).to_string(),
+        None if !heard.name.is_empty() && fonts.shows(&heard.name) => heard.name.clone(),
+        None => texts.fill(Text::CopyTrack, &[("n", &(index + 1).to_string())]),
+    };
+    source.tracks.iter().enumerate().map(name).collect()
+}
+
 /// Collects a scene while it is laid out from the left.
 struct Sketch<'a> {
     copier: &'a Copier,
@@ -341,16 +427,40 @@ impl Sketch<'_> {
                 BLACK
             }
             _ if hovered => WHITE,
-            Look::Outlined if control != Control::Cancel => GREY,
+            Look::Outlined => GREY,
             _ => WHITE,
         };
-        if look != Look::Filled && (hovered || look == Look::Outlined) {
+        if look != Look::Filled && (hovered || look != Look::Bare) {
             self.scene.items.push(Item::Ring { rect, thickness: 1.0, color: if hovered { WHITE } else { LINE } });
         }
         let size = if rect.h > CONTROL { 15.0 } else { 14.0 };
         let width = self.copier.fonts.width(Face::SemiBold, size, &line);
         self.text(Face::SemiBold, size, rect.x + (rect.w - width) / 2.0, rect.middle(), ink, line);
         self.scene.hits.push((control, rect));
+    }
+
+    /// The open list of languages below its button, over everything else.
+    fn languages(&mut self, icon: Rect) {
+        let (fonts, texts) = (&self.copier.fonts, self.copier.texts);
+        let labels: Vec<&str> = std::iter::once(texts.get(Text::SystemLanguage)).chain(Lang::ALL.iter().map(|lang| lang.own_name())).collect();
+        fonts.begin(Face::SemiBold, &labels);
+        let widths: Vec<f32> = labels.chunks(ROWS).map(|column| column.iter().map(|label| fonts.width(Face::SemiBold, 14.0, *label) + 28.0).fold(0.0, f32::max).ceil()).collect();
+        let width = widths.iter().sum::<f32>() + 12.0 + 4.0 * (widths.len() - 1) as f32;
+        let list = Rect::new(icon.right().round() - width, icon.bottom() + 6.0, width, ROWS as f32 * CONTROL + 12.0);
+        self.scene.items.push(Item::List { rect: list });
+        let covered = std::mem::take(&mut self.scene.hits);
+        let mut x = list.x + 6.0;
+        for (column, width) in widths.into_iter().enumerate() {
+            for (row, label) in labels.iter().enumerate().skip(column * ROWS).take(ROWS) {
+                let rect = Rect::new(x, list.y + 6.0 + (row % ROWS) as f32 * CONTROL, width, CONTROL);
+                self.control(Control::Language(row), rect, if self.copier.row() == Some(row) { Look::Filled } else { Look::Bare }, (*label).to_string().into());
+            }
+            x += width + 4.0;
+        }
+        // The first control at a point is the one that is pressed. The edge of
+        // the list belongs to it, not to what it covers.
+        self.scene.hits.push((Control::Languages, list));
+        self.scene.hits.extend(covered);
     }
 
     /// A row of which one is taken.
@@ -382,6 +492,12 @@ impl App for Copier {
                 Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { rect, face, size, color, line } => canvas.text(&mut self.fonts, *face, *size, rect.x, rect.y, *color, line),
+                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
+                Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
+                Item::List { rect } => {
+                    canvas.pill(*rect, 18.0, BLACK);
+                    canvas.ring(*rect, 18.0, 1.0, WHITE);
+                }
             }
         }
         None
@@ -401,7 +517,15 @@ impl App for Copier {
             Input::Press { x, y } => {
                 let (x, y) = self.at(x, y);
                 self.focus = None;
-                match self.hit((x, y)) {
+                let hit = self.hit((x, y));
+                // A press beside the open list only closes it.
+                if self.listing && hit != Some(Control::Languages) {
+                    self.listing = false;
+                    if !matches!(hit, Some(Control::Language(_))) {
+                        return self.rebuild();
+                    }
+                }
+                match hit {
                     Some(control) => flow = self.press(control),
                     // As in the panel, a press beside the window closes it.
                     None if !Rect::new(0.0, 0.0, WIDTH, self.scene.height).contains(x, y) => return Flow::Close,
@@ -410,6 +534,16 @@ impl App for Copier {
             }
             Input::Scroll { .. } => {}
             Input::Key(press) => {
+                if self.listing {
+                    let (row, rows) = (self.row(), Lang::ALL.len() + 1);
+                    match press.key {
+                        Key::Up => self.pick_language(row.map_or(0, |row| row.saturating_sub(1))),
+                        Key::Down => self.pick_language(row.map_or(0, |row| (row + 1).min(rows - 1))),
+                        Key::Left | Key::Right => {}
+                        _ => self.listing = false,
+                    }
+                    return self.rebuild();
+                }
                 let on = if self.texts.lang().rtl() { Key::Left } else { Key::Right };
                 match press.key {
                     Key::Escape => return Flow::Close,
@@ -467,7 +601,7 @@ mod tests {
     }
 
     fn open(source: Source, lang: Lang) -> Copier {
-        let mut copier = Copier::new(source, lang);
+        let mut copier = Copier::new(source, lang.code(), Lang::En);
         copier.resize(SURFACE.0, SURFACE.1);
         copier
     }
@@ -609,7 +743,7 @@ mod tests {
                 let shown = texts(&copier).join(" | ");
                 assert!(!shown.contains('\u{2026}'), "{lang:?}: a text is cut: {shown}");
                 for item in &copier.scene.items {
-                    let (Item::Pill { rect, .. } | Item::Ring { rect, .. } | Item::Text { rect, .. }) = item;
+                    let rect = *item.clone().rect();
                     assert!(rect.x >= PAD - 0.5 && rect.right() <= WIDTH - PAD + 0.5, "{lang:?}: {item:?}");
                 }
                 let hits = &copier.scene.hits;
@@ -617,6 +751,55 @@ mod tests {
                     let apart = |other: &Rect| rect.right() <= other.x || other.right() <= rect.x || rect.bottom() <= other.y || other.bottom() <= rect.y;
                     assert!(hits[index + 1..].iter().all(|(_, other)| apart(other)), "{lang:?}: {control:?} is below another");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_language_is_picked_from_the_list_and_told_to_the_config() {
+        let mut copier = open(clip(60.0, 229), Lang::En);
+        assert_eq!(copier.language(), None);
+        click(&mut copier, Control::Languages);
+        let german = Lang::ALL.iter().position(|lang| *lang == Lang::De).unwrap() + 1;
+        assert_eq!(click(&mut copier, Control::Language(german)), Flow::Redraw);
+        assert_eq!((copier.language(), copier.listing), (Some("de"), false));
+        assert!(texts(&copier).contains(&"Kopie speichern") && texts(&copier).contains(&"Spiel"));
+        // It is told also when the window is closed without a copy.
+        assert_eq!(click(&mut copier, Control::Close), Flow::Close);
+        assert!(copier.answer().is_none() && copier.language() == Some("de"));
+    }
+
+    #[test]
+    fn the_open_list_takes_the_keys_and_the_presses() {
+        let mut copier = open(clip(60.0, 229), Lang::En);
+        click(&mut copier, Control::Languages);
+        // Beside the list, also outside of the window, it only closes.
+        assert_eq!(copier.input(Input::Press { x: 2.0, y: 2.0 }), Flow::Redraw);
+        assert!(!copier.listing);
+        click(&mut copier, Control::Languages);
+        let before = copier.row().unwrap();
+        key(&mut copier, Key::Down);
+        assert_eq!((copier.row(), copier.listing), (Some(before + 1), true));
+        for _ in 0..20 {
+            key(&mut copier, Key::Up);
+        }
+        assert_eq!(copier.language(), Some("system"));
+        assert_ne!(key(&mut copier, Key::Escape), Flow::Close);
+        assert_eq!(key(&mut copier, Key::Escape), Flow::Close);
+        // A language that nobody knows is English, and none is marked.
+        assert_eq!(Copier::new(clip(60.0, 229), "xx", Lang::De).row(), None);
+    }
+
+    #[test]
+    fn the_open_list_stays_inside_the_window() {
+        for &lang in Lang::ALL {
+            for source in [clip(60.0, 229), Source::sample("mute.mp4", 9.0, 5 << 20, &[])] {
+                let mut copier = open(source, lang);
+                click(&mut copier, Control::Languages);
+                let list = copier.scene.items.iter().find_map(|item| if let Item::List { rect } = item { Some(*rect) } else { None }).unwrap();
+                assert!(list.x >= PAD && list.right() <= WIDTH - PAD && list.bottom() <= copier.scene.height, "{lang:?}: {list:?} in {}", copier.scene.height);
+                let rows = copier.scene.hits.iter().filter(|(control, _)| matches!(control, Control::Language(_)));
+                assert!(rows.clone().all(|(_, rect)| rect.x >= list.x && rect.right() <= list.right()) && rows.count() == Lang::ALL.len() + 1);
             }
         }
     }
@@ -637,6 +820,12 @@ mod tests {
         let mut first = open(clip(60.0, 229), Lang::En);
         first.tracks[1].silent = true;
         write(&mut first, "first");
+        click(&mut first, Control::Languages);
+        write(&mut first, "list");
+        click(&mut first, Control::Languages);
+        let mut arabic = open(clip(60.0, 229), Lang::Ar);
+        click(&mut arabic, Control::Languages);
+        write(&mut arabic, "list-ar");
         click(&mut first, Control::Track(1));
         click(&mut first, Control::Track(2));
         click(&mut first, Control::Track(3));

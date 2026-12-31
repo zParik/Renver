@@ -90,6 +90,7 @@ fn test_setting(value: &str) -> Option<(Options, Option<Duration>, Vec<Input>)> 
             "backtab" => Key::BackTab,
             "left" => Key::Left,
             "right" => Key::Right,
+            "down" => Key::Down,
             "home" => Key::Home,
             "end" => Key::End,
             "enter" => Key::Enter,

@@ -17,10 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HW
 use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 use crate::compress::compress_files;
-use crate::config::{COMPRESS_SIZES, Config};
+use crate::config::{COMPRESS_SIZES, Config, Scope};
+use crate::settings::Settings;
 use crate::{language, overlay};
 use nvr_core::compress::copy::Source;
-use nvr_core::lang;
 use nvr_core::overlay::copier::Copier;
 
 /// Where the entries of the user are.
@@ -138,9 +138,17 @@ pub fn copy(args: &[OsString]) -> Result<(), String> {
     let copied = || {
         let [video] = args else { return Err("pick one video at a time".to_string()) };
         let config = Config::load()?;
-        let mut copier = Copier::new(Source::read(Path::new(video))?, lang::chosen(&config.language, language::system()));
+        let mut copier = Copier::new(Source::read(Path::new(video))?, &config.language, language::system());
         copier.listen();
         overlay::ask(&mut copier)?;
+        if let Some(language) = copier.language() {
+            // The Renver that runs reads the file again once it has changed.
+            let saved = Config::load().and_then(|config| Settings::new(Config::path()).change(&Config { language: language.to_string(), ..config }, Scope::InPlace));
+            if let Err(error) = saved {
+                // No reason to go without the copy.
+                eprintln!("renver: the language was not saved: {error}");
+            }
+        }
         let Some((source, wish)) = copier.answer() else { return Ok(None) };
         let save = || source.save(&wish, config.compress_encoder, true, &AtomicBool::new(false));
         // A copy with the same picture is no work for the processor.
