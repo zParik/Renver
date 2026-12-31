@@ -1,10 +1,12 @@
 //! A part of a video as a video of its own, which sounds as it was heard: all
-//! tracks in one, each as loud as the user set it.
+//! tracks in one, each as loud as the user set it. The picture is only encoded
+//! again when something in it was changed.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::copy::Source;
+use super::look::{ENCODERS, Look, size};
 use super::{COPY, Encoder, MIX_KBPS, Media, Settings, Sound, WorkDir, checked, copy_path, fitted, put_in_place, run, system, work_path};
 
 /// The shortest part, in seconds.
@@ -23,6 +25,13 @@ pub struct Cut {
     pub size_mb: Option<u32>,
     /// Put it in the place of the video, which is gone then.
     pub replace: bool,
+    /// What is changed in the picture.
+    pub look: Look,
+}
+
+/// The arguments that encode the mix.
+fn mixed() -> [String; 8] {
+    ["-map", "[mix]", "-c:a", "aac", "-b:a", &format!("{MIX_KBPS}k"), "-ac", "2"].map(String::from)
 }
 
 /// The filter that makes one sound of the tracks that are heard. `None` when
@@ -45,10 +54,15 @@ impl Source {
         let work = WorkDir::create(work_path(&self.path, cut.size_mb.unwrap_or(0))?)?;
         let filter = mix(&cut.volumes);
         let made = work.path.join("cut.mp4");
-        let damaged = self.take(from, to, filter.as_deref(), &made, game, stop)?;
+        let damaged = if cut.look.is_plain() {
+            self.take(from, to, filter.as_deref(), &made, game, stop)?
+        } else {
+            self.draw(from, to, filter.as_deref(), &cut.look, &made, &work, game, stop)?
+        };
         // What could not be read is still in the video, so that one stays.
         let replace = cut.replace && !damaged;
         let sound = Sound { tracks: if filter.is_some() { vec![0] } else { Vec::new() }, mixed: true };
+        // The height is read again, as a crop has another one.
         let part = checked(&made, &Media { secs: to - from, ..self.media }, &sound, stop)?;
         let (made, what) = match cut.size_mb {
             Some(size_mb) => {
@@ -78,22 +92,46 @@ impl Source {
         let mut command = system::tool("ffmpeg");
         command.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{from:.3}"), "-t", &format!("{:.3}", to - from), "-i"]).arg(&self.path);
         if let Some(filter) = filter {
-            command.args(["-filter_complex", filter, "-map", "[mix]", "-c:a", "aac", "-b:a", &format!("{MIX_KBPS}k"), "-ac", "2"]);
+            command.args(["-filter_complex", filter]).args(mixed());
         }
         command.args(["-map", "0:V:0", "-c:v", "copy", "-movflags", "+faststart"]).arg(made);
         run(command, game, stop).map(|output| output.complained)
+    }
+
+    /// Writes the part with its picture changed. Says whether some of it could
+    /// not be read.
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own")]
+    fn draw(&self, from: f64, to: f64, filter: Option<&str>, look: &Look, made: &Path, work: &WorkDir, game: bool, stop: &AtomicBool) -> Result<bool, String> {
+        let (inputs, picture) = look.args(size(&self.path, stop)?, &work.path)?;
+        let filters = [Some(picture.as_str()), filter].into_iter().flatten().collect::<Vec<_>>().join(";");
+        let mut last = Err("there is no encoder".to_string());
+        for encoder in ENCODERS {
+            let mut command = system::tool("ffmpeg");
+            command.args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{from:.3}"), "-t", &format!("{:.3}", to - from), "-i"]).arg(&self.path);
+            command.args(&inputs).args(["-filter_complex", &filters]);
+            if filter.is_some() {
+                command.args(mixed());
+            }
+            command.args(["-map", "[pic]"]).args(encoder.split(' ')).args(["-movflags", "+faststart"]).arg(made);
+            last = run(command, game, stop).map(|output| output.complained);
+            if last.is_ok() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        last
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::look::{Area, Mark};
     use super::super::tests::{folder, loudness, names};
     use super::*;
 
     static NEVER: AtomicBool = AtomicBool::new(false);
 
     fn part(from: f64, to: f64, volumes: &[f32]) -> Cut {
-        Cut { from, to, volumes: volumes.to_vec(), size_mb: None, replace: false }
+        Cut { from, to, volumes: volumes.to_vec(), size_mb: None, replace: false, look: Look::default() }
     }
 
     /// The first picture of `path` from `at` on.
@@ -156,6 +194,53 @@ mod tests {
         assert!(made.ends_with("Replay 1_Clip_1MB.mp4"));
         assert!(std::fs::metadata(&made).unwrap().len() <= 1024 * 1024);
         assert!((Source::read(&made).unwrap().secs() - 2.4).abs() < 0.1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The color at a place of a picture 640 wide.
+    fn color(picture: &[u8], x: usize, y: usize) -> [i32; 3] {
+        let at = (y * 640 + x) * 3;
+        [0, 1, 2].map(|i| i32::from(picture[at + i]))
+    }
+
+    #[test]
+    fn a_changed_picture_has_the_blur_the_mark_and_the_same_start() {
+        let Some((dir, clip)) = folder("cut-look", &[300]) else { return };
+        let source = Source::read(&clip).unwrap();
+        let mark = Mark { width: 40, height: 20, rgba: [255, 0, 0, 255].repeat(800) };
+        let blurred = Area { x: 0.25, y: 0.25, w: 0.25, h: 0.25 };
+        let look = Look { blurs: vec![blurred], mark: Some(mark), ..Look::default() };
+        let made = source.cut(&Cut { look, ..part(1.3, 2.8, &[1.0]) }, Encoder::Cpu, false, &NEVER).unwrap();
+        let (before, after) = (picture(&clip, "1.3"), picture(&made, "0"));
+        // How far the picture is from the one before, on average.
+        let change = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let all: Vec<i32> = ys.flat_map(|y| xs.clone().map(move |x| (x, y))).flat_map(|(x, y)| [0, 1, 2].map(|i| (color(&before, x, y)[i] - color(&after, x, y)[i]).abs())).collect();
+            f64::from(all.iter().sum::<i32>()) / all.len() as f64
+        };
+        assert!(change(0..150, 0..80) < 6.0, "{} beside the blur", change(0..150, 0..80));
+        assert!(change(170..310, 95..175) > 12.0, "{} in the blur", change(170..310, 95..175));
+        // 18 high and 36 wide, 11 from the corner.
+        let [r, g, b] = color(&after, 640 - 11 - 18, 360 - 11 - 9);
+        assert!(r > 200 && g < 60 && b < 60, "{r} {g} {b} in the mark");
+        let part = Source::read(&made).unwrap();
+        assert!((part.secs() - 1.5).abs() < 0.1 && part.tracks.len() == 1);
+        assert_eq!(names(&dir), ["Replay 1.mp4", "Replay 1_Clip.mp4"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_crop_has_its_own_shape_and_fits_into_a_size() {
+        let Some((dir, clip)) = folder("cut-crop", &[300]) else { return };
+        let source = Source::read(&clip).unwrap();
+        let tall = Area { x: 0.3, y: 0.0, w: 9.0 / 16.0 * 360.0 / 640.0, h: 1.0 };
+        let look = Look { crop: Some(tall), ..Look::default() };
+        let made = source.cut(&Cut { look: look.clone(), ..part(0.0, 2.0, &[1.0]) }, Encoder::Cpu, false, &NEVER).unwrap();
+        // As short as the video, and not a stamp of 202 by 360.
+        assert_eq!(size(&made, &NEVER).unwrap(), (360, 642));
+        let small = source.cut(&Cut { look, size_mb: Some(1), ..part(0.0, 2.0, &[1.0]) }, Encoder::Cpu, false, &NEVER).unwrap();
+        assert!(std::fs::metadata(&small).unwrap().len() <= 1024 * 1024);
+        let (width, height) = size(&small, &NEVER).unwrap();
+        assert!(height > width);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

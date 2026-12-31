@@ -1,8 +1,9 @@
 import { Look, Label, Pill, Quiet } from "parts.slint";
 import { Library, Row, Tile, Pictures } from "library.slint";
 import { Player, Track, Mark } from "player.slint";
+import { Spot } from "frame.slint";
 
-export { Pictures, Row, Tile, Track, Mark }
+export { Pictures, Row, Tile, Track, Mark, Spot }
 
 export struct Shelf { name: string, count: int, chosen: bool }
 
@@ -33,7 +34,7 @@ export component App inherits Window {
     default-font-size: 15px;
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 900px;
+    min-width: 1080px;
     min-height: 600px;
 
     in-out property <bool> in-clip;
@@ -102,6 +103,20 @@ export component App inherits Window {
     callback small <=> player.small;
     callback folder <=> player.folder;
     callback delete <=> player.delete;
+    in property <float> shape <=> player.shape;
+    in property <[Spot]> blurs <=> player.blurs;
+    in-out property <bool> cropping <=> player.cropping;
+    in-out property <Spot> crop <=> player.crop;
+    in-out property <int> size <=> player.size;
+    in property <int> lines <=> player.lines;
+    in-out property <bool> watermark <=> player.watermark;
+    out property <image> mark-image: @image-url("mark.png");
+    callback look-changed <=> player.look-changed;
+    callback add-blur <=> player.add-blur;
+    callback blur-moved <=> player.blur-moved;
+    callback blur-settled <=> player.blur-settled;
+    callback blur-closed <=> player.blur-closed;
+    callback mark-toggled <=> player.mark-toggled;
     public function take-keys() { player.take-keys(); }
 
     HorizontalLayout {

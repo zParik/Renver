@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use nvr_core::compress::copy::Source;
 use nvr_core::compress::cut::Cut;
+use nvr_core::compress::look::{self, Area, Look};
 use nvr_core::config::Config;
 use slint::{ComponentHandle, GraphicsAPI, Image, Model, ModelRc, RenderingState, SharedString, Timer, TimerMode, VecModel};
 
@@ -20,7 +21,7 @@ use crate::player::Player;
 use crate::screen::Screen;
 use crate::store::{Choices, Info, Previews};
 use crate::strip::{self, Pixels, View};
-use crate::{App, Mark, Pictures, Row, Shelf, Tile, Track, system};
+use crate::{App, Mark, Pictures, Row, Shelf, Spot, Tile, Track, system};
 
 /// The size in MB that Discord takes from everyone, and the longest part in
 /// seconds that is made to fit into it. Past `GOOD_SECS` it gets blurry.
@@ -96,6 +97,7 @@ pub struct State {
     copied: RefCell<Option<system::Copied>>,
     /// Size of the video on the screen, in its pixels.
     size: Rc<Cell<(u32, u32)>>,
+    blurs: Rc<VecModel<Spot>>,
     toast: Timer,
 }
 
@@ -138,8 +140,11 @@ pub fn run() -> Result<(), String> {
         sheet: RefCell::default(),
         copied: RefCell::default(),
         size,
+        blurs: Rc::default(),
         toast: Timer::default(),
     });
+    state.app.set_blurs(ModelRc::from(state.blurs.clone()));
+    state.app.set_watermark(state.choices.borrow().watermark);
     STATE.set(Some(state.clone()));
     state.connect();
     state.scan();
@@ -226,6 +231,19 @@ impl State {
         on!(on_part_changed, |state| state.show_part());
         on!(on_volume, |state, track, value| state.set_volume(track as usize, value));
         on!(on_cut, |state| state.cut(None));
+        on!(on_look_changed, |state| state.show_part());
+        on!(on_add_blur, |state| state.add_blur());
+        on!(on_blur_moved, |state, i, spot| state.blurs.set_row_data(i as usize, spot));
+        on!(on_blur_settled, |state| state.show_blurs());
+        on!(on_blur_closed, |state, i| {
+            state.blurs.remove(i as usize);
+            state.show_blurs();
+        });
+        on!(on_mark_toggled, |state, on| {
+            state.choices.borrow_mut().watermark = on;
+            state.keep_choices();
+            state.show_part();
+        });
         on!(on_small, |state| state.cut(Some(SMALL_MB)));
         on!(on_folder, |state| if let Some(open) = &*state.open.borrow() {
             system::show(&open.clip.path);
@@ -432,6 +450,10 @@ impl State {
         app.set_tracks(ModelRc::from(tracks.clone()));
         app.set_trouble(SharedString::new());
         app.set_replace(false);
+        app.set_cropping(false);
+        app.set_size(0);
+        app.set_lines(info.height as i32);
+        self.blurs.set_vec(Vec::new());
         let opened = self.player.borrow_mut().open(&clip.path, from, &volumes);
         *self.open.borrow_mut() = Some(Open { clip, info, volumes, sheet, closer: HashMap::new(), tracks, since: Instant::now(), resume: false, scrubbing: false });
         // First the length, as the rest is kept inside of it.
@@ -551,6 +573,7 @@ impl State {
         let scale = self.app.window().scale_factor();
         let (width, height) = ((self.app.get_screen_width() * scale) as f64, (self.app.get_screen_height() * scale) as f64);
         let shape = player.shape().unwrap_or(16.0 / 9.0);
+        self.app.set_shape(shape as f32);
         let size = (width.min(height * shape).round() as u32, height.min(width / shape).round() as u32);
         if self.size.replace(size) != size {
             self.app.window().request_redraw();
@@ -585,9 +608,15 @@ impl State {
         let bytes = (open.clip.bytes as f64 * part / secs) as u64;
         let length = if part < 60.0 { format!("{part:.1} s") } else { library::length(part) };
         let app = &self.app;
+        if !self.look().is_plain() {
+            // It is encoded again, and nobody knows how large it becomes.
+            app.set_clip_text(if whole { "Clip everything".into() } else { format!("Clip {length}").into() });
+            app.set_replace_text("Replace original".into());
+        } else {
         app.set_clip_text(if whole { format!("Clip everything, {}", library::size(open.clip.bytes)) } else { format!("Clip {length}, {}", library::size(bytes)) }.into());
-        app.set_chosen(length.into());
         app.set_replace_text(if whole { "Replace original".into() } else { format!("Replace original, frees {}", library::size(open.clip.bytes.saturating_sub(bytes))).into() });
+        }
+        app.set_chosen(length.into());
         app.set_small_fits(part <= SMALL_SECS + 0.05);
         app.set_small_note(if part <= GOOD_SECS + 0.05 { "Under 10 MB" } else if part <= SMALL_SECS + 0.05 { "Under 10 MB, but blurry" } else { "Too long, 2:30 at most" }.into());
         self.player.borrow().repeat(from, to.min(secs - 0.05));
@@ -604,6 +633,37 @@ impl State {
         self.draw_strip();
     }
 
+    /// What is changed in the picture.
+    fn look(&self) -> Look {
+        let app = &self.app;
+        let area = |spot: Spot| Area { x: spot.x.into(), y: spot.y.into(), w: spot.w.into(), h: spot.h.into() };
+        let side = [None, Some(1080), Some(720)][app.get_size().clamp(0, 2) as usize];
+        let crop = app.get_cropping().then(|| area(app.get_crop()));
+        let mark = || {
+            let pixels = app.get_mark_image().to_rgba8()?;
+            Some(look::Mark { width: pixels.width(), height: pixels.height(), rgba: pixels.as_bytes().to_vec() })
+        };
+        Look {
+            blurs: self.blurs.iter().map(area).collect(),
+            side: side.filter(|side| crop.is_some() || (*side as i32) < app.get_lines()),
+            crop,
+            mark: app.get_watermark().then(mark).flatten(),
+        }
+    }
+
+    fn add_blur(&self) {
+        // Each a little lower, so that none hides another.
+        let step = (self.blurs.row_count() % 6) as f32 * 0.06;
+        self.blurs.push(Spot { x: 0.38 + step, y: 0.4 + step, w: 0.24, h: 0.1 });
+        self.show_blurs();
+    }
+
+    fn show_blurs(&self) {
+        let blurs = self.look().blurs;
+        self.player.borrow_mut().blur(&blurs);
+        self.show_part();
+    }
+
     // What becomes of it.
 
     fn cut(self: &Rc<Self>, size_mb: Option<u32>) {
@@ -612,7 +672,7 @@ impl State {
         }
         let Some((path, volumes)) = self.open.borrow().as_ref().map(|open| (open.clip.path.clone(), open.volumes.clone())) else { return };
         let (from, to) = self.part();
-        let replace = size_mb.is_none() && self.app.get_replace();
+        let (replace, look) = (size_mb.is_none() && self.app.get_replace(), self.look());
         if replace {
             // Windows replaces no file that is open.
             self.leave();
@@ -621,7 +681,7 @@ impl State {
         self.say(if size_mb.is_some() { "Making a small copy" } else { "Clipping" }, None);
         self.toast.stop();
         std::thread::spawn(move || {
-            let cut = Cut { from, to, volumes, size_mb, replace };
+            let cut = Cut { from, to, volumes, size_mb, replace, look };
             let encoder = Config::load().unwrap_or_default().compress_encoder;
             let made = Source::read(&path).and_then(|source| source.cut(&cut, encoder, false, &NEVER));
             on_window(move |state| state.made(made, &path, &cut));

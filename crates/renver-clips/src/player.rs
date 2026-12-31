@@ -4,10 +4,16 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nvr_core::compress::look::{self, Area};
+
 use crate::mpv::Mpv;
 
 /// The sound is put together again at most this often while a volume moves.
 const MIX_PAUSE: Duration = Duration::from_millis(60);
+
+/// In the window's kind of OpenGL, libmpv draws broken rows from the format that
+/// graphics cards decode to, so it gets this one.
+const PLAIN: &str = "format=yuv420p";
 
 pub struct Player {
     mpv: Mpv,
@@ -45,9 +51,7 @@ impl Player {
             ("audio-client-name", "Renver Clips"),
             ("vo", "libmpv"),
             ("hwdec", "auto-copy-safe"),
-            // In the window's kind of OpenGL, libmpv draws broken rows from
-            // the format that graphics cards decode to.
-            ("vf", "format=yuv420p"),
+            ("vf", PLAIN),
             ("keep-open", "yes"),
             ("hr-seek", "yes"),
             // What Renver recorded has no subtitles, but other videos may.
@@ -65,6 +69,7 @@ impl Player {
         (self.wanted, self.stale, self.volumes) = (None, false, volumes.to_vec());
         self.mpv.set("lavfi-complex", "")?;
         self.mpv.set("pause", "yes")?;
+        self.mpv.set("vf", PLAIN)?;
         let options = [option("start", &format!("{at:.3}")), option("lavfi-complex", &mix(volumes))].join(",");
         self.mpv.run(&["loadfile", &path.to_string_lossy(), "replace", "0", &options])
     }
@@ -118,6 +123,20 @@ impl Player {
         }
         self.follow();
         self.wanted.or_else(|| self.mpv.number("time-pos"))
+    }
+
+    /// Shows the picture with these areas blurred.
+    pub fn blur(&mut self, areas: &[Area]) {
+        let size = self.mpv.number("width").zip(self.mpv.number("height")).map(|(width, height)| (width as u32, height as u32));
+        let Some(size) = size else { return };
+        let graph = look::blur(areas, size);
+        let _ = self.mpv.set("vf", &if graph.is_empty() { PLAIN.to_string() } else { format!("{PLAIN},lavfi=graph=%{}%{graph}", graph.len()) });
+        // A picture that stands still is only drawn again when it is looked for.
+        if !self.is_playing()
+            && let Some(at) = self.wanted.or_else(|| self.mpv.number("time-pos"))
+        {
+            self.go(at);
+        }
     }
 
     /// Width of the picture for each line of it.

@@ -29,6 +29,7 @@ pub mod system;
 
 pub mod copy;
 pub mod cut;
+pub mod look;
 pub mod preview;
 
 /// Part of the size that the streams may fill. The rest is for the container
