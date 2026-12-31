@@ -66,7 +66,9 @@
 <link rel="icon" href="tab.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="film.css">
 <script src="app.js" defer></script>
+<script src="film.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -133,41 +135,112 @@
 
 <main id="main">
 
-<section class="band band--art-right" id="how">
-  <img class="band__art" src="art/boombox.png" alt="" width="1600" height="1044" loading="lazy">
-  <div class="band__text">
-    <h2>How a clip gets made</h2>
-    <ol class="steps">
-      <li>
+<section class="film" id="how">
+  <div class="film__stage">
+    <div class="film__world" aria-hidden="true">
+      <div class="film__group">
+        <canvas class="film__print"></canvas>
+        <div class="film__saved"></div>
+        <div class="film__layer film__layer--keys"><img src="media/keys-layer.webp" alt="" width="880" height="440" loading="lazy"></div>
+        <div class="film__layer"><canvas data-wave="game" data-ink="#ff2e88"></canvas></div>
+        <div class="film__layer"><canvas data-wave="music" data-ink="#ffc2dd"></canvas></div>
+        <div class="film__layer film__layer--off"><canvas data-wave="voice" data-ink="#a0a0a8"></canvas></div>
+        <div class="film__layer film__layer--off"><canvas data-wave="mic" data-ink="#a0a0a8"></canvas></div>
+      </div>
+      <div class="film__keys">
+        <div class="cap"><i></i><i></i><i></i><span>Alt</span></div>
+        <div class="cap"><i></i><i></i><i></i><span>F10</span></div>
+      </div>
+    </div>
+    <div class="film__shade" aria-hidden="true"></div>
+    <div class="film__copy">
+      <div class="beat beat--title" data-beat="title">
+        <h2>How a clip gets made</h2>
+      </div>
+      <div class="beat beat--start" data-beat="start">
         <h3>A game starts</h3>
-        <p>Renver sees a process launched by Steam, Heroic, Lutris or Prism Launcher and begins encoding with the video encoder of your graphics card. On Hyprland it records the game's window and not the rest of the screen.</p>
-      </li>
-      <li>
+        <p>Renver sees it and begins to record.</p>
+      </div>
+      <div class="beat beat--play" data-beat="play">
         <h3>You keep playing</h3>
         <p>The newest 5 seconds to 5 minutes stay in memory. Older video falls off the far end.</p>
-      </li>
-      <li>
+        <p class="held" aria-hidden="true"><output>0:00</output> in memory</p>
+      </div>
+      <div class="beat beat--press" data-beat="press">
         <h3>You press the key</h3>
-        <p>That stretch is written to an MP4, and a notification shows where it went. Recording stops about 10 seconds after the game closes.</p>
-      </li>
-    </ol>
-
-    <h3>Recording from start to stop</h3>
-    <p><kbd>Alt</kbd>+<kbd>F9</kbd> starts a recording and the same key ends it, for as long as you like. Without a game it records the whole monitor. Clips still work meanwhile, and the graphics card encodes once for both.</p>
-
-    <h3>Which games it picks up</h3>
-    <p>So far: War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and World War Z. Wallpaper Engine, SteamVR, Lossless Scaling, OBS Studio, Blender and 15 other tools that Steam lists as games do not start a recording.</p>
-
-    <h3>Any other window</h3>
-    <p>For a game started another way, or a browser, open the settings panel over that window and press "Capture until it closes". The clips then hold that window only. "Detect next time" has Renver capture it whenever it opens. Both need Hyprland.</p>
-    <p>On other desktops, set Record to All the time in the settings panel. That records the whole monitor.</p>
+        <p>That stretch is written to an MP4.</p>
+      </div>
+      <div class="beat beat--parts" data-beat="parts" id="tracks">
+        <h2>What is in the file</h2>
+        <ul class="parts">
+          <li><b>Input overlay</b><span>The keys and mouse buttons you hold. Off until you turn it on.</span></li>
+          <li><b>Video</b><span>The game's window on Hyprland, the whole monitor elsewhere.</span></li>
+          <li><b>Game</b><span>Sound from the game's own processes.</span></li>
+          <li><b>Background</b><span>Every other application except Discord: music, the browser.</span></li>
+          <li><b>Discord</b><span>The other people in a call, on a track of their own. Off until you turn it on.</span></li>
+          <li><b>Microphone</b><span>Off until you turn it on.</span></li>
+        </ul>
+      </div>
+      <div class="beat beat--folder" data-beat="folder" id="folders">
+        <h2>Where clips go</h2>
+        <p>Each game gets a folder, named after the game.</p>
+      </div>
+      <div class="beat beat--shelf" data-beat="shelf">
+        <ul class="shelf">
+          <li><b>Minecraft</b></li>
+          <li class="is-new"><b>War Thunder</b>
+            <div class="shelf__file"><div class="thumb"></div><code>Replay_2026-12-23_20-41-17.mp4</code></div>
+            <div class="shelf__file"><div class="thumb"></div><code>Replay_2026-12-23_20-41-17_10MB.mp4</code></div>
+          </li>
+          <li><b>World War Z</b></li>
+          <li><b>Desktop</b></li>
+        </ul>
+      </div>
+      <div class="beat beat--discord" data-beat="discord">
+        <h3>Clips that fit on Discord</h3>
+        <p>Turn on Auto-compress and a clip that is too large gets a small copy.</p>
+      </div>
+    </div>
+    <p class="toast film__toast" aria-hidden="true"><strong>Clip saved</strong><span></span></p>
   </div>
 </section>
 
-<section class="band band--art-left" id="tracks">
-  <img class="band__art" src="art/headphones.png" alt="" width="1600" height="1068" loading="lazy">
-  <div class="band__text">
-    <h2>What is in the file</h2>
+<section class="over" id="panel">
+  <div class="over__stage">
+    <img class="over__game" src="media/game.webp" alt="" width="1280" height="720" loading="lazy">
+    <div class="over__text">
+      <h2>The settings panel</h2>
+      <p>It opens on top of the game, in 13 languages.</p>
+    </div>
+    <img class="over__panel" src="media/panel.png" alt="The settings panel of Renver over a game. Left: Record, This window, Buffer length, Frame rate, Bitrate, Codec, Audio tracks and the hotkeys. Right: the shorter clips, After a clip, Input overlay and Auto-compress." width="2120" height="1664" loading="lazy">
+  </div>
+</section>
+
+<section class="facts" id="details">
+  <h2>Details</h2>
+  <details>
+    <summary>Which games it picks up</summary>
+    <div>
+    <p>Renver sees a process launched by Steam, Heroic, Lutris or Prism Launcher and begins encoding with the video encoder of your graphics card. On Hyprland it records the game's window and not the rest of the screen. Recording stops about 10 seconds after the game closes.</p>
+    <p>So far: War Thunder, Age of Empires, Death's Gambit, Star Wars Battlefront 2 and World War Z. Wallpaper Engine, SteamVR, Lossless Scaling, OBS Studio, Blender and 15 other tools that Steam lists as games do not start a recording.</p>
+    </div>
+  </details>
+  <details>
+    <summary>Any other window</summary>
+    <div>
+    <p>For a game started another way, or a browser, open the settings panel over that window and press "Capture until it closes". The clips then hold that window only. "Detect next time" has Renver capture it whenever it opens. Both need Hyprland.</p>
+    <p>On other desktops, set Record to All the time in the settings panel. That records the whole monitor.</p>
+    </div>
+  </details>
+  <details>
+    <summary>Recording from start to stop</summary>
+    <div>
+    <p><kbd>Alt</kbd>+<kbd>F9</kbd> starts a recording and the same key ends it, for as long as you like. Without a game it records the whole monitor. Clips still work meanwhile, and the graphics card encodes once for both.</p>
+    </div>
+  </details>
+  <details>
+    <summary>Video and audio tracks</summary>
+    <div>
     <p>One video track and up to four audio tracks. An editor can mute or level each one on its own.</p>
     <ul class="lanes">
       <li class="lane lane--video">
@@ -191,34 +264,31 @@
         <span class="lane__note">Off until you turn it on.</span>
       </li>
     </ul>
-
-    <h3>Input overlay</h3>
+    </div>
+  </details>
+  <details>
+    <summary>Input overlay</summary>
+    <div>
     <p>Renver can draw the keys and mouse buttons you hold into the video, with a line that shows which way the mouse moves. It covers the left half of a keyboard and a mouse with five buttons and a wheel. Your screen does not show it.</p>
     <div class="themes">
       <img src="media/keys-standard.png" alt="The input overlay in the Standard theme: W, Shift, Space and the left mouse button are held and shown in white." width="880" height="440" loading="lazy">
       <img src="media/keys-custom.png" alt="The same overlay in the Custom theme, with the held inputs in pink." width="880" height="440" loading="lazy">
     </div>
     <p>It is off until you turn it on in the settings panel, where you also drag it to its place and pick a theme: Standard, which is black and white, or Custom, whose colors you choose. A layout file can hold other keys, or a keyboard made for NohBoard. The overlay is part of the picture, unless you put it in a video file of its own for editing. It needs the optional <a href="#key-reader">key reader</a>.</p>
-  </div>
-</section>
-
-<section class="band" id="panel">
-  <div class="band__text">
-    <h2>The settings panel</h2>
-    <p>The panel opens on top of the game. It sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay, small copies and both keys.</p>
+    </div>
+  </details>
+  <details>
+    <summary>Changing the settings</summary>
+    <div>
+    <p>The panel sets when to record (during games or all the time), the buffer length, frame rate, bitrate, codec, audio tracks, the input overlay, small copies and both keys.</p>
     <p>Buffer length, the input overlay, small copies and the keys apply at once. Frame rate, bitrate, codec and audio tracks start a new recording with an empty buffer, so the panel shows a warning and waits for you to confirm.</p>
     <p>The panel is in 13 languages and takes the one of your system. The icon in its top row opens the list. In Arabic the panel runs from right to left.</p>
-  </div>
-  <div class="shot">
-    <img src="media/panel.png" alt="The settings panel of Renver over a game. Left: Record, This window, Buffer length, Frame rate, Bitrate, Codec, Audio tracks and the hotkeys. Right: the shorter clips, After a clip, Input overlay and Auto-compress." width="2120" height="1664" loading="lazy">
-  </div>
-</section>
-
-<section class="band band--art-right" id="folders">
-  <img class="band__art" src="art/turntable.png" alt="" width="1600" height="1067" loading="lazy">
-  <div class="band__text">
-    <h2>Where clips go</h2>
-    <p>Each game gets a folder under <code>~/Videos/clips</code>, named after the game. Renver creates folders that do not exist yet. For example:</p>
+    </div>
+  </details>
+  <details>
+    <summary>Folder names</summary>
+    <div>
+    <p>Clips are under <code>~/Videos/clips</code>. Renver creates folders that do not exist yet. For example:</p>
 <pre class="tree">~/Videos/clips
 ├── <b>Hollow Knight Silksong</b>
 │   ├── Replay_2026-12-22_11-54-54.mp4
@@ -229,8 +299,11 @@
 └── <b>Desktop</b>
     └── Replay_2026-12-24_09-02-33.mp4</pre>
     <p>Steam games use the title from Steam's install manifest. Lutris games use the title Lutris exports. Heroic games use the title from Heroic's library files. Minecraft uses the name of its Prism Launcher instance. Clips saved while no game runs go to <code>Desktop</code>.</p>
-
-    <h3 id="compress">Clips that fit on Discord</h3>
+    </div>
+  </details>
+  <details id="compress">
+    <summary>Small copies for Discord</summary>
+    <div>
     <p>Turn on Auto-compress in the settings panel, and every clip that is too large gets a small copy that fits into 10, 50 or 500 MB. The copy goes next to the clip, like the <code>_10MB</code> file in the Celeste folder above.</p>
     <ul class="plain">
       <li>Copies are made after you close the game.</li>
@@ -239,7 +312,8 @@
       <li>A clip over about 30 seconds looks bad at 10 MB. At 50 MB the limit is about 150 seconds.</li>
     </ul>
     <p>For any other video, right-click it in Dolphin, Nautilus, Nemo or Thunar and pick a size. The installer asks whether to add this. Nautilus also needs the package <code>nautilus-python</code>.</p>
-  </div>
+    </div>
+  </details>
 </section>
 
 <section class="band band--art-left" id="install">
