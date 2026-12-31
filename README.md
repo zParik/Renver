@@ -138,6 +138,11 @@ usual 20 Mbit/s. One minute takes 150 MB.
 Hyprland you can also open the settings over the game and press "Capture until
 it closes".
 
+## Planned
+
+Share links with clips hosted in the cloud, the way Medal has them, are planned
+for the far future.
+
 ## Guides
 
 | Guide | What is in it |
