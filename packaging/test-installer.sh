@@ -100,6 +100,23 @@ as_player
 as_player --no-key-reader
 [[ ! -e $reader ]] || fail "--no-key-reader left the key reader behind"
 as_player --key-reader
+echo "--- Renver Clips"
+clips=/usr/local/bin/renver-clips
+entry="$home/.local/share/applications/renver-clips.desktop"
+[[ ! -e $clips ]] || fail "Renver Clips was installed without a yes"
+as_player --clips
+if [[ $(/usr/local/bin/nvr --version) =~ ^nvr\ 0\.(1\.|2\.[0-5]-) ]]; then
+  [[ ! -e $clips ]] || fail "a Renver Clips that this release does not have"
+else
+  [[ -x $clips && -f $entry ]] || fail "--clips did not install Renver Clips"
+  if [[ $(ldd "$clips") == *'not found'* ]]; then fail "Renver Clips lacks a library"; fi
+  pacman -T mpv >/dev/null || fail "Renver Clips came without mpv"
+  as_player
+  [[ -x $clips ]] || fail "an update removed Renver Clips"
+  as_player --no-clips
+  [[ ! -e $clips && ! -e $entry ]] || fail "--no-clips left Renver Clips behind"
+  as_player --clips
+fi
 echo "--- uninstall"
 sudo -u player sh -c "printf '# classic config\nmonitor = , preferred, auto, 1\n' >'$classic'"
 sudo -u player cp "$classic" "$home/classic.before"
@@ -112,7 +129,7 @@ sleep 0.5
 pgrep -f '/nvr daemon' >/dev/null || fail "the stand-in daemon did not start"
 remove_as_player --yes
 if pgrep -f '/nvr daemon' >/dev/null; then fail "uninstall left the daemon running"; fi
-[[ ! -e /usr/local/bin/nvr && ! -e /usr/local/bin/nvr-kms-helper && ! -e /usr/local/bin/nvr-input-helper ]] || fail "uninstall left a program behind"
+[[ ! -e /usr/local/bin/nvr && ! -e /usr/local/bin/nvr-kms-helper && ! -e /usr/local/bin/nvr-input-helper && ! -e $clips && ! -e $entry ]] || fail "uninstall left a program behind"
 cmp -s "$classic" "$home/classic.before" || fail "the classic config is not as it was before the install"
 [[ ! -e $classic.renver.bak ]] || fail "uninstall left the config copy behind"
 [[ $(count "$lua" 'nvr daemon') == 1 ]] || fail "uninstall edited a config it was not pointed at"

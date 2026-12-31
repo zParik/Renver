@@ -116,6 +116,8 @@ was is kept beside it as `<name>.renver.bak`.
 
 It also asks whether to install the key reader for the
 [input overlay](input-overlay.md#the-input-overlay). The default answer is no.
+The same goes for [Renver Clips](renver-clips.md), the app to look through your
+clips.
 
 | Option | What it does |
 |--------|--------------|
@@ -126,6 +128,8 @@ It also asks whether to install the key reader for the
 | `--no-key-reader` | Leave the key reader out without asking, and delete it if it is there. |
 | `--context-menu` | Add [Renver to the right-click menu](using-renver.md#edit-any-video-from-the-file-manager) of file managers, without asking. |
 | `--no-context-menu` | Leave the right-click menu alone without asking, and delete the entries if they are there. |
+| `--clips` | Also install [Renver Clips](renver-clips.md), without asking. |
+| `--no-clips` | Leave Renver Clips out without asking, and delete it if it is there. |
 | `--version X`    | Install release X instead of the newest. |
 | `--prefix DIR`   | Put the programs in DIR instead of `/usr/local/bin`. |
 | `--yes`          | Ask nothing and take the default answers. |

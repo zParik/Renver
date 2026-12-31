@@ -7,6 +7,9 @@ without Renver as well.
 
 ## Install
 
+The installers that run from a terminal, on Arch Linux and in PowerShell, ask
+whether you want it. By itself:
+
 - **Windows 10 and 11:** download the `setup.exe` of `renver-clips` from the
   [latest release](https://github.com/zParik/Renver/releases/latest).
 - **Arch Linux:** `sudo pacman -S renver-clips`, with the

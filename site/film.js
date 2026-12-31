@@ -131,8 +131,10 @@
     // --- The game --------------------------------------------------------------
     // A montage with the input overlay in it, and which game each part is from.
 
-    const GAMES = [[0, "War Thunder"], [2.5, "Star Wars Battlefront 2"], [4, "War Thunder"], [6.4, "Star Wars Battlefront 2"], [8.1, "War Thunder"], [9.7, "Star Wars Battlefront 2"]];
-    const POSTER = 10.7;
+    const GAMES = [[0, "War Thunder"], [2.5, "Star Wars Battlefront 2"], [4.1, "War Thunder"], [6.5, "Star Wars Battlefront 2"], [8.1, "Hollow Knight"], [10.1, "Black Ops 3"], [11.8, "Hollow Knight Silksong"]];
+    const POSTER = 3.5;
+    // The parts from here on have no input overlay in the picture.
+    const BARE = 8;
     const video = document.createElement("video");
     Object.assign(video, { muted: true, playsInline: true, preload: "none", loop: true });
     let fresh = false;
@@ -179,6 +181,13 @@
             press(true);
           }
         }, { once: true });
+        // It plays on for a moment after the key, maybe into the next game.
+        video.addEventListener("pause", () => {
+          if (pressed) {
+            fresh = true;
+            press(true);
+          }
+        });
       }
     }
 
@@ -302,6 +311,9 @@
       const said = span(later, SPEAK, SPEAK + SPOKEN);
       const look_ = span(raw, HOLD, HOLD + HELD);
       const near = soft(look_, 0, 0.36) * (1 - soft(look_, 0.72, 1));
+      if (near > 0 && picture === video && video.currentTime > BARE && !video.seeking) {
+        video.currentTime = 0;
+      }
       const zoom = soft(p, 0.12, 1.75);
       const open = soft(p, 0.75, 1.65);
       const leave = soft(p, 1.95, 2.8);
@@ -563,7 +575,7 @@
       const t = land(top, -0.35, 0.75);
       panel.style.transform = `translateY(${(1 - t) * 34}vh) rotateX(${(1 - t) * -62}deg) scale(${mix(0.74, 1, t)})`;
       panel.style.opacity = span(t, 0.05, 0.5);
-      game.style.opacity = soft(top, -0.8, -0.15) * mix(1, 0.2, t);
+      game.style.opacity = soft(top, -0.8, -0.15) * mix(1, 0.5, t);
       game.style.scale = mix(1.25, 1, span(top, -1, 1.3));
       text.style.opacity = span(top, 0.2, 0.6);
       text.style.transform = `translateX(${(1 - land(top, 0.2, 0.75)) * -60}px)`;
