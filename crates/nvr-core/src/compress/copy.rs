@@ -35,7 +35,7 @@ pub struct Heard {
 pub struct Source {
     pub path: PathBuf,
     pub tracks: Vec<Heard>,
-    media: Media,
+    pub(super) media: Media,
 }
 
 /// What the copy is to be.
@@ -78,6 +78,15 @@ impl Source {
 
     pub fn bytes(&self) -> u64 {
         self.media.bytes
+    }
+
+    /// Lines of the picture.
+    pub fn height(&self) -> u32 {
+        self.media.height
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.media.fps
     }
 
     /// A video that is not there, for tests of what is shown of one.
