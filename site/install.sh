@@ -101,7 +101,7 @@ Options:
   --clips          Also install Renver Clips, an app to look through your clips
                    and trim them, without asking.
   --no-clips       Leave it out without asking, and delete it if it is there.
-  --version X      Install release X, for example 0.2.6-alpha.
+  --version X      Install release X, for example 0.2.7-alpha.
                    Default: the newest release.
   --prefix DIR     Where the programs go. Default: /usr/local/bin.
   --yes            Ask nothing and take the default answers.

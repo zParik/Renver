@@ -1,19 +1,17 @@
-In Renver 0.2.6-alpha videos get an "Edit with Renver" menu, and there is a first version of Renver Clips, an app to look through your clips and cut them.
+Renver 0.2.7-alpha takes less frame rate on Linux with an NVIDIA card, Renver Clips no longer freezes while you drag through a video, and the Windows version downloads nothing any more.
 
 ## New
 
-- **Renver Clips, an optional app of its own.** It shows your clips by game and by day and plays all audio tracks at once, each with a volume of its own.
-  - Mute a part of a single track, for example a name in voice chat. The rest of the sound stays.
-  - Cut out a part, crop it, blur a name, or make a copy under 10 MB to paste into Discord. Without crop, blur or watermark the picture is not encoded again.
-  - It is a separate download: `renver-clips` in the pacman repository, a `.deb`, an archive for other distributions, and a `setup.exe` for Windows. [How to install it](https://github.com/zParik/Renver/blob/main/docs/renver-clips.md).
-- **"Edit with Renver" in the right-click menu of videos.** It takes the place of "Compress with Renver".
-  - "Choose tracks and size..." opens a window: pick the audio tracks, mix them into one or keep them apart, and choose a size. A clip that seems to have no sound often has it on another track, and one mixed track plays everywhere.
-  - "Split track" saves a copy with the game, the background, the microphone or Discord alone.
-  - In a terminal the same is `nvr copy video.mp4`.
-- **A website of its own**, <https://renver.app>. The old address leads there.
+- **Recording costs less frame rate on Linux with an NVIDIA card.** Renver no longer waits for the graphics card in every frame. On an RTX 5060 laptop War Thunder lost 2.7% where it lost 3.9% with 0.2.6-alpha, and World War Z lost 0.5%. [The measurements](https://github.com/zParik/Renver/blob/main/docs/performance.md).
+  - A game that runs slowly keeps more of its pictures. In a test at 29 frames a second, a clip of 0.2.6-alpha held 982 pictures and one of this version 1277.
+- **Renver Clips stays smooth while the video seeks.** Dragging through a long clip froze the window for 0.2 seconds at every step. In the same test the longest freeze is now 7 ms.
+- **The Windows version no longer uses the network.** Up to 0.2.6-alpha it downloaded Discord's public list of games about once a week. Now a list of 11,127 games comes with Renver, and the downloaded one is deleted at the first start.
+- **A privacy policy**, <https://renver.app/privacy.html>.
 
 ## Limits
 
+- On Windows, the list of games grows only with a new version of Renver. For a game that is missing, open the panel while the game is in front and choose "Detect next time". An issue that names the game gets it onto the list.
+- The smoother Renver Clips was measured on Linux. On Windows it was not tried with a real graphics card.
 - Renver Clips is new. It was tried on one computer with Arch Linux and Hyprland. On Windows 11 it was tried in a virtual machine without a graphics card, so not with real graphics yet. It needs a graphics driver with OpenGL 2.0.
 - Renver Clips is in English only.
 - No native speaker has read the translations yet. If a text is wrong or reads oddly, an issue that names the language and the text is enough.
@@ -43,7 +41,7 @@ In Renver 0.2.6-alpha videos get an "Edit with Renver" menu, and there is a firs
 - The input overlay is part of the picture, unless you put it in a file of its own.
 - A layout file with all keys of a keyboard shows what you type, passwords too, while a recording runs. NohBoard keyboards are read as US keyboards.
 - The key reader does not know which window you type in. Letters of the overlay light up also when you type them into another window during a recording.
-- Recording costs frame rate when the graphics card is the limit. With 0.2.2-alpha it was 3.5% in World War Z and 5.8% in War Thunder on an RTX 5060 laptop. How much less it is with this version has not been measured in a game.
+- Recording costs frame rate when the graphics card is the limit. It was measured on one machine, an RTX 5060 laptop: 2.7% in War Thunder as the average of two runs, and 0.5% in World War Z in a single run.
 - Recording a fullscreen game from the screen was tried in one game, War Thunder at 2560x1440.
 - A message of Hyprland itself that is shown for less than a tenth of a second (`hyprctl notify`) can get into a frame of a fullscreen game.
 - The entries for Nautilus, Nemo and Thunar have not been tried in those programs.
@@ -63,8 +61,8 @@ By hand:
 
 ```sh
 sudo pacman -S --needed ffmpeg pipewire libglvnd libxkbcommon libnotify
-tar -xzf renver-0.2.6-alpha-x86_64-archlinux.tar.gz
-cd renver-0.2.6-alpha-x86_64-archlinux
+tar -xzf renver-0.2.7-alpha-x86_64-archlinux.tar.gz
+cd renver-0.2.7-alpha-x86_64-archlinux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 # Optional, for the input overlay:
@@ -77,21 +75,21 @@ The README in the archive covers the panel, key bindings, configuration and the 
 
 ## Debian, Ubuntu and Linux Mint
 
-Download `renver_0.2.6-alpha_amd64.deb` below, then:
+Download `renver_0.2.7-alpha_amd64.deb` below, then:
 
 ```sh
-sudo apt install ./renver_0.2.6-alpha_amd64.deb
+sudo apt install ./renver_0.2.7-alpha_amd64.deb
 ```
 
-It needs an NVIDIA card with NVIDIA's own driver, 530.41.03 or newer, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.6-alpha_amd64.deb` too.
+It needs an NVIDIA card with NVIDIA's own driver, 530.41.03 or newer, or AMD or Intel graphics that can encode video. Renver starts at your next login, or at once with `nvr daemon`. For the input overlay, install `renver-input-helper_0.2.7-alpha_amd64.deb` too.
 
 ## Other distributions
 
-Download `renver-0.2.6-alpha-x86_64-linux.tar.gz` below, then:
+Download `renver-0.2.7-alpha-x86_64-linux.tar.gz` below, then:
 
 ```sh
-tar -xzf renver-0.2.6-alpha-x86_64-linux.tar.gz
-cd renver-0.2.6-alpha-x86_64-linux
+tar -xzf renver-0.2.7-alpha-x86_64-linux.tar.gz
+cd renver-0.2.7-alpha-x86_64-linux
 sudo install -Dm755 nvr nvr-kms-helper -t /usr/local/bin
 sudo setcap cap_sys_admin+ep /usr/local/bin/nvr-kms-helper
 ```
@@ -106,6 +104,6 @@ For Windows 10 (version 2004 or newer) and Windows 11. It is tested with NVIDIA,
 irm https://raw.githubusercontent.com/zParik/Renver/main/packaging/windows/install.ps1 | iex
 ```
 
-Or download `renver-0.2.6-alpha-windows-x86_64-setup.exe` below and open it. It is not signed, so Windows may say that it protected your PC: choose "More info", then "Run anyway".
+Or download `renver-0.2.7-alpha-windows-x86_64-setup.exe` below and open it. It is not signed, so Windows may say that it protected your PC: choose "More info", then "Run anyway".
 
 `CTRL+F10` saves a clip, `CTRL+F11` starts and stops a recording, `CTRL+F8` takes a screenshot, and `CTRL+F9` opens the settings over the game.
