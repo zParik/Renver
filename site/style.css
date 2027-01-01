@@ -831,6 +831,49 @@ input[type="range"]::-moz-range-thumb {
 
 /* The last print, with the download on it. */
 
+/* The privacy policy: the same rows as the questions, under smaller headings. */
+
+.policy__top {
+  padding-inline: var(--gutter);
+}
+
+.policy {
+  padding-top: clamp(2.5rem, 6vw, 5rem);
+}
+
+.policy__intro {
+  grid-column: 1 / -1;
+}
+
+.policy__intro p {
+  max-width: var(--measure);
+  padding: 0 0 1rem;
+  border: 0;
+}
+
+/* One line under a heading, which says the section in short. */
+.policy .policy__lead {
+  grid-column: 1 / -1;
+  padding: 0 0 1.75rem;
+  border: 0;
+  color: var(--white);
+  font-size: 1.3rem;
+  font-weight: 600;
+}
+
+.policy h2:has(+ .policy__lead) {
+  margin-bottom: 0.6rem;
+}
+
+.policy h1 {
+  font-size: clamp(2.6rem, 6.6vw, 5rem);
+}
+
+.policy h2 {
+  margin: clamp(2.5rem, 5vw, 4rem) 0 1.5rem;
+  font-size: clamp(1.9rem, 3.4vw, 2.6rem);
+}
+
 .end {
   position: relative;
   isolation: isolate;

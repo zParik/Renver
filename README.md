@@ -141,6 +141,7 @@ RTX 5060, recorded at 1440p and 60 FPS: it lost 5.8%, so 94 FPS where you had
 **Does it upload anything?** No. Clips stay on your computer. On Windows Renver
 downloads Discord's public list of games about once a week, to know which
 programs are games. On Linux it does not use the network.
+[Privacy policy](https://renver.app/privacy.html)
 
 **How much memory does it take?** The buffer takes 750 MB for 5 minutes at the
 usual 20 Mbit/s. One minute takes 150 MB.

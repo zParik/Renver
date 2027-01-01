@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy: Renver</title>
+<meta name="description" content="What Renver records, where it is on your computer, and the one thing it downloads. Clips stay on your computer.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050505">
+<link rel="canonical" href="https://renver.app/privacy.html">
+<link rel="icon" href="tab.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="policy__top">
+  <nav class="top" aria-label="Site">
+    <a class="wordmark" href="./"><img src="icon.svg" alt="" width="40" height="40">Renver</a>
+    <ul>
+      <li><a href="./#install">Install</a></li>
+      <li><a href="https://github.com/zParik/Renver">GitHub</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main class="ask policy" id="main">
+  <div class="ask__text">
+    <div class="policy__intro">
+      <h1>Privacy policy</h1>
+      <p>Renver records your screen and sound so that you can save clips. All of it stays on your computer. Renver has no account, no ads and no usage statistics. Its developer cannot see your clips, or even whether you use Renver.</p>
+      <p>This policy covers Renver and Renver Clips on Windows and Linux, and this website. Last changed on 1 January 2027.</p>
+    </div>
+
+    <h2>What Renver records</h2>
+
+    <h3>Screen</h3>
+    <p>By default Renver records while a game runs. It records the game's window or, where that does not work, the whole display. Set to "All the time", it records the display whatever is on it. The last 5 seconds to 5 minutes are held in memory and overwritten as you play. They reach the disk only when you save a clip. A long recording is written to disk from the moment you start it, and a screenshot when you take it.</p>
+
+    <h3>Sound</h3>
+    <p>The sound of the game and of your other programs is recorded with the picture. Your microphone and the voices in a Discord call are off until you turn them on. If you record a call, the other people in it are in your clips, so ask them first.</p>
+
+    <h3>Keys and mouse</h3>
+    <p>The input overlay is off until you turn it on. It draws the keys and mouse buttons you press into the video, or into a second video beside it. Keys that the overlay does not show are dropped at once. On Windows it shows keys only while the game is in front. On Linux it also shows keys that you type into other windows while Renver records.</p>
+
+    <h3>Your voice</h3>
+    <p>Clip by voice is off until you turn it on. Three recordings of your phrase are then saved on your computer, and while Renver records it compares the microphone with them. This happens on your computer too, and what the microphone hears for it is not saved.</p>
+
+    <h3>Games and programs</h3>
+    <p>To notice a game, Renver looks at the programs that are running. On Windows it also reads which games Steam, Epic Games and Game Bar know.</p>
+
+    <h2>Where it is kept</h2>
+    <p class="policy__lead">Everything is on your device.</p>
+
+    <h3>Clips, recordings and screenshots</h3>
+    <p>They are ordinary files in <code>Videos\clips</code> in your user folder, or in the folder you choose. They are on your computer and nowhere else, unless you share them yourself.</p>
+
+    <h3>Settings, phrase and log on Windows</h3>
+    <p>Settings, the voice phrase and your favorites in Renver Clips are in <code>%APPDATA%\Renver</code>. The log, the list of games and the previews of Renver Clips are in <code>%LOCALAPPDATA%\Renver</code>. The log names the games you played, the files you saved and your graphics card.</p>
+
+    <h3>The same on Linux</h3>
+    <p>Settings and the voice phrase are in <code>~/.config/nvr</code>, and the programs you told Renver to record in <code>~/.local/state/nvr</code>. Renver Clips uses <code>~/.local/share/renver-clips</code> and <code>~/.cache/renver-clips</code>. Log messages go to the terminal or the system's journal.</p>
+
+    <h3>Deleting it</h3>
+    <p>Everything is in the folders above, so you can delete it like any other file. There is no copy anywhere else. Uninstalling Renver does not touch your clips, settings or log, so delete those yourself if you want them gone. If you set Renver to keep only the small copy of a clip, it deletes the original once the copy is ready.</p>
+
+    <h2>What goes over the internet</h2>
+
+    <h3>Discord's list of games</h3>
+    <p>On Windows, Renver downloads a public list of games from discord.com about once a week, to know which programs are games. The request says "Renver" and, after the first time, which version of the list you have. It holds nothing about you or your games, and no cookies. Like any server, Discord sees your IP address. On Linux, Renver does not use the network.</p>
+
+    <h3>From version 0.2.7 on</h3>
+    <p>Renver will no longer download Discord's list. It then needs no internet on Windows either, and the part above applies only to older versions.</p>
+
+    <h3>Problem reports</h3>
+    <p>Renver sends no reports by itself. On Windows you can make one from the tray icon: a ZIP with the log, your settings, and the names of your graphics card and sound devices. Renver takes out the names of users and of the computer. Look through it before you send it to anyone. Issues on GitHub are public.</p>
+
+    <h3>Downloads and this website</h3>
+    <p>This website sets no cookies and has no analytics. It is hosted on GitHub Pages and asks GitHub for the number of the newest version. Renver itself is downloaded from GitHub too. GitHub sees your IP address when that happens, under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">its own privacy statement</a>.</p>
+
+    <h2>Changes and questions</h2>
+
+    <h3>Changes</h3>
+    <p>When Renver starts to handle data in another way, this page changes with it. <a href="https://github.com/zParik/Renver/commits/main/site/privacy.html">Every earlier version</a> is on GitHub.</p>
+
+    <h3>Questions</h3>
+    <p>Renver is made by <a href="https://github.com/zParik">zParik</a>. Ask in <a href="https://github.com/zParik/Renver/issues">an issue on GitHub</a>. The <a href="https://github.com/zParik/Renver">source code</a> is open, so you can check all of this.</p>
+  </div>
+</main>
+
+<footer class="foot">
+  <a class="wordmark" href="./"><img src="icon.svg" alt="" width="40" height="40">Renver</a>
+  <p>Free software under the GPL, version 3 or later.</p>
+  <ul>
+    <li><a href="https://github.com/zParik/Renver">Source</a></li>
+    <li><a href="https://github.com/zParik/Renver/blob/main/LICENSE">Licence</a></li>
+    <li><a href="credits.txt">Credits</a></li>
+  </ul>
+</footer>
+</body>
+</html>
