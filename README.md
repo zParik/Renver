@@ -24,7 +24,7 @@ over 500 downloads in its first ten days.
 (-_-)   (O_O)!?   [Alt+F10]   \(^o^)/
 ```
 
-<p align="center"><img src="docs/media/demo.webp" width="720" alt="Game clips saved with Renver: World War Z, Star Wars Battlefront 2, War Thunder and Minecraft"></p>
+<p align="center"><img src="docs/media/demo.webp" width="720" alt="Game clips saved with Renver: War Thunder, Star Wars Battlefront 2, Hollow Knight, Black Ops 3 and Hollow Knight Silksong"></p>
 
 <p align="center">
 <b><a href="https://github.com/zParik/Renver/releases/latest">Download</a></b> &nbsp;·&nbsp;
