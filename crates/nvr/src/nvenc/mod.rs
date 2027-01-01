@@ -12,7 +12,7 @@ use nvr_core::still::Keys;
 
 use crate::config::Config;
 use crate::cuda::Cuda;
-use crate::gl::{Compositor, GL_TEXTURE_2D};
+use crate::gl::{Compositor, Fence, GL_TEXTURE_2D};
 use crate::mux::CodecParams;
 use api::{Api, sys};
 use settings::{Codec, Wish};
@@ -23,9 +23,21 @@ const AT_ONCE: usize = 3;
 /// A card that needs longer for one picture hangs.
 const DRAWN_WITHIN: Duration = Duration::from_secs(5);
 
+/// A picture that the card may still be drawing. The encoder reads a picture
+/// as soon as it is told of it, so it is told of this one with the next call.
+struct HeldBack {
+    /// Which of the compositor's textures it is in.
+    turn: usize,
+    pts: i64,
+    /// Passed once the card has drawn it.
+    drawn: Fence,
+}
+
 /// Has to be dropped before the compositor whose picture it encodes, and used
 /// on the thread that draws.
 pub struct Nvenc {
+    /// The last picture, if the encoder reads the textures themselves.
+    held_back: Option<HeldBack>,
     session: Session,
     cuda: Cuda,
     /// The context of CUDA that everything here is in.
@@ -120,7 +132,8 @@ impl Nvenc {
     /// With `reads_texture`, the encoder takes its pictures from the texture
     /// itself, else from copies that CUDA makes of it.
     fn open(config: &Config, compositor: &mut Compositor, fps: u32, reads_texture: bool) -> Result<Self, String> {
-        compositor.take_turns(if reads_texture { AT_ONCE } else { 1 })?;
+        // One more than the encoder works on: the picture that is held back.
+        compositor.take_turns(if reads_texture { AT_ONCE + 1 } else { 1 })?;
         let codec = Codec::of(&config.codec).ok_or_else(|| format!("cannot record {} video", config.codec))?;
         let wish = Wish { codec, size: compositor.size(), fps, bit_rate: i64::from(config.bitrate_mbps) * 1_000_000 };
         let api = Api::load()?;
@@ -130,6 +143,7 @@ impl Nvenc {
         let session = Session { api, encoder: std::ptr::null_mut(), codec, buffers: Vec::new(), inputs: Vec::new(), under_way: VecDeque::new(), count: 0, keys, starts_over: false, stream: Box::new(std::ptr::null_mut()) };
         // From here on, dropping it frees what there is.
         let mut nvenc = Self {
+            held_back: None,
             session,
             cuda,
             context,
@@ -175,29 +189,61 @@ impl Nvenc {
 
     /// Encodes what `compositor` holds as frame number `pts` and hands every
     /// finished packet to `sink`. That can be packets of earlier frames.
+    ///
+    /// An encoder that reads the textures themselves gets the picture only
+    /// with the next call, or with `go_on`. By then the card has drawn it.
+    /// Waiting for the card here instead costs a game frame rate: its work is
+    /// held up each time, for the picture and again for the encoder.
     pub fn encode(&mut self, compositor: &Compositor, pts: i64, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
-        let turn = if self.reads_texture { compositor.give() } else { self.session.count % self.session.inputs.len() };
-        if self.reads_texture {
-            // The encoder reads the picture as soon as it is told of it.
-            if !compositor.drawn(DRAWN_WITHIN) {
-                return Err("the graphics card does not finish a picture".to_string());
-            }
-        } else {
+        if !self.reads_texture {
             // CUDA waits for the picture by itself, and the encoder for CUDA.
+            let turn = self.session.count % self.session.inputs.len();
             let input = &self.session.inputs[turn];
             self.cuda.copy_texture(self.context, self.textures[0], input.address, input.pitch, self.size.0 as usize * 4, self.size.1 as usize)?;
+            return self.cuda.within(self.context, || self.session.encode(turn, self.size, pts, sink));
         }
-        self.cuda.within(self.context, || {
-            self.session.send(turn, self.size, pts)?;
-            while self.session.under_way.len() >= AT_ONCE {
-                self.session.take_oldest(sink)?;
-            }
-            Ok(())
-        })
+        let turn = compositor.give();
+        let drawn = compositor.mark().ok_or("the graphics card does not finish a picture")?;
+        self.go_on(sink)?;
+        self.held_back = Some(HeldBack { turn, pts, drawn });
+        Ok(())
+    }
+
+    /// Whether the last picture is held back until the next call.
+    pub fn holds_back(&self) -> bool {
+        self.reads_texture
+    }
+
+    /// Hands the picture that is held back to the encoder. Waits for the card
+    /// only if that has not drawn it yet, which it has one frame later unless
+    /// a game keeps it very busy.
+    pub fn go_on(&mut self, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        let Some(picture) = self.held_back.take() else { return Ok(()) };
+        if !picture.drawn.awaited(DRAWN_WITHIN) {
+            return Err("the graphics card does not finish a picture".to_string());
+        }
+        self.cuda.within(self.context, || self.session.encode(picture.turn, self.size, picture.pts, sink))
+    }
+
+    /// Whether the card has drawn the picture that is held back. Waits for
+    /// that no longer than `within`. True also without such a picture.
+    pub fn held_back_is_drawn(&self, within: Duration) -> bool {
+        self.held_back.as_ref().is_none_or(|picture| picture.drawn.awaited(within))
+    }
+
+    /// Leaves the picture that is held back out of the video. It is the last
+    /// one that `compositor` drew, and the next one goes over it: with a
+    /// texture left out of its turn, a later picture would be drawn over one
+    /// that the encoder still works on.
+    pub fn forget_held_back(&mut self, compositor: &Compositor) {
+        if self.held_back.take().is_some() {
+            compositor.take_back();
+        }
     }
 
     /// Hands what the encoder still has to `sink`.
     pub fn finish(&mut self, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        self.go_on(sink)?;
         self.cuda.within(self.context, || {
             while !self.session.under_way.is_empty() {
                 self.session.take_oldest(sink)?;
@@ -288,6 +334,17 @@ impl Session {
         unsafe { call!(self, nvEncRegisterResource(&mut asked), "the encoder cannot read the picture")? };
         if let Some(input) = self.inputs.last_mut() {
             input.registered = asked.registeredResource;
+        }
+        Ok(())
+    }
+
+    /// Has the picture in input number `turn` encoded as frame number `pts`,
+    /// and hands the oldest packet to `sink` once the encoder works on
+    /// `AT_ONCE` pictures.
+    fn encode(&mut self, turn: usize, size: (u32, u32), pts: i64, sink: &mut impl FnMut(i64, bool, &[u8])) -> Result<(), String> {
+        self.send(turn, size, pts)?;
+        while self.under_way.len() >= AT_ONCE {
+            self.take_oldest(sink)?;
         }
         Ok(())
     }
@@ -479,7 +536,7 @@ mod tests {
         let mut compositor = Compositor::new(&card, (1366, 768), (1366, 768)).unwrap();
         for codec in ["h264", "hevc", "av1"] {
             let mut nvenc = Nvenc::start(&Config { codec: codec.to_string(), ..Config::default() }, &mut compositor, 60).unwrap();
-            assert!(nvenc.reads_texture && nvenc.session.inputs.len() == AT_ONCE);
+            assert!(nvenc.reads_texture && nvenc.session.inputs.len() == AT_ONCE + 1);
             let mut got = Vec::new();
             for pts in 0..150 {
                 compositor.draw_test_pattern(pts as u64);
@@ -488,6 +545,32 @@ mod tests {
             nvenc.finish(&mut |pts, key, _: &[u8]| got.push((pts, key))).unwrap();
             assert_eq!(got, (0..150).map(|pts| (pts, pts % 120 == 0)).collect::<Vec<_>>(), "{codec}");
         }
+    }
+
+    /// A picture from the screen is checked one frame later, and left out
+    /// if it may show more than the game.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_picture_that_is_held_back_can_be_left_out() {
+        let Ok(card) = std::env::var("NVR_TEST_CARD") else { return };
+        let mut compositor = Compositor::new(&card, (1280, 720), (1280, 720)).unwrap();
+        let mut nvenc = Nvenc::start(&Config::default(), &mut compositor, 60).unwrap();
+        assert!(nvenc.holds_back() && nvenc.held_back_is_drawn(Duration::ZERO));
+        let mut got = Vec::new();
+        let mut sink = |pts: i64, _: bool, _: &[u8]| got.push(pts);
+        for pts in 0..40 {
+            compositor.draw_test_pattern(pts as u64);
+            nvenc.encode(&compositor, pts, &mut sink).unwrap();
+            assert!(nvenc.held_back_is_drawn(Duration::from_secs(5)));
+            match pts {
+                10 | 11 | 25 => nvenc.forget_held_back(&compositor),
+                // A frame without a picture: the one before it goes on.
+                30 => nvenc.go_on(&mut sink).unwrap(),
+                _ => {}
+            }
+        }
+        nvenc.finish(&mut sink).unwrap();
+        assert_eq!(got, (0..40).filter(|pts| ![10, 11, 25].contains(pts)).collect::<Vec<_>>());
     }
 
     /// Films the same moving picture with the texture, with copies of it and

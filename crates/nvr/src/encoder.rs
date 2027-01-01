@@ -111,8 +111,31 @@ impl Encoder {
         match (self, compositor) {
             (Self::FFmpeg(ffmpeg), compositor) => ffmpeg.encode(compositor, pts, sink),
             (Self::Own(nvenc), Some(compositor)) => nvenc.encode(compositor, pts, &mut sink).inspect_err(|_| OWN_FAILED.store(true, Ordering::Relaxed)),
-            // Each picture went to the encoder at once, so none waits.
-            (Self::Own(_), None) => Ok(()),
+            // The picture of the frame before may still be held back.
+            (Self::Own(nvenc), None) => nvenc.go_on(&mut sink).inspect_err(|_| OWN_FAILED.store(true, Ordering::Relaxed)),
+        }
+    }
+
+    /// Whether the last picture goes to the encoder only with the next call
+    /// of `encode`, so that it can still be left out until then.
+    pub fn holds_back(&self) -> bool {
+        matches!(self, Self::Own(nvenc) if nvenc.holds_back())
+    }
+
+    /// Whether the card has drawn the picture that is held back. Waits for
+    /// that no longer than `within`. True also without such a picture.
+    pub fn held_back_is_drawn(&self, within: Duration) -> bool {
+        match self {
+            Self::Own(nvenc) => nvenc.held_back_is_drawn(within),
+            Self::FFmpeg(_) => true,
+        }
+    }
+
+    /// Leaves the picture that is held back out of the video. It has to be
+    /// the last one that `compositor` drew.
+    pub fn forget_held_back(&mut self, compositor: &Compositor) {
+        if let Self::Own(nvenc) = self {
+            nvenc.forget_held_back(compositor);
         }
     }
 }

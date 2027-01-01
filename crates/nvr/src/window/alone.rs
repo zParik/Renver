@@ -19,7 +19,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,13 @@ const GAP: Duration = Duration::from_millis(50);
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 /// How long `Alone::held` waits for Hyprland's answer.
 const ANSWER_WITHIN: Duration = Duration::from_millis(4);
+/// How long the thread waits for the next question of a frame before it asks
+/// by itself. A frame that waits long for the graphics card asks late, and
+/// the break would end the span.
+const ASKS_ITSELF_AFTER: Duration = Duration::from_millis(25);
+/// How long after the last question of a frame the thread still asks by
+/// itself. Without frames nobody needs an answer.
+const FRAMES_ASKED_WITHIN: Duration = Duration::from_millis(500);
 
 /// The monitors with the window each one draws alone and with their colors,
 /// and the two settings that change the picture of the screen but not that
@@ -232,6 +239,13 @@ impl Span {
     }
 }
 
+/// How long the thread waits for a frame to ask before it asks by itself:
+/// `None` for as long as it takes. It asks by itself only while a window is
+/// `alone` and a frame asked not long ago, `since_frame` back.
+fn asks_itself_after(alone: bool, since_frame: Option<Duration>) -> Option<Duration> {
+    (alone && since_frame.is_some_and(|since| since < FRAMES_ASKED_WITHIN)).then_some(ASKS_ITSELF_AFTER)
+}
+
 /// Asks Hyprland on a thread of its own, so that a slow answer holds up no
 /// frame for longer than `ANSWER_WITHIN`. The thread ends when this is
 /// dropped.
@@ -253,9 +267,29 @@ impl Alone {
         std::thread::spawn(move || {
             let requests = folder.join(".socket.sock");
             let mut events = Events { path: folder.join(".socket2.sock"), socket: None, unread: Vec::new() };
-            while asked.recv().is_ok() {
+            // When a frame last asked, and whether the last answer named a
+            // window that is alone.
+            let (mut frame_asked, mut alone) = (None::<Instant>, false);
+            loop {
+                let by_frame = match asks_itself_after(alone, frame_asked.map(|at| at.elapsed())) {
+                    Some(pause) => match asked.recv_timeout(pause) {
+                        Ok(()) => true,
+                        Err(RecvTimeoutError::Timeout) => false,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match asked.recv() {
+                        Ok(()) => true,
+                        Err(_) => break,
+                    },
+                };
                 // One answer serves all who asked before the question.
-                while asked.try_recv().is_ok() {}
+                let mut more = false;
+                while asked.try_recv().is_ok() {
+                    more = true;
+                }
+                if by_frame || more {
+                    frame_asked = Some(Instant::now());
+                }
                 let before = Instant::now();
                 let answer = ipc::exchange(&requests, QUESTION).ok();
                 let after = Instant::now();
@@ -265,8 +299,9 @@ impl Alone {
                 let quiet = events.quiet(notifications);
                 let shown = answer.filter(|_| quiet).and_then(|answer| shown_on(&answer, &name));
                 let mut span = theirs.0.lock().unwrap();
-                let alone = span.window(shown, notifications);
-                span.answer(before, after, alone);
+                let window = span.window(shown, notifications);
+                span.answer(before, after, window);
+                alone = span.until.is_some();
                 drop(span);
                 theirs.1.notify_all();
             }
@@ -428,6 +463,39 @@ mod tests {
         assert!(span.is_due(at(216)));
         span.answer(at(216), at(217), None);
         assert!(!span.is_due(at(232)));
+    }
+
+    #[test]
+    fn the_thread_asks_by_itself_while_a_frame_is_late() {
+        let ms = Duration::from_millis;
+        // A frame that waits for the card asks late. The questions in between
+        // are closer than `GAP`, so the span goes on.
+        assert_eq!(asks_itself_after(true, Some(ms(0))), Some(ASKS_ITSELF_AFTER));
+        assert_eq!(asks_itself_after(true, Some(ms(120))), Some(ASKS_ITSELF_AFTER));
+        assert!(ASKS_ITSELF_AFTER * 2 <= GAP);
+        // Not while no window is alone, and not once the frames stopped.
+        assert_eq!(asks_itself_after(false, Some(ms(0))), None);
+        assert_eq!(asks_itself_after(true, None), None);
+        assert_eq!(asks_itself_after(true, Some(FRAMES_ASKED_WITHIN)), None);
+
+        // A frame that took 90 ms, with the thread's own questions meanwhile.
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut span = Span::default();
+        for ms in (0..=320).step_by(16) {
+            span.answer(at(ms), at(ms + 1), Some(7));
+        }
+        for ms in [345, 370, 395, 410] {
+            span.answer(at(ms), at(ms + 1), Some(7));
+        }
+        assert!(span.covers(7, at(321), at(410)));
+        // Without them the one question after the wait starts the span anew.
+        let mut span = Span::default();
+        for ms in (0..=320).step_by(16) {
+            span.answer(at(ms), at(ms + 1), Some(7));
+        }
+        span.answer(at(410), at(411), Some(7));
+        assert!(!span.covers(7, at(321), at(410)));
     }
 
     #[test]

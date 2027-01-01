@@ -38,8 +38,13 @@ pub struct VideoInfo {
 }
 
 /// How long the graphics card may take to copy a picture of the screen. A
-/// game that keeps the card busy lets the copy wait behind its own pictures.
-const COPIED_WITHIN: Duration = Duration::from_millis(25);
+/// game that keeps the card busy lets the copy wait behind its own pictures,
+/// for about as long as one of them takes. The frame is late then, which
+/// costs the game nothing. Giving up does: the window's pictures come through
+/// Hyprland, which draws each of them once more.
+const COPIED_WITHIN: Duration = Duration::from_millis(100);
+/// Why the screen stands in no longer when the copy took longer.
+const COPY_TOO_LATE: &str = "the graphics card took too long to copy the screen";
 
 /// Where the picture of the whole screen comes from.
 enum Screen {
@@ -155,6 +160,10 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
     // The screen stands in for the game's window at the moment, and the
     // window has shown no new picture since it last did.
     let (mut from_screen, mut stale) = (false, false);
+    // The window that the picture of the frame before is to show alone, and
+    // when the screen was read for it. The encoder holds that picture back
+    // until Hyprland has said so.
+    let mut unchecked: Option<(u64, Instant)> = None;
     // Screenshots that the card still copies, and who waits for them.
     let mut readings: Vec<(Reading, Vec<Wanted>)> = Vec::new();
     let mut result = Ok(());
@@ -233,31 +242,60 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
                 window::Source::Waiting => still.spares(tick, source != recorded),
                 _ => false,
             };
-            if let (window::Source::Window, true, Screen::Kms(capture)) = (&source, from_screen, &mut screen) {
+            // Hyprland is only asked once the card has copied the screen: it
+            // draws into the buffer of the screen again soon. Waiting for the
+            // copy costs the game frame rate, so the picture of the frame
+            // before is asked about here, one frame later, when the copy is
+            // done anyway.
+            let mut whole = Ok(());
+            if let Some((window, read)) = unchecked.take() {
+                match lone {
+                    Some((alone, now)) if from_screen && now == window => {
+                        whole = if encoder.held_back_is_drawn(COPIED_WITHIN) { alone.held(window, read) } else { Err(COPY_TOO_LATE) };
+                        if whole.is_err() {
+                            encoder.forget_held_back(&compositor);
+                        }
+                    }
+                    // The screen stands in no longer, so nobody can say
+                    // what that picture showed.
+                    _ => encoder.forget_held_back(&compositor),
+                }
+            }
+            // For the picture of this frame, if it is held back.
+            let mut check = None;
+            if whole.is_ok()
+                && let (window::Source::Window, true, Screen::Kms(capture)) = (&source, from_screen, &mut screen)
+            {
                 let read = Instant::now();
                 let planes = capture.frame()?;
-                let whole = match lone {
+                whole = match lone {
                     _ if planes.is_empty() => Err("the screen shows nothing"),
                     Some((alone, window)) => {
                         compositor.draw(planes)?;
-                        // Hyprland is only asked once the copy is done: it
-                        // draws into the buffer of the screen again soon.
-                        if compositor.drawn(COPIED_WITHIN) { alone.held(window, read) } else { Err("the graphics card took too long to copy the screen") }
+                        if asked || !encoder.holds_back() {
+                            // A screenshot is read at once, and so does an
+                            // encoder that holds nothing back.
+                            if compositor.drawn(COPIED_WITHIN) { alone.held(window, read) } else { Err(COPY_TOO_LATE) }
+                        } else {
+                            check = Some((window, read));
+                            Ok(())
+                        }
                     }
                     None => Err("the window is gone"),
                 };
-                if let Err(reason) = whole {
-                    // What was drawn may show more than the window, so it is
-                    // not encoded. The video keeps the picture before it
-                    // until the window has a new one.
-                    (from_screen, stale, spared) = (false, true, true);
-                    log!("the game's picture comes from its window again: {reason}");
-                }
-            } else if let (window::Source::Window, Some(plane), false) = (&source, picture, spared)
+            } else if whole.is_ok()
+                && let (window::Source::Window, Some(plane), false) = (&source, picture, spared)
                 && let Err(error) = compositor.draw(vec![plane])
             {
                 (windows, watcher, broken) = (None, None, Some(format!("the graphics driver cannot read the window's buffer: {error}").into()));
                 source = tracker.source(elapsed, one_window, broken.as_ref(), false, wait);
+            }
+            if let Err(reason) = whole {
+                // What was drawn may show more than the window, so it is
+                // not encoded. The video keeps the picture before it
+                // until the window has a new one.
+                (from_screen, stale, spared) = (false, true, true);
+                log!("the game's picture comes from its window again: {reason}");
             }
             // Whether this frame has a new picture. The overlay is not laid
             // over a repeated one, which holds it already.
@@ -323,7 +361,9 @@ pub fn run(config: &Config, shared: &Arc<Shared>, ready: &mut Option<Sender<Resu
             encoder.encode((!spared).then_some(&mut compositor), tick, |pts, key, data| {
                 let packet = Packet { time_us: pts * 1_000_000 / fps as i64, pts, duration: 1, key, data: Arc::from(data) };
                 shared.ring.lock().unwrap().push_video(packet);
-            })
+            })?;
+            unchecked = check.filter(|_| !spared);
+            Ok(())
         })();
         if result.is_err() {
             break;

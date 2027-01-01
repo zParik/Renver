@@ -258,6 +258,29 @@ impl Fence {
         let answer = unsafe { glClientWaitSync(self.0, 0, time.as_nanos() as u64) };
         answer == GL_ALREADY_SIGNALED || answer == GL_CONDITION_SATISFIED
     }
+
+    /// Waits until the card has done all work before the mark, no longer than
+    /// `within`. False when it has not by then.
+    pub fn awaited(&self, within: Duration) -> bool {
+        self.awaited_after(DRAWN_CHECK, within).is_some()
+    }
+
+    /// As `awaited`, and tells how long it took. The driver keeps a processor
+    /// core busy while it waits, so this looks now and then and sleeps in
+    /// between, the first time for `nap`.
+    fn awaited_after(&self, nap: Duration, within: Duration) -> Option<Duration> {
+        let start = Instant::now();
+        let mut pause = nap;
+        while !self.passed(Duration::ZERO) {
+            let waited = start.elapsed();
+            if waited >= within {
+                return None;
+            }
+            std::thread::sleep(pause.min(within - waited));
+            pause = DRAWN_CHECK;
+        }
+        Some(start.elapsed())
+    }
 }
 
 impl Drop for Fence {
@@ -584,6 +607,13 @@ impl Compositor {
         self.current
     }
 
+    /// Takes the last picture back, which the encoder leaves out after all:
+    /// the next picture goes over it. It must be one that was drawn and
+    /// given once.
+    pub fn take_back(&self) {
+        self.given.set(false);
+    }
+
     /// OpenGL name of the texture that holds the last picture.
     pub fn texture(&self) -> u32 {
         self.pictures[self.current].0
@@ -853,31 +883,29 @@ impl Compositor {
         }
     }
 
-    /// Waits until the graphics card has drawn everything asked so far, no
-    /// longer than `within`. False when it has not by then.
-    pub fn drawn(&self, within: Duration) -> bool {
+    /// Hands everything drawn so far to the graphics card, and returns a mark
+    /// behind it. `None` when the card gives none.
+    pub fn mark(&self) -> Option<Fence> {
         // SAFETY: the context made current in `new` is still current on this thread.
         let fence = unsafe { glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) };
         if fence.is_null() {
-            return false;
+            return None;
         }
         // SAFETY: as above. Without the flush the card may not start.
         unsafe { glFlush() };
-        // The driver keeps a processor core busy while it waits, so this
-        // asks now and then and sleeps in between.
-        let (fence, start) = (Fence(fence), Instant::now());
-        let mut pause = nap(self.waited.get());
-        while !fence.passed(Duration::ZERO) {
-            let waited = start.elapsed();
-            if waited >= within {
-                self.waited.set(waited);
-                return false;
-            }
-            std::thread::sleep(pause.min(within - waited));
-            pause = DRAWN_CHECK;
-        }
-        self.waited.set(start.elapsed());
-        true
+        Some(Fence(fence))
+    }
+
+    /// Waits until the graphics card has drawn everything asked so far, no
+    /// longer than `within`. False when it has not by then.
+    ///
+    /// A game loses frame rate while a recorder waits like this for every
+    /// picture, so only a picture that is needed at once is waited for.
+    pub fn drawn(&self, within: Duration) -> bool {
+        let Some(fence) = self.mark() else { return false };
+        let waited = fence.awaited_after(nap(self.waited.get()), within);
+        self.waited.set(waited.unwrap_or(within));
+        waited.is_some()
     }
 
     /// Draws a moving test pattern instead of the screen. Used to check the
