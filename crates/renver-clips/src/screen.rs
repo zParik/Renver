@@ -37,6 +37,10 @@ impl Screen {
         if !self.waiting && !resized {
             return Ok(None);
         }
+        #[cfg(feature = "drive")]
+        if self.waiting {
+            crate::pace::picture();
+        }
         self.waiting = false;
         let gl = &self.gl;
         // SAFETY: Slint calls this with its context being the current one, and

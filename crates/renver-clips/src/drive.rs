@@ -35,6 +35,7 @@ fn events(words: &[&str]) -> Vec<WindowEvent> {
 
 pub fn start() {
     let Some(path) = std::env::var_os("RENVER_CLIPS_DRIVE") else { return };
+    crate::pace::start();
     std::thread::spawn(move || {
         while let Ok(pipe) = std::fs::File::open(&path) {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -48,6 +49,10 @@ pub fn start() {
                             let app = &state.app;
                             println!("{title}: clip={} from={:.2} to={:.2} view={:.1}-{:.1} at={:.2} playing={} [{}] [{}] [{}] toast=[{}|{}] rows={} place={} columns={} trouble=[{}]", app.get_in_clip(), app.get_from(), app.get_to(), app.get_view_from(), app.get_view_to(), app.get_at(), app.get_playing(), app.get_clip_text(), app.get_replace_text(), app.get_small_note(), app.get_toast(), app.get_toast_action(), slint::Model::row_count(&app.get_rows()), app.get_number(), app.get_columns(), app.get_trouble());
                         });
+                    }
+                    ["pace", ..] => {
+                        let title = words[1..].join(" ");
+                        on_window(move |state| println!("{title}: {} {}", crate::pace::report(), state.player_facts()));
                     }
                     ["quit"] => drop(slint::quit_event_loop()),
                     _ => {

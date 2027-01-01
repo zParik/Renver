@@ -8,6 +8,8 @@ mod drive;
 mod library;
 mod loader;
 mod mpv;
+#[cfg(feature = "drive")]
+mod pace;
 mod player;
 mod screen;
 mod store;

@@ -7,19 +7,40 @@ use std::time::{Duration, Instant};
 use nvr_core::compress::cut::{Mute, silence};
 use nvr_core::compress::look::{self, Area};
 
-use crate::mpv::Mpv;
+use crate::mpv::{Mpv, Watch};
 
 /// The sound is put together again at most this often while a volume moves.
 const MIX_PAUSE: Duration = Duration::from_millis(60);
+/// What the player tells of by itself.
+const FLAGS: [&str; 3] = ["pause", "eof-reached", "idle-active"];
+const NUMBERS: [&str; 4] = ["time-pos", "video-params/aspect", "width", "height"];
+/// A way that takes longer is not waited for: the next one starts.
+const WAY_PATIENCE: Duration = Duration::from_secs(2);
+/// How long the player may take to say that it is somewhere else, after it
+/// was told to go there, and after a video was opened.
+const HEARD_WITHIN: Duration = Duration::from_millis(250);
+const OPENED_WITHIN: Duration = Duration::from_secs(2);
 
 /// In the window's kind of OpenGL, libmpv draws broken rows from the format that
 /// graphics cards decode to, so it gets this one.
 const PLAIN: &str = "format=yuv420p";
 
+/// Where the player was told to go.
+struct Way {
+    to: f64,
+    since: Instant,
+    /// Where it said it was then. Until it says something else, it has not
+    /// heard of the way.
+    before: Option<f64>,
+    heard_within: Duration,
+}
+
 pub struct Player {
     mpv: Mpv,
+    _watch: Watch,
     /// Where to go, once the last way is done.
     wanted: Option<f64>,
+    going: Option<Way>,
     volumes: Vec<f32>,
     mutes: Vec<Mute>,
     mixed: Option<Instant>,
@@ -59,7 +80,19 @@ impl Player {
             // What Renver recorded has no subtitles, but other videos may.
             ("sid", "no"),
         ])?;
-        Ok(Self { mpv, wanted: None, volumes: Vec::new(), mutes: Vec::new(), mixed: None, stale: false })
+        let watch = mpv.watch(&FLAGS, &NUMBERS)?;
+        #[cfg(feature = "drive")]
+        mpv.watch_also(&["estimated-vf-fps", "frame-drop-count", "vo-delayed-frame-count", "decoder-frame-drop-count"], &["hwdec-current"])?;
+        Ok(Self { mpv, _watch: watch, wanted: None, going: None, volumes: Vec::new(), mutes: Vec::new(), mixed: None, stale: false })
+    }
+
+    fn way(&self, to: f64, heard_within: Duration) -> Way {
+        Way { to, since: Instant::now(), before: self.mpv.number("time-pos"), heard_within }
+    }
+
+    fn set_pause(&self, pause: bool) -> Result<(), String> {
+        self.mpv.assume("pause", pause);
+        self.mpv.set("pause", if pause { "yes" } else { "no" })
     }
 
     pub fn mpv(&self) -> &Mpv {
@@ -69,8 +102,10 @@ impl Player {
     /// Opens a video at a moment, not playing.
     pub fn open(&mut self, path: &Path, at: f64, volumes: &[f32]) -> Result<(), String> {
         (self.wanted, self.stale, self.volumes, self.mutes) = (None, false, volumes.to_vec(), Vec::new());
+        // Until the video is open, the player still says where the last one was.
+        self.going = Some(self.way(at, OPENED_WITHIN));
         self.mpv.set("lavfi-complex", "")?;
-        self.mpv.set("pause", "yes")?;
+        self.set_pause(true)?;
         self.mpv.set("vf", PLAIN)?;
         let options = [option("start", &format!("{at:.3}")), option("lavfi-complex", &mix(volumes, &[]))].join(",");
         self.mpv.run(&["loadfile", &path.to_string_lossy(), "replace", "0", &options])
@@ -78,7 +113,7 @@ impl Player {
 
     /// Lets go of the file.
     pub fn close(&mut self) {
-        self.wanted = None;
+        (self.wanted, self.going) = (None, None);
         let _ = self.mpv.run(&["stop"]);
     }
 
@@ -90,18 +125,19 @@ impl Player {
     /// Starts the next way if the last one is done. Only the newest wish
     /// counts, so that the picture keeps up with the mouse.
     fn follow(&mut self) {
-        if self.wanted.is_some() && self.mpv.string("seeking").as_deref() == Some("no") {
-            let at = self.wanted.take().unwrap_or_default();
-            let _ = self.mpv.run(&["seek", &format!("{at:.3}"), "absolute+exact"]);
+        let busy = self.mpv.is_on_the_way() && self.going.as_ref().is_some_and(|way| way.since.elapsed() < WAY_PATIENCE);
+        if !busy && let Some(at) = self.wanted.take() {
+            self.going = Some(self.way(at, HEARD_WITHIN));
+            let _ = self.mpv.go(at);
         }
     }
 
     pub fn is_playing(&self) -> bool {
-        self.mpv.string("pause").as_deref() == Some("no") && self.mpv.string("eof-reached").as_deref() != Some("yes")
+        self.mpv.flag("pause") == Some(false) && self.mpv.flag("eof-reached") != Some(true)
     }
 
     pub fn pause(&self, pause: bool) {
-        let _ = self.mpv.set("pause", if pause { "yes" } else { "no" });
+        let _ = self.set_pause(pause);
     }
 
     /// Plays this part again and again once it is inside of it.
@@ -129,7 +165,16 @@ impl Player {
             let _ = self.mpv.set("lavfi-complex", &mix(&self.volumes, &self.mutes));
         }
         self.follow();
-        self.wanted.or_else(|| self.mpv.number("time-pos"))
+        let said = self.mpv.number("time-pos");
+        if let Some(way) = &self.going {
+            if said == way.before && way.since.elapsed() < way.heard_within {
+                return Some(self.wanted.unwrap_or(way.to));
+            }
+            if !self.mpv.is_on_the_way() {
+                self.going = None;
+            }
+        }
+        self.wanted.or(said)
     }
 
     /// Shows the picture with these areas blurred.
@@ -153,7 +198,7 @@ impl Player {
 
     /// Whether no video is open, because it is gone or not one.
     pub fn is_empty(&self) -> bool {
-        self.mpv.string("idle-active").as_deref() == Some("yes")
+        self.mpv.flag("idle-active") == Some(true)
     }
 }
 

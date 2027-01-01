@@ -35,6 +35,9 @@ const RESCAN: Duration = Duration::from_secs(4);
 /// How long a video may take to open.
 const PATIENCE: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(16);
+/// While it plays, each picture of the video brings the time along. Without a
+/// picture for this long, the time moves by itself.
+const NO_PICTURE: Duration = Duration::from_millis(120);
 /// How many covers stay in memory.
 const COVERS: usize = 120;
 
@@ -95,12 +98,25 @@ pub struct State {
     covers: RefCell<HashMap<String, Image>>,
     sheet: RefCell<Option<(String, Image)>>,
     copied: RefCell<Option<system::Copied>>,
+    /// When the video last had a new picture.
+    pictured: Cell<Instant>,
     /// Size of the video on the screen, in its pixels.
     size: Rc<Cell<(u32, u32)>>,
     blurs: Rc<VecModel<Spot>>,
     mutes: Rc<VecModel<Hush>>,
     lanes: Rc<VecModel<Image>>,
     toast: Timer,
+}
+
+/// For tests: notes how long a tick took when it ends.
+#[cfg(feature = "drive")]
+struct Timed(Instant);
+
+#[cfg(feature = "drive")]
+impl Drop for Timed {
+    fn drop(&mut self) {
+        crate::pace::tick(self.0.elapsed());
+    }
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -143,6 +159,7 @@ pub fn run() -> Result<(), String> {
         covers: RefCell::default(),
         sheet: RefCell::default(),
         copied: RefCell::default(),
+        pictured: Cell::new(Instant::now()),
         size,
         blurs: Rc::default(),
         mutes: Rc::default(),
@@ -184,14 +201,15 @@ fn show_video(app: &App, player: &Player, size: Rc<Cell<(u32, u32)>>) -> Result<
         (RenderingState::RenderingSetup, GraphicsAPI::NativeOpenGL { get_proc_address }) => {
             // SAFETY: Slint's context is the current one here.
             let gl = unsafe { glow::Context::from_loader_function_cstr(|name: &CStr| get_proc_address(name)) };
-            let redraw = weak.clone();
-            let on_new = move || drop(redraw.upgrade_in_event_loop(|app| app.window().request_redraw()));
+            let on_new = || on_window(|state| state.pictured());
             match Picture::new(&mpv, *get_proc_address, on_new) {
                 Ok(picture) => screen = Some(Screen::new(gl, picture)),
                 Err(e) => eprintln!("renver-clips: no video: {e}"),
             }
         }
         (RenderingState::BeforeRendering, _) => {
+            #[cfg(feature = "drive")]
+            crate::pace::begins();
             let (Some(app), Some(screen)) = (weak.upgrade(), &mut screen) else { return };
             match screen.draw(size.get()) {
                 Ok(Some(image)) => app.set_frame(image),
@@ -199,6 +217,8 @@ fn show_video(app: &App, player: &Player, size: Rc<Cell<(u32, u32)>>) -> Result<
                 Err(e) => eprintln!("renver-clips: {e}"),
             }
         }
+        #[cfg(feature = "drive")]
+        (RenderingState::AfterRendering, _) => crate::pace::ends(),
         (RenderingState::RenderingTeardown, _) => screen = None,
         _ => {}
     };
@@ -580,16 +600,30 @@ impl State {
         }
     }
 
+    /// For tests: what the player says about itself.
+    #[cfg(feature = "drive")]
+    pub fn player_facts(&self) -> String {
+        let player = self.player.borrow();
+        let mpv = player.mpv();
+        let number = |name: &str| mpv.number(name).map_or("-".to_string(), |value| format!("{value:.0}"));
+        format!("hwdec={} fps={} dropped={} late={} decoder-dropped={}", mpv.text("hwdec-current").unwrap_or_default(), number("estimated-vf-fps"), number("frame-drop-count"), number("vo-delayed-frame-count"), number("decoder-frame-drop-count"))
+    }
+
     fn tick(self: &Rc<Self>) {
+        #[cfg(feature = "drive")]
+        let began = Instant::now();
+        #[cfg(feature = "drive")]
+        let _timed = Timed(began);
         let open = self.open.borrow();
         let Some(open) = &*open else { return };
         let mut player = self.player.borrow_mut();
-        if let Some(at) = player.at() {
-            let at = at.clamp(0.0, open.info.secs);
-            self.app.set_at(at as f32);
-            self.app.set_clock(strip::tenths(at).into());
+        let (at, playing) = (player.at(), player.is_playing());
+        // While it plays, the time comes with the pictures: the window is
+        // drawn once for both.
+        if !playing || self.pictured.get().elapsed() > NO_PICTURE {
+            self.show_moment(open, at);
         }
-        self.app.set_playing(player.is_playing());
+        self.app.set_playing(playing);
         if player.is_empty() && open.since.elapsed() > PATIENCE && self.app.get_trouble().is_empty() {
             self.app.set_trouble("This video cannot be played".into());
         }
@@ -600,6 +634,24 @@ impl State {
         let size = (width.min(height * shape).round() as u32, height.min(width / shape).round() as u32);
         if self.size.replace(size) != size {
             self.app.window().request_redraw();
+        }
+    }
+
+    /// The video has a new picture: draws it, and the time that belongs to it.
+    fn pictured(&self) {
+        self.pictured.set(Instant::now());
+        self.app.window().request_redraw();
+        if let Some(open) = &*self.open.borrow() {
+            let at = self.player.borrow_mut().at();
+            self.show_moment(open, at);
+        }
+    }
+
+    fn show_moment(&self, open: &Open, at: Option<f64>) {
+        if let Some(at) = at {
+            let at = at.clamp(0.0, open.info.secs);
+            self.app.set_at(at as f32);
+            self.app.set_clock(strip::tenths(at).into());
         }
     }
 
