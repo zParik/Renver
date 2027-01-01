@@ -35,6 +35,8 @@ MARK="Renver: start the replay daemon with the session."
 
 PREFIX="/usr/local/bin"
 VERSION=""
+# The version of the Renver that is in $PREFIX before this run, if one is.
+BEFORE=""
 CONFIG=""
 AUTOSTART=1
 START=1
@@ -341,6 +343,13 @@ get_root() {
 
 # --- Steps -------------------------------------------------------------------
 
+# Whether version $1 is older than version $2.
+older() { [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | head -n 1) == "$1" ]]; }
+
+# Whether this run updates the Renver that is there. An older version over a
+# newer one is an install.
+updating() { [[ -n $BEFORE ]] && ! older "$VERSION" "$BEFORE"; }
+
 check() {
   local tool version source="https://github.com/$REPO#build-from-source"
   if [[ $(uname -m) != x86_64 ]]; then
@@ -365,6 +374,12 @@ check() {
   fi
 
   check_graphics
+
+  # Without the helper beside it, an nvr there is some other program.
+  if [[ -x $PREFIX/nvr && -e $PREFIX/nvr-kms-helper ]]; then
+    BEFORE=$("$PREFIX/nvr" --version 2>/dev/null | awk 'NR == 1 { print $2 }' || true)
+    if [[ -n $BEFORE ]]; then ok "Renver $BEFORE is installed already"; fi
+  fi
 
   get_root "Root is needed for pacman, for $PREFIX and for setcap."
 }
@@ -442,7 +457,11 @@ download() {
     fi
   fi
   note "Renver $VERSION from github.com/$REPO"
-  get_archive "$ARCHIVE" "Nothing was installed."
+  if updating; then
+    get_archive "$ARCHIVE" "Nothing was changed."
+  else
+    get_archive "$ARCHIVE" "Nothing was installed."
+  fi
 }
 
 # Downloads the archive $1 of the release and checks it. $2 is what to say
@@ -488,18 +507,22 @@ check_origin() {
 }
 
 # Asks about the key reader unless an option answered. $1 is y if it is
-# installed already. It then stays when nobody can be asked.
+# installed already. It then stays when nobody can be asked, and $2 is what
+# this run does with it: Update or Keep.
 ask_for_key_reader() {
   if [[ -n $KEY_READER ]]; then return 0; fi
+  if [[ $1 == y ]]; then
+    KEY_READER=1
+    if ((INTERACTIVE)); then
+      note "The key reader is installed. If you answer no, it is removed."
+      if ! confirm "$2 the key reader?" y; then KEY_READER=0; fi
+    fi
+    return 0
+  fi
   note "Optional: Renver can draw the keys and mouse buttons you hold into your clips."
   note "That needs nvr-input-helper, a program that reads your keyboard and mouse. It"
   note "reports 28 keys and buttons, the wheel and how the mouse moves. It runs only while"
   note "Renver records with the overlay on, and the overlay is off until you turn it on."
-  if ((!INTERACTIVE)); then
-    if [[ $1 == y ]]; then KEY_READER=1; else KEY_READER=0; fi
-    return 0
-  fi
-  if [[ $1 == y ]]; then note "It is installed now. If you answer no, it is removed."; fi
   if confirm "Install the key reader?" n; then KEY_READER=1; else KEY_READER=0; fi
 }
 
@@ -510,7 +533,7 @@ key_reader() {
   # Releases before 0.1.4 have no key reader.
   if [[ ! -f $from ]]; then return 0; fi
   if [[ -e $to ]]; then present=y; fi
-  ask_for_key_reader "$present"
+  if updating; then ask_for_key_reader "$present" Update; else ask_for_key_reader "$present" Keep; fi
   if ((!KEY_READER)); then
     if [[ -e $to ]]; then as_root rm -f "$to"; fi
     ok "The key reader is not installed. To add it later, run the installer with --key-reader"
@@ -537,7 +560,11 @@ install_programs() {
   if [[ -z $installed ]]; then
     die "$PREFIX/nvr does not run." "Run it by hand to see the error: $PREFIX/nvr --version"
   fi
-  ok "$installed and nvr-kms-helper in $(short "$PREFIX")"
+  if updating && [[ $installed != "nvr $BEFORE" ]]; then
+    ok "Updated from $BEFORE to ${installed#nvr }: nvr and nvr-kms-helper in $(short "$PREFIX")"
+  else
+    ok "$installed and nvr-kms-helper in $(short "$PREFIX")"
+  fi
 
   # Replacing the helper drops the capability, so it is set on every run.
   if ! as_root setcap cap_sys_admin+ep "$PREFIX/nvr-kms-helper"; then
@@ -578,12 +605,18 @@ remove_menus() {
 
 # Adds the entries for videos, or leaves them out.
 context_menu() {
-  local from="$TMP/$ARCHIVE/share" file text
+  local from="$TMP/$ARCHIVE/share" file text present=n
   if [[ ! -d $from ]]; then
     note "Renver $VERSION has no entries for file managers."
     return 0
   fi
-  if [[ -z $CONTEXT_MENU ]]; then
+  for file in "${MENU_FILES[@]}"; do
+    if [[ -e $MENUS/$file ]]; then present=y; fi
+  done
+  if [[ -z $CONTEXT_MENU && $present == y ]]; then
+    if ((INTERACTIVE)); then note "Renver is in the context menu of videos. If you answer no, it is removed."; fi
+    if confirm "Do you want to update its entries?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
+  elif [[ -z $CONTEXT_MENU ]]; then
     note "Right-click a video in Dolphin, Nautilus, Nemo or Thunar to make a smaller copy"
     note "or one with other audio tracks. The video itself stays as it is."
     if confirm "Do you want to add Renver to the context menu?" y; then CONTEXT_MENU=1; else CONTEXT_MENU=0; fi
@@ -609,7 +642,11 @@ context_menu() {
       return 0
     fi
   done
-  ok "Added to the context menu. Close and reopen your file manager to see it"
+  if [[ $present == y ]]; then
+    ok "Updated the context menu. Close and reopen your file manager to see it"
+  else
+    ok "Added to the context menu. Close and reopen your file manager to see it"
+  fi
   if command -v nautilus >/dev/null && ! pacman -Qq nautilus-python >/dev/null 2>&1; then
     note "Nautilus also needs a package for it: sudo pacman -S nautilus-python"
   fi
@@ -619,10 +656,16 @@ context_menu() {
 
 CLIPS_FILES=(applications/renver-clips.desktop icons/hicolor/scalable/apps/renver-clips.svg)
 
-# Asks about Renver Clips unless an option answered. $1 is y if it is
-# installed already. It then stays when nobody can be asked.
+# Asks about Renver Clips unless an option answered. $1 is the answer when
+# nobody can be asked. $2 is what this run does with a Renver Clips that is
+# installed already: update or keep.
 ask_for_clips() {
   if [[ -n $CLIPS ]]; then return 0; fi
+  if [[ -n ${2:-} ]]; then
+    if ((INTERACTIVE)); then note "Renver Clips is installed. If you answer no, it is removed."; fi
+    if confirm "Do you want to $2 Renver Clips?" "$1"; then CLIPS=1; else CLIPS=0; fi
+    return 0
+  fi
   note "Optional: Renver Clips is an app to look through your clips. It plays all audio"
   note "tracks at once, cuts out the good part, and makes copies for Discord."
   if confirm "Do you want to install the Renver Clips companion app?" "$1"; then CLIPS=1; else CLIPS=0; fi
@@ -634,7 +677,7 @@ remove_clips_entry() { rm -f "${CLIPS_FILES[@]/#/$MENUS/}"; }
 # Installs, updates or leaves out Renver Clips. When that fails, the rest of
 # the install goes on.
 clips() {
-  local to="$PREFIX/renver-clips" present=n
+  local to="$PREFIX/renver-clips" done=installed
   if [[ $VERSION =~ ^0\.(1\.|2\.[0-5]-) ]]; then
     note "Renver $VERSION has no Renver Clips."
     return 0
@@ -643,8 +686,14 @@ clips() {
     ok "Renver Clips is installed with pacman already"
     return 0
   fi
-  if [[ -e $to ]]; then present=y; fi
-  ask_for_clips "$present"
+  if [[ -e $to ]] && updating; then
+    done=updated
+    ask_for_clips y update
+  elif [[ -e $to ]]; then
+    ask_for_clips y keep
+  else
+    ask_for_clips n
+  fi
   if ((!CLIPS)); then
     if [[ -e $to ]]; then as_root rm -f "$to"; fi
     remove_clips_entry
@@ -652,20 +701,21 @@ clips() {
     return 0
   fi
   # In a shell of its own, so that a failure ends only this part.
-  if (install_clips "$to"); then
-    ok "Renver Clips is in your app menu"
+  if (install_clips "$to" "$done"); then
+    if [[ $done == updated ]]; then ok "Renver Clips is updated"; else ok "Renver Clips is in your app menu"; fi
   else
-    warn "Renver Clips was not installed. Renver itself is. To try again, run the installer with --clips"
+    warn "Renver Clips was not $done. Renver itself is. To try again, run the installer with --clips"
   fi
 }
 
+# Puts Renver Clips into file $1. $2 is the word for it: installed or updated.
 install_clips() {
   local to=$1 name="renver-clips-$VERSION-x86_64-linux" missing=() run=renver-clips
   mapfile -t missing < <(pacman -T "${CLIPS_PACKAGES[@]}" 2>/dev/null || true)
   if ((${#missing[@]})) && ! quietly "Installing ${missing[*]}" as_root pacman -S --needed --noconfirm "${missing[@]}"; then
     die "pacman could not install ${missing[*]}." "Run 'sudo pacman -Syu', then start the installer again."
   fi
-  get_archive "$name" "Renver Clips was not installed."
+  get_archive "$name" "Renver Clips was not $2."
   tar -xzf "$TMP/$name.tar.gz" -C "$TMP" || die "The archive of Renver Clips cannot be unpacked."
   if [[ -w $PREFIX ]]; then
     install -Dm755 "$TMP/$name/renver-clips" "$to" || die "Could not write $to."
@@ -688,7 +738,13 @@ clips_package() {
     note "The package $CLIPS_PACKAGE is not in your repositories. Run 'sudo pacman -Syu' and try again."
     return 0
   fi
-  if [[ $present == y || -n $CLIPS_BEFORE ]]; then ask_for_clips y; else ask_for_clips n; fi
+  if [[ $present == y ]]; then
+    ask_for_clips y keep
+  elif [[ -n $CLIPS_BEFORE ]]; then
+    ask_for_clips y
+  else
+    ask_for_clips n
+  fi
   if ((CLIPS)); then
     if [[ $present == n ]]; then
       get_root "Root is needed for pacman."
@@ -761,7 +817,7 @@ old_copies() {
 key_reader_package() {
   local present=n
   if pacman -Qq "$READER_PACKAGE" >/dev/null 2>&1; then present=y; fi
-  ask_for_key_reader "$present"
+  ask_for_key_reader "$present" Keep
   if ((KEY_READER)); then
     if [[ $present == n ]]; then
       get_root "Root is needed for pacman."
@@ -981,10 +1037,18 @@ autostart() {
 }
 
 summary() {
-  local face='' done=installed
-  if ((SETUP)); then done="set up"; fi
+  local face='' done="Renver $VERSION is installed."
+  if ((SETUP)); then
+    done="Renver $VERSION is set up."
+  elif [[ $BEFORE == "$VERSION" ]]; then
+    done="Renver $VERSION is up to date."
+  elif updating; then
+    done="Renver is updated from $BEFORE to $VERSION."
+  elif [[ -n $BEFORE ]]; then
+    done="Renver $VERSION is installed in place of $BEFORE."
+  fi
   if ((UTF)); then face='  \(^o^)/'; fi
-  printf '\n  %sRenver %s is %s.%s%s%s%s\n' "$BOLD" "$VERSION" "$done" "$RESET" "$PINK" "$face" "$RESET"
+  printf '\n  %s%s%s%s%s%s\n' "$BOLD" "$done" "$RESET" "$PINK" "$face" "$RESET"
   if ((STARTED)); then
     note "Clips go to ~/Videos/clips/<game>/"
   else
@@ -1188,7 +1252,7 @@ main() {
   packages
   step 3 DOWNLOAD
   download
-  step 4 INSTALL
+  if updating; then step 4 UPDATE; else step 4 INSTALL; fi
   install_programs
   step 5 MENU
   context_menu

@@ -190,10 +190,11 @@ function Invoke-RenverSetup {
             $process = Start-Process $file -ArgumentList '/S' -PassThru -Wait
             if ($process.ExitCode -eq 2) { throw 'Renver Clips is still open. Close it first.' }
             if ($process.ExitCode -ne 0) { throw "Its installer ended with $($process.ExitCode)." }
-            Ok 'Renver Clips is in the Start menu'
+            if ($hasClips) { Ok 'Renver Clips is updated' } else { Ok 'Renver Clips is in the Start menu' }
         } catch {
             # Renver itself is installed by now.
-            Say "    $(Pink '!') Renver Clips was not installed. $($_.Exception.GetBaseException().Message)"
+            $done = if ($hasClips) { 'updated' } else { 'installed' }
+            Say "    $(Pink '!') Renver Clips was not $done. $($_.Exception.GetBaseException().Message)"
             Note 'To try again, run this installer once more.'
         } finally {
             if (Test-Path $temp) { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -313,13 +314,14 @@ function Invoke-RenverSetup {
             }
             $want = ((Get-Content "$file.sha256" -Raw) -split '\s+')[0]
             if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $want) {
-                throw 'The download does not match its SHA-256, so nothing was installed. Run the installer again.'
+                $done = if ($update) { 'changed' } else { 'installed' }
+                throw "The download does not match its SHA-256, so nothing was $done. Run the installer again."
             }
             Ok ('Renver {0}, {1:N0} MB, SHA-256 matches' -f $Version, ((Get-Item $file).Length / 1MB))
             Test-Origin $file $Version
         }
 
-        Step 3 5 'INSTALL'
+        if ($update) { Step 3 5 'UPDATE' } else { Step 3 5 'INSTALL' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $files = Join-Path $staging 'files'
         [IO.Compression.ZipFile]::ExtractToDirectory($file, $files)

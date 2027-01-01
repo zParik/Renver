@@ -46,7 +46,9 @@ VIAddVersionKey LegalCopyright "GPL-3.0"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${ASSETS}/setup.bmp"
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_ABORTWARNING
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowChoices
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowProgress
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Renver ${VERSION} is ready"
 !define MUI_FINISHPAGE_TEXT "CTRL+F10 saves a clip, CTRL+F8 takes a screenshot, and CTRL+F9 opens the settings over your game. Those are the default keys. Changed ones stay as they are."
@@ -60,6 +62,34 @@ VIAddVersionKey LegalCopyright "GPL-3.0"
 
 ; Whether a Renver of this folder was running.
 Var Ran
+; Whether a Renver was in this folder when the installer started. Over one,
+; the pages say "update" where they would say "install".
+Var Update
+
+Function ShowChoices
+  ${If} $Update == 1
+    !insertmacro MUI_HEADER_TEXT "Update Renver" "Choose what Renver sets up. What you chose before is ticked."
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:Update"
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    GetDlgItem $1 $0 1006
+    SendMessage $1 ${WM_SETTEXT} 0 "STR:Renver is installed already. Tick what you want, then click Update."
+    ; The label beside the list is one of two, depending on the page's layout.
+    ${For} $1 1021 1022
+      GetDlgItem $2 $0 $1
+      System::Call 'user32::GetWindowTextW(p r2, w .r3, i ${NSIS_MAX_STRLEN})'
+      ${If} $3 == "Select components to install:"
+        SendMessage $2 ${WM_SETTEXT} 0 "STR:Components to update:"
+      ${EndIf}
+    ${Next}
+  ${EndIf}
+FunctionEnd
+
+Function ShowProgress
+  ${If} $Update == 1
+    !insertmacro MUI_HEADER_TEXT "Updating" "Please wait while Renver is being updated."
+  ${EndIf}
+FunctionEnd
 
 ; What both the installer and the uninstaller need.
 !macro Shared un
@@ -236,7 +266,9 @@ Function .onInit
     !insertmacro Fail "Renver needs Windows 10 version 2004 or newer."
   ${EndIf}
   ; An update keeps what was chosen before.
+  StrCpy $Update 0
   ${If} ${FileExists} "${EXE}"
+    StrCpy $Update 1
     ReadRegStr $0 HKCU "${RUN}" Renver
     ${If} $0 == ""
       !insertmacro UnselectSection ${WithAutostart}

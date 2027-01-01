@@ -37,6 +37,7 @@ VIAddVersionKey LegalCopyright "GPL-3.0"
 !define MUI_UNICON "${ASSETS}/renver.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${ASSETS}/setup.bmp"
 !define MUI_ABORTWARNING
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowProgress
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Renver Clips is ready"
 !define MUI_FINISHPAGE_TEXT "You find it in the Start menu."
@@ -47,6 +48,16 @@ VIAddVersionKey LegalCopyright "GPL-3.0"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE English
+
+; Whether a Renver Clips was in this folder when the installer started. Over
+; one, the page says "updating".
+Var Update
+
+Function ShowProgress
+  ${If} $Update == 1
+    !insertmacro MUI_HEADER_TEXT "Updating" "Please wait while Renver Clips is being updated."
+  ${EndIf}
+FunctionEnd
 
 ; Through Explorer, so that it does not become an administrator when the
 ; installer is one.
@@ -110,6 +121,10 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "Renver Clips needs 64-bit Windows 10 version 2004 or newer, on an Intel or AMD processor." /SD IDOK
     SetErrorLevel 2
     Quit
+  ${EndIf}
+  StrCpy $Update 0
+  ${If} ${FileExists} "${EXE}"
+    StrCpy $Update 1
   ${EndIf}
 FunctionEnd
 
