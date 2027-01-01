@@ -666,7 +666,7 @@
     turn();
   }
 
-  // --- What it costs: 100 frames, and six of them fall -------------------------------------------
+  // --- What it costs: 100 frames, and three of them fall -----------------------------------------
 
   const cost = document.getElementById("cost");
   {
@@ -689,7 +689,7 @@
     };
     // The frame that fills the screen at first.
     const ONE = [4, 4];
-    const LOST = [[7, 1], [2, 3], [8, 4], [5, 2], [1, 6], [6, 9]];
+    const LOST = [[7, 1], [2, 3], [6, 7]];
     const lost = LOST.map(([column, row]) => {
       put("cost__hole", column, row);
       const frame = put("cost__frame", column, row);
@@ -709,7 +709,8 @@
       };
       const fall = (t) => {
         lost.forEach((frame, i) => {
-          const u = span(t, i * 0.09, i * 0.09 + 0.55);
+          const from = (i * 0.45) / (lost.length - 1);
+          const u = span(t, from, from + 0.55);
           const way = i % 2 ? 1 : -1;
           frame.style.transform = u ? `translate3d(${u * way * 90}%, ${u * u * 1300}%, ${land(u, 0, 0.4) * 60}px) rotateX(${u * 210}deg) rotateZ(${u * way * 70}deg)` : "none";
           frame.style.opacity = 1 - span(u, 0.8, 1);
