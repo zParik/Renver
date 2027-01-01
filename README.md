@@ -163,6 +163,7 @@ for the far future.
 | [Installing](docs/install.md) | Every system, updating, removing, building from source |
 | [Using Renver](docs/using-renver.md) | Clips, recordings, small copies, settings, hotkeys, audio tracks |
 | [Renver Clips](docs/renver-clips.md) | Installing the app, trimming, cropping, blurring, muting, its keys |
+| [Known limits](docs/limits.md) | What has not been tried yet, and what Renver cannot do |
 | [Input overlay](docs/input-overlay.md) | Your own keys and layouts, NohBoard files, the key reader and its command |
 | [Configuration](docs/configuration.md) | The config file, and what to do when Renver does not record |
 | [Performance](docs/performance.md) | What it costs, AMD and Intel graphics |
