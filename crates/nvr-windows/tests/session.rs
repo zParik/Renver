@@ -10,7 +10,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use common::{EndAll, Folder, PATIENCE, TestWindow, alone, program};
-use nvr_windows::detectable::List;
 use nvr_windows::hotkeys::{Action, Clip};
 use nvr_windows::keys::Combo;
 use nvr_windows::session::{Event, State, Ui, run_with};
@@ -392,21 +391,23 @@ fn quitting_ends_a_recording_that_is_just_starting() {
 
 #[test]
 #[ignore = "needs Direct3D"]
-fn a_game_on_discords_list_is_recorded_under_its_name() {
+fn a_game_with_a_launcher_of_its_own_is_recorded_under_its_name() {
     let _alone = alone();
     let folder = Folder::new("session");
     log::init(&folder.0.join("renver.log"));
     let _end = EndAll(&folder);
-    let program = program(&folder, "listed.exe");
-    let own = folder.0.file_name().unwrap().to_str().unwrap();
-    let list = format!(r#"[{{"name": "Game of the List", "executables": [{{"name": "{own}/listed.exe", "os": "win32"}}]}}]"#);
-    List::parse(list.as_bytes()).unwrap().save(&folder.0.join("lists"), None).unwrap();
+    let program = program(&folder, "EscapeFromTarkov.exe");
+    // What an older version downloaded is of no use any more.
+    let old = folder.0.join("lists").join("discord-games.txt");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "renver-games-1 0\n").unwrap();
 
     let mut session = Session::start(&folder, "");
     let notes = session.notes.clone();
     notes.wait(0, 1, IDLE);
+    assert!(!old.exists(), "the old list is still there");
     let window = open_program(&program, &["--exit-after", "180"]);
-    notes.wait(0, 1, "state Game of the List: Recording");
+    notes.wait(0, 1, "state Escape from Tarkov: Recording");
     close(window, &notes);
     session.quit();
     assert_eq!(notes.count("tell ") + notes.count("failed "), 0, "{:#?}", notes.all());

@@ -48,7 +48,7 @@
     <p>Clip by voice is off until you turn it on. Three recordings of your phrase are then saved on your computer, and while Renver records it compares the microphone with them. This happens on your computer too, and what the microphone hears for it is not saved.</p>
 
     <h3>Games and programs</h3>
-    <p>To notice a game, Renver looks at the programs that are running. On Windows it also reads which games Steam, Epic Games and Game Bar know.</p>
+    <p>To notice a game, Renver looks at the programs that are running. On Windows it also reads which games Steam, Epic Games and Game Bar know, and it comes with a list of games of its own.</p>
 
     <h2>Where it is kept</h2>
     <p class="policy__lead">Everything is on your device.</p>
@@ -57,7 +57,7 @@
     <p>They are ordinary files in <code>Videos\clips</code> in your user folder, or in the folder you choose. They are on your computer and nowhere else, unless you share them yourself.</p>
 
     <h3>Settings, phrase and log on Windows</h3>
-    <p>Settings, the voice phrase and your favorites in Renver Clips are in <code>%APPDATA%\Renver</code>. The log, the list of games and the previews of Renver Clips are in <code>%LOCALAPPDATA%\Renver</code>. The log names the games you played, the files you saved and your graphics card.</p>
+    <p>Settings, the voice phrase and your favorites in Renver Clips are in <code>%APPDATA%\Renver</code>. The log and the previews of Renver Clips are in <code>%LOCALAPPDATA%\Renver</code>. The log names the games you played, the files you saved and your graphics card.</p>
 
     <h3>The same on Linux</h3>
     <p>Settings and the voice phrase are in <code>~/.config/nvr</code>, and the programs you told Renver to record in <code>~/.local/state/nvr</code>. Renver Clips uses <code>~/.local/share/renver-clips</code> and <code>~/.cache/renver-clips</code>. Log messages go to the terminal or the system's journal.</p>
@@ -67,11 +67,11 @@
 
     <h2>What goes over the internet</h2>
 
-    <h3>Discord's list of games</h3>
-    <p>On Windows, Renver downloads a public list of games from discord.com about once a week, to know which programs are games. The request says "Renver" and, after the first time, which version of the list you have. It holds nothing about you or your games, and no cookies. Like any server, Discord sees your IP address. On Linux, Renver does not use the network.</p>
+    <h3>Renver itself</h3>
+    <p>Nothing. Renver does not use the network, on Windows or on Linux. The list of games it knows comes with it.</p>
 
-    <h3>From version 0.2.7 on</h3>
-    <p>Renver will no longer download Discord's list. It then needs no internet on Windows either, and the part above applies only to older versions.</p>
+    <h3>Versions up to 0.2.6 on Windows</h3>
+    <p>They downloaded a public list of games from discord.com about once a week, to know which programs are games. The request said "Renver" and, after the first time, which version of the list you had. It held nothing about you or your games, and no cookies. Like any server, Discord saw your IP address. A newer version deletes the downloaded list when it starts.</p>
 
     <h3>Problem reports</h3>
     <p>Renver sends no reports by itself. On Windows you can make one from the tray icon: a ZIP with the log, your settings, and the names of your graphics card and sound devices. Renver takes out the names of users and of the computer. Look through it before you send it to anyone. Issues on GitHub are public.</p>

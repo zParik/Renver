@@ -277,8 +277,6 @@ dependencies = [
  "libc",
  "nvr-core",
  "nvr-input-helper",
- "serde",
- "serde_json",
  "toml",
  "toml_edit",
  "windows",

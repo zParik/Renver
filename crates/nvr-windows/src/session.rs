@@ -5,14 +5,13 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::child;
 use crate::compress::{self, Compressor};
 use crate::config::{Config, Scope};
-use crate::detectable::{self, List};
 use crate::hotkeys::{Action, Clip};
 use crate::games::{Game, Libraries, game_of, is_tool, listed, plain};
 use crate::keys::Combo;
@@ -43,6 +42,9 @@ const REPORT_EVERY: Duration = Duration::from_secs(60);
 const QUIT_PATIENCE: Duration = Duration::from_secs(10);
 const SAVE_PATIENCE: Duration = Duration::from_secs(60);
 
+/// Where versions up to 0.2.6 kept Discord's list of games, which they
+/// downloaded.
+const OLD_LIST: &str = "discord-games.txt";
 const NO_GAME: &str = "no game is running";
 const NO_SCREENSHOT: &str = "Screenshot not saved";
 
@@ -377,8 +379,6 @@ enum Note {
     SaveEnded,
     /// From a running recorder.
     Tell(String),
-    /// Discord's list, stored or new.
-    Listed(List),
     /// The microphone heard the phrase that saves a clip.
     Heard,
 }
@@ -416,13 +416,8 @@ struct Session {
     settings: Settings,
     libraries: Libraries,
     libraries_at: Option<Instant>,
-    /// Discord's list, as soon as there is one.
-    list: Option<List>,
-    /// A newer one, kept aside while a game is followed: under another name, or
-    /// without its entry, the game would seem to have ended.
-    next_list: Option<List>,
     /// What `game_of` said about a program and a window class, until the
-    /// libraries, the list or the config change.
+    /// libraries or the config change.
     known: HashMap<(String, String), Option<Game>>,
     follow: Follow,
     attempts: Attempts,
@@ -440,8 +435,6 @@ struct Session {
     keys: Option<[Option<Combo>; Action::COUNT]>,
     /// The settings of the last recording that was started.
     recorded_with: Config,
-    /// Whether a game is followed. Read by the thread that keeps the list.
-    busy: Arc<AtomicBool>,
     /// Makes the small copies. There is none until the settings say where the
     /// clips are.
     compressor: Option<Compressor>,
@@ -455,9 +448,9 @@ pub fn run(events: Receiver<Event>, ui: Arc<dyn Ui>) {
     run_with(&Config::path(), log::path().parent().map(Path::to_path_buf), events, ui);
 }
 
-/// The same with a config file of the caller's choice. Discord's list is kept
-/// in the folder `lists`, and not used without one.
-pub fn run_with(config: &Path, lists: Option<PathBuf>, events: Receiver<Event>, ui: Arc<dyn Ui>) {
+/// The same with a config file of the caller's choice. `kept` is the folder
+/// that Renver keeps its own files in, if it has one.
+pub fn run_with(config: &Path, kept: Option<PathBuf>, events: Receiver<Event>, ui: Arc<dyn Ui>) {
     let (sender, notes) = mpsc::channel();
     // One queue for all, so that nothing has to be asked again and again.
     let forward = sender.clone();
@@ -470,11 +463,10 @@ pub fn run_with(config: &Path, lists: Option<PathBuf>, events: Receiver<Event>, 
         let _ = forward.send(Note::From(Event::Quit));
     });
 
-    let waiting = lists.as_deref().or(config.parent()).unwrap_or(Path::new("")).join("small-copies");
+    let waiting = kept.as_deref().or(config.parent()).unwrap_or(Path::new("")).join("small-copies");
     let mut session = Session::new(config, sender, ui);
-    if let Some(dir) = lists {
-        let notes = session.notes.clone();
-        detectable::keep_fresh(dir, session.busy.clone(), move |list| drop(notes.send(Note::Listed(list))));
+    if let Some(dir) = &kept {
+        let _ = std::fs::remove_file(dir.join(OLD_LIST));
     }
     session.read_settings();
     let notes_of = session.notes.clone();
@@ -509,8 +501,6 @@ impl Session {
             settings: Settings::new(config.to_path_buf()),
             libraries: Libraries::default(),
             libraries_at: None,
-            list: None,
-            next_list: None,
             known: HashMap::new(),
             follow: Follow::default(),
             attempts: Attempts::default(),
@@ -523,7 +513,6 @@ impl Session {
             state: State::default(),
             keys: None,
             recorded_with: Config::default(),
-            busy: Arc::new(AtomicBool::new(true)),
             compressor: None,
             listening,
         }
@@ -554,23 +543,10 @@ impl Session {
             Note::Stopped => self.stage = Stage::Idle,
             Note::SaveEnded => self.saves -= 1,
             Note::Tell(text) => self.ui.tell(&text),
-            Note::Listed(list) => {
-                self.next_list = Some(list);
-                self.use_next_list();
-            }
             Note::Heard => {
                 log!("heard the phrase that saves a clip");
                 self.save(Clip::Whole);
             }
-        }
-    }
-
-    fn use_next_list(&mut self) {
-        if self.follow.game().is_none()
-            && let Some(list) = self.next_list.take()
-        {
-            self.list = Some(list);
-            self.known.clear();
         }
     }
 
@@ -631,8 +607,8 @@ impl Session {
 
     /// Calls `with` with a `game_of` that remembers.
     fn finding<T>(&mut self, with: impl FnOnce(&mut dyn FnMut(&str, &str) -> Option<Game>) -> T) -> T {
-        let (known, libraries, list, config) = (&mut self.known, &self.libraries, self.list.as_ref(), &self.settings.config);
-        with(&mut |exe, class| known.entry((exe.to_string(), class.to_string())).or_insert_with(|| game_of(exe, class, libraries, list, config)).clone())
+        let (known, libraries, config) = (&mut self.known, &self.libraries, &self.settings.config);
+        with(&mut |exe, class| known.entry((exe.to_string(), class.to_string())).or_insert_with(|| game_of(exe, class, libraries, config)).clone())
     }
 
     /// Looks at the config file and at what runs.
@@ -749,12 +725,9 @@ impl Session {
         if matches!(self.stage, Stage::Idle) && ready && self.attempts.due(Instant::now()) && self.settings.ready(Instant::now()) {
             self.start();
         }
-        self.use_next_list();
-        // Before the first look nobody knows whether a game runs.
-        let busy = self.libraries_at.is_none() || self.follow.game().is_some();
-        self.busy.store(busy, Ordering::Relaxed);
         if let Some(compressor) = &self.compressor {
-            compressor.set_game(busy);
+            // Before the first look nobody knows whether a game runs.
+            compressor.set_game(self.libraries_at.is_none() || self.follow.game().is_some());
         }
         self.listen();
         self.report();
@@ -1127,14 +1100,12 @@ impl Session {
 mod tests {
     use crate::hotkeys::{Action, Clip};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     use super::{Attempts, Event, Follow, Note, Recorded, Session, State, Status, Step, Ui, answer, chosen, in_front, members, run_with, running};
     use crate::compress::{self, Compressor};
     use crate::config::{Config, Scope};
-    use crate::detectable::List;
     use crate::games::Game;
     use crate::keys::Combo;
     use crate::processes::Process;
@@ -1525,6 +1496,20 @@ mod tests {
     }
 
     #[test]
+    fn the_list_that_an_older_version_downloaded_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("renver-old-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join(super::OLD_LIST);
+        std::fs::write(&old, "renver-games-1 0\n").unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Event::Quit).unwrap();
+        run_with(&dir.join("config.toml"), Some(dir.clone()), receiver, Arc::new(Notes::default()));
+        let left = old.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left);
+    }
+
+    #[test]
     fn a_save_without_a_game_fails_once() {
         let (notes, _) = told("save", "save_key = \"CTRL+F8\"\n", vec![Event::Save(Clip::Whole), Event::Quit]);
         assert_eq!(notes.starting("failed"), ["failed no game is running"]);
@@ -1871,51 +1856,5 @@ mod tests {
         assert!(session.round > round, "a start that is under way would go on");
         assert!(session.libraries_at.is_some(), "it did not look");
         assert_eq!(notes.starting("tell"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_list_that_comes_later_is_used_from_then_on() {
-        let (mut session, _) = idle();
-        let exe = r"C:\Games\game\bin\win64\cs2.exe";
-        let ask = |session: &mut Session| session.finding(|find| find(exe, "SDL_app")).map(|game| game.name);
-        assert_eq!(ask(&mut session), None);
-        let list = List::parse(br#"[{"name": "Counter-Strike 2", "executables": [{"name": "win64/cs2.exe", "os": "win32"}]}]"#).unwrap();
-        session.take(Note::Listed(list));
-        assert_eq!(ask(&mut session).as_deref(), Some("Counter-Strike 2"));
-    }
-
-    #[test]
-    fn a_list_that_comes_during_a_game_waits_for_its_end() {
-        let (mut session, _) = idle();
-        let exe = r"C:\Games\game\bin\win64\cs2.exe";
-        let list = |name: &str| List::parse(format!(r#"[{{"name": "{name}", "executables": [{{"name": "win64/cs2.exe", "os": "win32"}}]}}]"#).as_bytes()).unwrap();
-        let ask = |session: &mut Session| session.finding(|find| find(exe, "SDL_app")).map(|game| game.name);
-        session.take(Note::Listed(list("Old name")));
-        let found = Game { name: "Old name".to_string(), exe: exe.to_string(), from_games: false };
-        session.follow.scan(Instant::now(), std::slice::from_ref(&found));
-
-        session.take(Note::Listed(list("New name")));
-        session.advance();
-        // With the new name this would be another game.
-        assert_eq!(ask(&mut session).as_deref(), Some("Old name"));
-        assert_eq!(session.follow.scan(Instant::now(), &[found]), Step::Keep);
-
-        session.follow = Follow::default();
-        session.advance();
-        assert_eq!(ask(&mut session).as_deref(), Some("New name"));
-    }
-
-    #[test]
-    fn a_download_waits_for_the_first_look_and_for_the_end_of_a_game() {
-        let (mut session, _) = idle();
-        let busy = session.busy.clone();
-        session.advance();
-        assert!(busy.load(Ordering::Relaxed));
-        session.libraries_at = Some(Instant::now());
-        session.advance();
-        assert!(!busy.load(Ordering::Relaxed));
-        session.follow.scan(Instant::now(), &[game("a")]);
-        session.advance();
-        assert!(busy.load(Ordering::Relaxed));
     }
 }
