@@ -3,10 +3,11 @@
 //! config file or the daemon, so all of it runs in tests. Only a layout of the
 //! input overlay is read, if the config names one.
 
-use super::canvas::{BLACK, Canvas, Color, DEEP_PINK, Face, Fonts, GREY, LINE, Level, Line, PALE_PINK, Piece, PINK, Rect, Stencil, WHITE};
+use super::accent::Accent;
+use super::canvas::{BLACK, Canvas, Color, Face, Fonts, GREY, LINE, Level, Line, Piece, PINK, Rect, Stencil, WHITE};
 use super::surface::{Damage, Frame, Input, Key, KeyPress};
 use crate::compress::good_secs;
-use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scope, Strictness, Theme, Track};
+use crate::config::{CODECS, COMPRESS_SIZES, Config, Encoder, MAX_BITRATE, MAX_SECS, MIN_SECS, RECORD_MODES, Scheme, Scope, Strictness, Theme, Track};
 use crate::hotkeys::{Action, Clip};
 use crate::inputs::layout::Layout;
 use crate::inputs::picture;
@@ -86,6 +87,8 @@ pub enum Control {
     Position,
     /// The colours of the input overlay.
     Theme(Theme),
+    /// The colours of Renver's own windows.
+    Scheme(Scheme),
     /// The input overlay in a video file of its own, or in the picture.
     OwnTrack(bool),
     /// One of the colours of the custom theme.
@@ -203,6 +206,7 @@ pub enum Stop {
     Inputs,
     Position,
     Theme,
+    Scheme,
     OwnTrack,
     Color(Shade),
     Compress,
@@ -231,7 +235,7 @@ pub enum Stop {
 /// The order Tab walks through. The two stops for staged settings are
 /// skipped while nothing is staged, and `Record` while the mode is not the
 /// panel's to change.
-const STOPS: [Stop; 47] = [
+const STOPS: [Stop; 48] = [
     Stop::Cancel,
     Stop::Record,
     Stop::Display,
@@ -255,6 +259,7 @@ const STOPS: [Stop; 47] = [
     Stop::ClipLength(Clip::Medium),
     Stop::Fresh,
     Stop::Inputs,
+    Stop::Scheme,
     Stop::Position,
     Stop::OwnTrack,
     Stop::Theme,
@@ -282,6 +287,7 @@ const STOPS: [Stop; 47] = [
 ];
 
 const THEMES: [(Theme, Text); 2] = [(Theme::Standard, Text::ThemeStandard), (Theme::Custom, Text::ThemeCustom)];
+const SCHEMES: [(Scheme, Text); 2] = [(Scheme::Normal, Text::ColorsNormal), (Scheme::System, Text::SystemTheme)];
 /// Width of a colour to choose.
 const SWATCH: f32 = 22.0;
 
@@ -605,6 +611,8 @@ pub struct Info {
     pub notifications: bool,
     /// The daemon knows the setting for the language of the panel.
     pub language: bool,
+    /// The daemon knows the setting for the colours of the windows.
+    pub system_theme: bool,
     /// The daemon knows the phrase that saves a clip.
     pub voice: bool,
     /// Why it does not listen for the phrase although that is on.
@@ -656,6 +664,7 @@ impl Info {
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
                 Some(("notifications", _)) => info.notifications = true,
                 Some(("language", _)) => info.language = true,
+                Some(("system_theme", _)) => info.system_theme = true,
                 Some(("voice", _)) => info.voice = true,
                 Some(("voice_problem", value)) => info.voice_problem = Some(value.to_string()),
                 _ => {}
@@ -905,6 +914,7 @@ fn mirrored(mut scene: Scene, fonts: &Fonts) -> Scene {
 struct Sketch<'a> {
     fonts: &'a Fonts,
     texts: &'static Texts,
+    accent: Accent,
     scene: Scene,
     hover: Option<Control>,
     /// Left edge of the side that is laid out.
@@ -986,13 +996,13 @@ impl Sketch<'_> {
         for (control, text, mark) in choices {
             let rect = Rect::new(x, y, self.fonts.width(Face::SemiBold, 14.0, &text) + 28.0, CONTROL);
             match mark {
-                Mark::On => self.pill(rect, PINK),
-                Mark::Staged => self.ring(rect, 2.0, PINK),
-                Mark::Leaving => self.pill(rect, DEEP_PINK),
+                Mark::On => self.pill(rect, self.accent.main),
+                Mark::Staged => self.ring(rect, 2.0, self.accent.main),
+                Mark::Leaving => self.pill(rect, self.accent.deep),
                 Mark::Off if self.hovers(control) => self.ring(rect, 1.0, WHITE),
                 Mark::Off => {}
             }
-            self.centered(Face::SemiBold, 14.0, rect, mark.ink(WHITE), &text);
+            self.centered(Face::SemiBold, 14.0, rect, mark.ink(WHITE, self.accent), &text);
             self.control(control, rect);
             x = rect.right() + 4.0;
         }
@@ -1022,13 +1032,13 @@ impl Sketch<'_> {
         for (index, (control, label, mark)) in rows.into_iter().enumerate() {
             let rect = Rect::new(list.x + 6.0, list.y + 6.0 + index as f32 * CONTROL, list.w - 12.0, CONTROL);
             match mark {
-                Mark::On => self.pill(rect, PINK),
-                Mark::Staged => self.ring(rect, 2.0, PINK),
-                Mark::Leaving => self.pill(rect, DEEP_PINK),
+                Mark::On => self.pill(rect, self.accent.main),
+                Mark::Staged => self.ring(rect, 2.0, self.accent.main),
+                Mark::Leaving => self.pill(rect, self.accent.deep),
                 Mark::Off if self.hovers(control) => self.ring(rect, 1.0, WHITE),
                 Mark::Off => {}
             }
-            self.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), mark.ink(WHITE), label);
+            self.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), mark.ink(WHITE, self.accent), label);
             hits.push((control, rect));
         }
         // The edge of the list belongs to it, not to what it covers.
@@ -1117,11 +1127,11 @@ impl Mark {
     }
 
     /// The colour of its text; `off` is the colour for `Mark::Off`.
-    fn ink(self, off: Color) -> Color {
+    fn ink(self, off: Color, accent: Accent) -> Color {
         match self {
             Mark::Off => off,
             Mark::On => BLACK,
-            Mark::Staged => PALE_PINK,
+            Mark::Staged => accent.pale,
             Mark::Leaving => WHITE,
         }
     }
@@ -1138,6 +1148,8 @@ pub struct Panel {
     /// The language that the settings asked for when the words were last
     /// taken for them.
     asked: Lang,
+    /// The accent of the desktop, if a program wrote one down.
+    system_accent: Option<Accent>,
     /// The keys of the input overlay, for its size and colors.
     layout: Layout,
     /// The settings that restart recording, and when to record, as they are
@@ -1195,6 +1207,7 @@ impl Panel {
             texts,
             system,
             asked,
+            system_accent: None,
             fonts: Fonts::for_lang(texts.lang()),
             scene: Scene::default(),
             surface: (0.0, 0.0),
@@ -1234,6 +1247,12 @@ impl Panel {
     /// Says what there is of the phrase that saves a clip.
     pub fn set_phrase(&mut self, phrase: Spoken) {
         self.phrase = phrase;
+        self.rebuild();
+    }
+
+    /// Tells the panel the accent of the desktop.
+    pub fn set_system_accent(&mut self, accent: Option<Accent>) {
+        self.system_accent = accent;
         self.rebuild();
     }
 
@@ -1417,6 +1436,22 @@ impl Panel {
         matches!(&self.daemon, Daemon::Running(info) if info.notifications)
     }
 
+    /// Whether the colours of the windows can be chosen. A daemon from before
+    /// the choice does not read a config file that names them.
+    fn lets_scheme(&self) -> bool {
+        cfg!(not(windows))
+            && match &self.daemon {
+                Daemon::Running(info) => info.system_theme,
+                Daemon::Unknown => false,
+                Daemon::NotRunning => true,
+            }
+    }
+
+    /// The accent that the panel is painted with.
+    fn accent(&self) -> Accent {
+        Accent::chosen(&self.config, self.system_accent)
+    }
+
     /// True while the settings of the phrase are shown.
     fn voices(&self) -> bool {
         self.config.voice_clip && self.voice_hint().is_none()
@@ -1429,14 +1464,14 @@ impl Panel {
         let kept = |text: Text, secs: f32| texts.fill(text, &[("secs", &texts.number(secs, 1))]);
         let take = |text: Text, take: usize| texts.fill(text, &[("take", &take.to_string()), ("takes", &TAKES.to_string())]);
         let (button, lines) = match &self.phrase {
-            Spoken::Missing => (Text::RecordPhrase, vec![(plain(Text::RecordAPhraseToUse), PALE_PINK)]),
+            Spoken::Missing => (Text::RecordPhrase, vec![(plain(Text::RecordAPhraseToUse), self.accent().pale)]),
             Spoken::Kept(secs) if *secs < SHORT_PHRASE => (Text::RecordAgain, vec![(kept(Text::PhraseKeptShort, *secs), GREY)]),
             Spoken::Kept(secs) => (Text::RecordAgain, vec![(kept(Text::PhraseKept, *secs), GREY)]),
             Spoken::Recording(Step::Ready { take: number, refused: None }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE)]),
-            Spoken::Recording(Step::Ready { take: number, refused: Some(refusal) }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE), (refused_take(texts, refusal), PALE_PINK)]),
+            Spoken::Recording(Step::Ready { take: number, refused: Some(refusal) }) => (Text::Cancel, vec![(take(Text::TakeReady, *number), WHITE), (refused_take(texts, refusal), self.accent().pale)]),
             Spoken::Recording(Step::Speak { take: number }) => (Text::Cancel, vec![(take(Text::TakeSpeak, *number), WHITE)]),
             Spoken::Recording(Step::Done) => (Text::Cancel, vec![(plain(Text::PhraseRecorded), WHITE)]),
-            Spoken::Failed(why) => (Text::RecordPhrase, vec![(format!("{}.", capitalized(why)), PALE_PINK)]),
+            Spoken::Failed(why) => (Text::RecordPhrase, vec![(format!("{}.", capitalized(why)), self.accent().pale)]),
         };
         (texts.get(button), lines)
     }
@@ -1771,7 +1806,7 @@ impl Panel {
 
     fn compose(&self) -> Scene {
         let (fonts, texts) = (&self.fonts, self.texts);
-        let mut sketch = Sketch { fonts, texts, scene: Scene::default(), hover: self.hover, side: PAD };
+        let mut sketch = Sketch { fonts, texts, accent: self.accent(), scene: Scene::default(), hover: self.hover, side: PAD };
         let right = WIDTH - PAD;
         let wide = WIDTH - 2.0 * PAD;
         let mut y = 30.0;
@@ -1805,7 +1840,7 @@ impl Panel {
         let (headline, game, detail) = self.status();
         let light = Rect::new(PAD, y + 5.0, 10.0, 10.0);
         if self.recording() {
-            sketch.pill(light, PINK);
+            sketch.pill(light, self.accent().main);
         } else {
             sketch.ring(light, 2.0, WHITE);
         }
@@ -1819,7 +1854,7 @@ impl Panel {
         let taken = if copies > 0 { 20.0 + button + 12.0 + fonts.width(Face::Regular, 13.0, &left) } else { 0.0 };
         let mut end = after;
         if let Some(game) = fonts.wrap(Face::Regular, 15.0, &game, right - after - taken, 1).first() {
-            end += sketch.text(Face::Regular, 15.0, after, y + 10.0, PALE_PINK, game);
+            end += sketch.text(Face::Regular, 15.0, after, y + 10.0, self.accent().pale, game);
         }
         if copies > 0 {
             let cancel = Rect::new((end + 20.0).max(sketch.column()), y - 4.0, button, 28.0);
@@ -1838,7 +1873,7 @@ impl Panel {
 
         // Both pages are as tall as the taller of them, so that the button
         // which changes the page stays below the pointer.
-        let mut unseen = Sketch { fonts, texts, scene: Scene::default(), hover: None, side: PAD };
+        let mut unseen = Sketch { fonts, texts, accent: self.accent(), scene: Scene::default(), hover: None, side: PAD };
         y = if self.more { self.compose_more(&mut sketch, y).max(self.compose_settings(&mut unseen, y)) } else { self.compose_settings(&mut sketch, y).max(self.compose_more(&mut unseen, y)) };
 
         y += 4.0;
@@ -1849,15 +1884,15 @@ impl Panel {
         if self.staged {
             let clears = self.ends() || self.restarts();
             for line in fonts.wrap(Face::Regular, 14.0, &self.warning(), wide, 3) {
-                sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { PALE_PINK } else { WHITE }, &line);
+                sketch.text(Face::Regular, 14.0, PAD, y + 8.0, if clears { self.accent().pale } else { WHITE }, &line);
                 y += 20.0;
             }
             y += 10.0;
             let label = texts.get(if clears { Text::ApplyAndClearBuffer } else { Text::Apply });
             let apply = Rect::new(PAD, y, fonts.width(Face::SemiBold, 14.0, label) + 36.0, CONTROL + 4.0);
-            sketch.pill(apply, DEEP_PINK);
+            sketch.pill(apply, self.accent().deep);
             if sketch.hovers(Control::Apply) {
-                sketch.ring(apply, 2.0, PALE_PINK);
+                sketch.ring(apply, 2.0, self.accent().pale);
             }
             sketch.centered(Face::SemiBold, 14.0, apply, WHITE, label);
             sketch.control(Control::Apply, apply);
@@ -1872,8 +1907,8 @@ impl Panel {
         let save = Rect::new(PAD, y, (fonts.width(Face::SemiBold, 15.0, label) + 58.0).max(128.0), 44.0);
         let (fill, ink) = match (self.recording(), sketch.hovers(Control::Save)) {
             (false, _) => (LINE, GREY),
-            (true, true) => (PALE_PINK, BLACK),
-            (true, false) => (PINK, BLACK),
+            (true, true) => (self.accent().pale, BLACK),
+            (true, false) => (self.accent().main, BLACK),
         };
         sketch.pill(save, fill);
         sketch.centered(Face::SemiBold, 15.0, save, ink, label);
@@ -1890,7 +1925,7 @@ impl Panel {
             let width = fonts.width(Face::SemiBold, 15.0, &widest) + 44.0;
             let film = Rect::new(buttons + 10.0, y, width, 44.0);
             match filmed {
-                Some(_) => sketch.ring(film, 2.0, if sketch.hovers(Control::Film) { WHITE } else { PINK }),
+                Some(_) => sketch.ring(film, 2.0, if sketch.hovers(Control::Film) { WHITE } else { self.accent().main }),
                 None => sketch.ring(film, 1.0, if sketch.hovers(Control::Film) { WHITE } else { LINE }),
             }
             sketch.centered(Face::SemiBold, 15.0, film, WHITE, &label);
@@ -1898,7 +1933,7 @@ impl Panel {
             sketch.scene.stops.push((Stop::Film, film));
             buttons = film.right();
         }
-        let said = self.note.as_ref().map(|(note, problem)| (note.words(texts), if *problem { PALE_PINK } else { WHITE }));
+        let said = self.note.as_ref().map(|(note, problem)| (note.words(texts), if *problem { self.accent().pale } else { WHITE }));
         let (note, ink) = match &said {
             Some((note, ink)) => (note.as_str(), *ink),
             None if self.capture.is_some() => (texts.get(Text::EscCancelsKey), GREY),
@@ -1913,7 +1948,7 @@ impl Panel {
         y += save.h + 30.0;
 
         if let Some(rect) = self.focus.and_then(|stop| sketch.scene.stop(stop)) {
-            sketch.ring(rect.grown(4.0), 2.0, PALE_PINK);
+            sketch.ring(rect.grown(4.0), 2.0, self.accent().pale);
         }
         sketch.scene.height = y;
         if self.listing {
@@ -1973,7 +2008,7 @@ impl Panel {
                     let mut x = column;
                     if always {
                         let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, mode_label(texts, "always")) + 28.0, CONTROL);
-                        sketch.pill(rect, PINK);
+                        sketch.pill(rect, self.accent().main);
                         sketch.centered(Face::SemiBold, 14.0, rect, BLACK, mode_label(texts, "always"));
                         x = rect.right() + 12.0;
                     }
@@ -1988,7 +2023,7 @@ impl Panel {
             // The line is kept free while nothing records, so the controls below
             // do not move when a recording starts.
             if let Some((note, problem)) = self.source_note() {
-                sketch.text(Face::Regular, 13.0, column, y + 9.0, if problem { PALE_PINK } else { GREY }, note);
+                sketch.text(Face::Regular, 13.0, column, y + 9.0, if problem { self.accent().pale } else { GREY }, note);
             }
             y += 18.0 + 16.0;
         }
@@ -2002,7 +2037,7 @@ impl Panel {
             let rect = Rect::new(column, y, fonts.width(Face::SemiBold, 14.0, &text) + LIST_EDGES, CONTROL);
             let mark = Mark::of(true, chosen == runs);
             match mark {
-                Mark::Staged => sketch.ring(rect, 2.0, PINK),
+                Mark::Staged => sketch.ring(rect, 2.0, self.accent().main),
                 _ => sketch.ring(rect, 1.0, if self.listing || sketch.hovers(Control::Displays) { WHITE } else { LINE }),
             }
             sketch.text(Face::SemiBold, 14.0, rect.x + 14.0, rect.middle(), WHITE, &text);
@@ -2042,8 +2077,8 @@ impl Panel {
         let centre = KNOB_START + share * KNOB_TRAVEL;
         let knob = Rect::new(centre - KNOB / 2.0, y + 4.0, KNOB, KNOB);
         sketch.pill(track, LINE);
-        sketch.pill(Rect::new(track.x, track.y, centre - track.x, track.h), DEEP_PINK);
-        sketch.pill(knob, PINK);
+        sketch.pill(Rect::new(track.x, track.y, centre - track.x, track.h), self.accent().deep);
+        sketch.pill(knob, self.accent().main);
         if self.drag == Some(Control::Length) || sketch.hovers(Control::Length) {
             sketch.ring(knob.grown(3.0), 2.0, WHITE);
         }
@@ -2063,7 +2098,7 @@ impl Panel {
         let steps = Rect::new(column, y, 104.0 + 2.0 * CONTROL, CONTROL);
         let bitrate = self.config.bitrate_mbps;
         let staged = bitrate != running.bitrate_mbps;
-        Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &texts.fill(Text::Bitrate, &[("n", &bitrate.to_string())]), if staged { PALE_PINK } else { WHITE });
+        Self::compose_steps(sketch, Stop::Bitrate, Control::Bitrate, steps, [bitrate == 1, bitrate == MAX_BITRATE], &texts.fill(Text::Bitrate, &[("n", &bitrate.to_string())]), if staged { self.accent().pale } else { WHITE });
         if staged {
             sketch.text(Face::Regular, 13.0, steps.right() + 12.0, steps.middle(), GREY, &texts.fill(Text::BitrateNow, &[("n", &running.bitrate_mbps.to_string())]));
         }
@@ -2083,12 +2118,12 @@ impl Panel {
             let mark = Mark::of(self.config.audio_tracks.contains(&track), running.audio_tracks.contains(&track));
             let rect = Rect::new(x, y, fonts.width(Face::SemiBold, 14.0, text) + 26.0, CONTROL);
             match (mark, sketch.hovers(control)) {
-                (Mark::On, hovered) => sketch.pill(rect, if hovered { PALE_PINK } else { PINK }),
-                (Mark::Staged, _) => sketch.ring(rect, 2.0, PINK),
-                (Mark::Leaving, _) => sketch.pill(rect, DEEP_PINK),
+                (Mark::On, hovered) => sketch.pill(rect, if hovered { self.accent().pale } else { self.accent().main }),
+                (Mark::Staged, _) => sketch.ring(rect, 2.0, self.accent().main),
+                (Mark::Leaving, _) => sketch.pill(rect, self.accent().deep),
                 (Mark::Off, hovered) => sketch.ring(rect, 1.0, if hovered { WHITE } else { LINE }),
             }
-            sketch.centered(Face::SemiBold, 14.0, rect, mark.ink(GREY), text);
+            sketch.centered(Face::SemiBold, 14.0, rect, mark.ink(GREY, self.accent()), text);
             sketch.control(control, rect);
             sketch.scene.stops.push((Stop::Track(track), rect));
             x = rect.right() + 8.0;
@@ -2114,7 +2149,7 @@ impl Panel {
                     // A language that needs fewer lines leaves the others
                     // free, so that the panel is as tall as the English one.
                     let english = self.key_note_in(Texts::of(Lang::En), action).map_or(0, |(note, _)| fonts.wrap(Face::Regular, 13.0, &note, SIDE, 3).len());
-                    below = sketch.note(PAD, below, SIDE, PALE_PINK, &note).max(below + 18.0 * english as f32);
+                    below = sketch.note(PAD, below, SIDE, self.accent().pale, &note).max(below + 18.0 * english as f32);
                 }
             }
             y = below + ROW - CONTROL - 6.0;
@@ -2156,7 +2191,7 @@ impl Panel {
             });
             let beside = screen.right() + 14.0;
             let (about, color) = match problem {
-                Some(problem) => (capitalized(problem), PALE_PINK),
+                Some(problem) => (capitalized(problem), self.accent().pale),
                 None => (texts.get(Text::DragToMove).to_string(), GREY),
             };
             let end = sketch.lines(beside, y, right - beside, color, &about, 5);
@@ -2178,7 +2213,7 @@ impl Panel {
         if self.compresses() {
             let size = self.config.compress_size_mb;
             if let Some(secs) = good_secs(size) {
-                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, PALE_PINK, &texts.fill(Text::SizeWarning, &[("secs", &secs.to_string()), ("size", &size.to_string())]));
+                sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, self.accent().pale, &texts.fill(Text::SizeWarning, &[("secs", &secs.to_string()), ("size", &size.to_string())]));
                 y += 18.0;
             }
             sketch.text(Face::Regular, 13.0, column, y + CONTROL + 6.0 + 9.0, GREY, texts.get(Text::CopiesAfterGame));
@@ -2207,7 +2242,7 @@ impl Panel {
         sketch.text(Face::SemiBold, 15.0, x, rect.middle(), WHITE, label);
         let word = |text: Text| sketch.texts.get(text).to_string();
         let (text, short, ink) = match self.config.key(action) {
-            _ if waiting => (word(Text::PressKeys), word(Text::PressKeys), PALE_PINK),
+            _ if waiting => (word(Text::PressKeys), word(Text::PressKeys), self.accent().pale),
             Some(combo) => (combo.spaced(), combo.to_string(), WHITE),
             None => (word(Text::NoKey), word(Text::NoKey), GREY),
         };
@@ -2219,7 +2254,7 @@ impl Panel {
             false => (12.0, self.fonts.wrap(Face::SemiBold, 12.0, &short, room, 1).into_iter().next().unwrap_or_default()),
         };
         match waiting {
-            true => sketch.ring(rect, 2.0, PALE_PINK),
+            true => sketch.ring(rect, 2.0, self.accent().pale),
             false => sketch.ring(rect, 1.0, if sketch.hovers(control) { WHITE } else { LINE }),
         }
         sketch.centered(Face::SemiBold, size, rect, ink, &text);
@@ -2272,7 +2307,8 @@ impl Panel {
     /// it ends.
     fn compose_more(&self, sketch: &mut Sketch, top: f32) -> f32 {
         let texts = sketch.texts;
-        let mut y = self.compose_colors(sketch, top);
+        let below = self.compose_scheme(sketch, top);
+        let mut y = self.compose_colors(sketch, top).max(below);
         if self.lets_notifications() {
             sketch.label(y, texts.get(Text::Notifications));
             let on = self.config.notifications_in_clips;
@@ -2282,6 +2318,24 @@ impl Panel {
             y += ROW;
         }
         self.compose_voice(sketch, y)
+    }
+
+    /// The colours of the windows, beside the first row below `top`, and
+    /// beside the second one what they lack. Returns where that ends.
+    fn compose_scheme(&self, sketch: &mut Sketch, top: f32) -> f32 {
+        if !self.lets_scheme() {
+            return top;
+        }
+        let texts = sketch.texts;
+        let side = std::mem::replace(&mut sketch.side, RIGHT_SIDE);
+        sketch.label(top, texts.get(Text::WindowColors));
+        sketch.plain_choices(top, Stop::Scheme, Control::Scheme, self.config.theme, SCHEMES.map(|(scheme, text)| (scheme, texts.get(text))));
+        let lacking = self.config.theme == Scheme::System && self.system_accent.is_none();
+        if lacking {
+            sketch.beside(sketch.column(), top + ROW, &[(texts.get(Text::NoSystemColors), self.accent().pale)]);
+        }
+        sketch.side = side;
+        top + if lacking { 2.0 * ROW } else { ROW }
     }
 
     /// The phrase that saves a clip, below `top`. Returns where it ends.
@@ -2306,7 +2360,7 @@ impl Panel {
         };
         let x = after(sketch, Stop::Voice);
         let about = match &problem {
-            Some(problem) => (problem.as_str(), PALE_PINK),
+            Some(problem) => (problem.as_str(), self.accent().pale),
             None => (texts.get(Text::SayYourPhrase), GREY),
         };
         sketch.beside(x, y, &[(texts.get(Text::Experimental), WHITE), about]);
@@ -2324,7 +2378,7 @@ impl Panel {
         if let Spoken::Recording(step) = &self.phrase {
             let light = Rect::new(x, button.middle() - 5.0, 10.0, 10.0);
             match step {
-                Step::Speak { .. } => sketch.pill(light, PINK),
+                Step::Speak { .. } => sketch.pill(light, self.accent().main),
                 _ => sketch.ring(light, 2.0, WHITE),
             }
             x += 20.0;
@@ -2448,7 +2502,7 @@ impl Panel {
                 Item::Screen { rect, color } => canvas.ring(*rect, 6.0, 1.5, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { face, size, x, baseline, color, text, kana, levels } => canvas.text(&mut self.fonts, *face, *size, *x, *baseline, *color, Piece { text, kana: *kana, levels: levels.as_deref() }),
-                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
+                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, self.accent().main),
                 Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
                 Item::List { rect } => {
                     canvas.pill(*rect, LIST_CORNER, BLACK);
@@ -2571,6 +2625,7 @@ impl Panel {
             }
             Control::Inputs(on) => apply_if(change(&mut self.config.input_overlay, on), effects),
             Control::Theme(theme) => apply_if(change(&mut self.config.input_overlay_theme, theme), effects),
+            Control::Scheme(scheme) => apply_if(change(&mut self.config.theme, scheme), effects),
             Control::OwnTrack(own) => apply_if(change(&mut self.config.input_overlay_own_track, own), effects),
             Control::Color(shade, color) => {
                 let before = self.config.clone();
@@ -2715,6 +2770,7 @@ impl Panel {
                 Self::step_choice(&Self::offered(current), &current, by).map(|color| Control::Color(shade, color))
             }
             Some(Stop::Theme) => Self::step_choice(&Theme::ALL, &self.config.input_overlay_theme, by).map(Control::Theme),
+            Some(Stop::Scheme) => Self::step_choice(&Scheme::ALL, &self.config.theme, by).map(Control::Scheme),
             Some(Stop::Compress) => Some(Control::Compress(by > 0)),
             Some(Stop::Size) => Self::step_choice(&COMPRESS_SIZES, &self.config.compress_size_mb, by).map(Control::Size),
             Some(Stop::Encoder) => Self::step_choice(&Encoder::ALL, &self.config.compress_encoder, by).map(Control::Encoder),
@@ -2736,6 +2792,7 @@ impl Panel {
         match stop {
             Stop::Color(_) | Stop::OwnTrack => self.more && self.colors_hint().is_none(),
             Stop::Inputs | Stop::Theme if self.more => self.colors_hint().is_none(),
+            Stop::Scheme => self.more && self.lets_scheme(),
             Stop::Notifications => self.more && self.lets_notifications(),
             Stop::Voice => self.more && self.voice_hint().is_none(),
             Stop::Phrase | Stop::Strictness => self.more && self.voices(),
@@ -2954,6 +3011,7 @@ mod tests;
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
+    use super::super::canvas::{DEEP_PINK, PALE_PINK};
     use super::test_support::*;
     use crate::config::Colors;
 
@@ -3451,6 +3509,98 @@ mod tests {
         assert!(!panel.config.notifications_in_clips);
     }
 
+    /// The page with more options over a daemon that knows the colours of the
+    /// windows, on a desktop with `accent`.
+    #[cfg(not(windows))]
+    fn more_in_colour(texts: &'static Texts, accent: Option<Accent>) -> Panel {
+        let mut panel = panel_in(texts);
+        let Daemon::Running(info) = running(true) else { unreachable!() };
+        panel.set_daemon(Daemon::Running(Info { system_theme: true, ..info }));
+        panel.set_system_accent(accent);
+        click(&mut panel, Control::More);
+        panel
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_windows_take_the_accent_of_the_desktop() {
+        let accent = Accent::from_color(Color(0x737bde));
+        let mut panel = more_in_colour(Texts::of(Lang::En), Some(accent));
+        let height = panel.scene.height;
+        assert_eq!(height, more().scene.height, "no taller than without the choice");
+        assert_eq!(fills(&panel, Control::Scheme(Scheme::Normal)), [("pill", PINK)]);
+        assert_eq!(click(&mut panel, Control::Scheme(Scheme::System)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(fills(&panel, Control::Scheme(Scheme::System)), [("pill", accent.main)]);
+        assert_eq!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap(), "theme = \"system\"\n");
+        assert!(!texts(&panel).join(" ").contains("Matugen"));
+        assert_eq!(panel.scene.height, height);
+        for stop in STOPS {
+            assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
+        }
+        // What is painted in pink on purpose is the input overlay's own.
+        let held = panel.scene.hits.iter().find(|(control, _)| *control == Control::Color(Shade::Held, PINK)).unwrap().1;
+        assert!(panel.scene.items.contains(&Item::Pill { rect: held, color: PINK }));
+        assert_eq!(panel.config.colors(Colors::STANDARD), Config::default().colors(Colors::STANDARD));
+        shot("system-theme", &mut panel, 1.0);
+        click(&mut panel, Control::More);
+        assert_eq!(fills(&panel, Control::Fps(60)), [("pill", accent.main)]);
+        shot("system-theme-settings", &mut panel, 1.0);
+        click(&mut panel, Control::More);
+        panel.focus = Some(Stop::Scheme);
+        assert_eq!(panel.input(key(Key::Left)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!((panel.config.theme, panel.accent()), (Scheme::Normal, Accent::PINK));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_older_daemon_is_not_given_the_colours_of_the_windows() {
+        assert!(Info::parse("system_theme=known").system_theme && !Info::parse("language=known").system_theme);
+        let mut panel = more();
+        assert!(!panel.shown(Stop::Scheme) && panel.scene.stop(Stop::Scheme).is_none());
+        panel.set_daemon(Daemon::NotRunning);
+        assert!(panel.shown(Stop::Scheme), "the next one to start knows them");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_colours_of_the_windows_fit_in_every_language() {
+        for &lang in Lang::ALL {
+            let words = Texts::of(lang);
+            for inputs in [Some(true), Some(false), None] {
+                let mut panel = more_in_colour(words, None);
+                let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
+                panel.set_daemon(Daemon::Running(Info { inputs, notifications: true, ..info }));
+                let height = panel.scene.height;
+                click(&mut panel, Control::Scheme(Scheme::System));
+                assert_eq!(panel.scene.height, height, "{lang:?}: the note makes it no taller");
+                assert_eq!(fills(&panel, Control::Scheme(Scheme::System)), [("pill", PINK)]);
+                // The note is there as a whole.
+                let note = words.get(Text::NoSystemColors);
+                let lines: Vec<&str> = panel.scene.items.iter().filter_map(|item| match item {
+                    Item::Text { text, color, .. } if *color == PALE_PINK => Some(text.trim()),
+                    _ => None,
+                }).collect();
+                let bare = |text: &str| text.replace(' ', "");
+                assert!(bare(&lines.concat()).contains(&bare(note)), "{lang:?}: {lines:?}");
+                // No text of the first rows runs into another one.
+                let top = panel.scene.stop(Stop::Scheme).unwrap().y;
+                let places: Vec<(Rect, &str)> = panel.scene.items.iter().filter_map(|item| match item {
+                    Item::Text { face, size, x, baseline, text, .. } if (top..top + 2.0 * ROW).contains(baseline) => Some((Rect::new(*x, baseline - 10.0, panel.fonts.width(*face, *size, text), 12.0), text.as_str())),
+                    _ => None,
+                }).collect();
+                for (index, (rect, text)) in places.iter().enumerate() {
+                    assert!(rect.x >= PAD - 0.5 && rect.right() <= WIDTH - PAD + 0.5, "{lang:?}: {text}");
+                    for (there, other) in &places[index + 1..] {
+                        assert!(rect.right() <= there.x || there.right() <= rect.x || rect.bottom() <= there.y || there.bottom() <= rect.y, "{lang:?} {inputs:?}: {text} runs into {other}");
+                    }
+                }
+                if inputs == Some(true) && matches!(lang, Lang::De | Lang::Ar) {
+                    shot(&format!("system-theme-{}", lang.code()), &mut panel, 1.0);
+                }
+            }
+        }
+    }
+
     #[test]
     fn both_pages_are_as_tall_as_the_taller_one() {
         let mut panel = more();
@@ -3566,7 +3716,7 @@ mod tests {
         for stop in STOPS {
             // Shown only with staged settings, with the input overlay on, with
             // small copies on, and while copies are made.
-            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack | Stop::Notifications | Stop::Voice | Stop::Phrase | Stop::Strictness);
+            let hidden = matches!(stop, Stop::Apply | Stop::Discard | Stop::Position | Stop::Theme | Stop::Size | Stop::Encoder | Stop::Original | Stop::Cancel | Stop::Display | Stop::Color(_) | Stop::OwnTrack | Stop::Scheme | Stop::Notifications | Stop::Voice | Stop::Phrase | Stop::Strictness);
             assert_eq!(panel.scene.stop(stop).is_some(), !hidden, "{stop:?} and its place for the focus ring");
         }
     }

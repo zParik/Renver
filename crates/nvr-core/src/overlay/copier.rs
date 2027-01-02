@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use super::canvas::{BLACK, Canvas, Color, Face, Fonts, GREY, LINE, Line, PALE_PINK, PINK, Rect, Stencil, WHITE};
+use super::accent::Accent;
+use super::canvas::{BLACK, Canvas, Color, Face, Fonts, GREY, LINE, Line, Rect, Stencil, WHITE};
 use super::panel::{clock, track_label};
 use super::surface::{App, Damage, Flow, Frame, Input, Key};
 use crate::compress::copy::{Heard, Source, Wish};
@@ -108,6 +109,7 @@ pub struct Copier {
     /// The list of languages is open.
     listing: bool,
     texts: &'static Texts,
+    accent: Accent,
     fonts: Fonts,
     tracks: Vec<Track>,
     mixed: bool,
@@ -143,7 +145,13 @@ impl Copier {
         let clip = source.is_clip();
         let names = names(&source, texts, &fonts);
         let tracks = names.into_iter().enumerate().map(|(index, name)| Track { name, on: clip || index == 0, silent: false }).collect();
-        Self { source, language: language.to_string(), picked: false, system, listing: false, texts, fonts, tracks, mixed: true, size: None, silent: None, look_at: Instant::now(), done: Arc::default(), scene: Scene::default(), surface: (0.0, 0.0), hover: None, focus: None, wish: None }
+        Self { source, language: language.to_string(), picked: false, system, listing: false, texts, accent: Accent::PINK, fonts, tracks, mixed: true, size: None, silent: None, look_at: Instant::now(), done: Arc::default(), scene: Scene::default(), surface: (0.0, 0.0), hover: None, focus: None, wish: None }
+    }
+
+    /// The same window with another accent than pink.
+    pub fn with_accent(mut self, accent: Accent) -> Self {
+        self.accent = accent;
+        self
     }
 
     /// Finds the silent tracks on a thread, while the window is open already.
@@ -326,7 +334,7 @@ impl Copier {
                 sketch.choices(column, y, choices.map(|(mixed, text)| (Control::Mixed(mixed), texts.get(text).to_string(), mixed == self.mixed)));
                 small(&mut sketch, y + CONTROL, GREY, texts.get(if self.mixed { Text::CopyPlaysAll } else { Text::CopyFirstOnly }));
             } else if self.sound().tracks.is_empty() {
-                small(&mut sketch, y + (CONTROL - BELOW) / 2.0 - 2.0, PALE_PINK, texts.get(Text::CopyNoSound));
+                small(&mut sketch, y + (CONTROL - BELOW) / 2.0 - 2.0, self.accent.pale, texts.get(Text::CopyNoSound));
             }
             y += CONTROL + BELOW + 10.0;
         }
@@ -335,7 +343,7 @@ impl Copier {
         let text = |size: Option<u32>| size.map_or_else(|| texts.get(Text::CopyOriginalSize).to_string(), |size| texts.fill(Text::Megabytes, &[("n", &size.to_string())]));
         sketch.choices(column, y, self.sizes().into_iter().map(|size| (Control::Size(size), text(size), size == self.size)));
         if let Some((size, secs)) = self.size.and_then(|size| Some((size, good_secs(size)?))).filter(|(_, secs)| self.source.secs() > *secs as f64) {
-            small(&mut sketch, y + CONTROL, PALE_PINK, &texts.fill(Text::SizeWarning, &[("secs", &secs.to_string()), ("size", &size.to_string())]));
+            small(&mut sketch, y + CONTROL, self.accent.pale, &texts.fill(Text::SizeWarning, &[("secs", &secs.to_string()), ("size", &size.to_string())]));
         }
         y += CONTROL + BELOW + 14.0;
 
@@ -351,7 +359,7 @@ impl Copier {
         }
         let mut scene = sketch.scene;
         if let Some((_, rect)) = scene.hits.iter().find(|(control, _)| Some(*control) == self.focus && !self.listing) {
-            scene.items.push(Item::Ring { rect: rect.grown(4.0), thickness: 2.0, color: PALE_PINK });
+            scene.items.push(Item::Ring { rect: rect.grown(4.0), thickness: 2.0, color: self.accent.pale });
         }
         scene.height = y;
         if texts.lang().rtl() {
@@ -423,7 +431,7 @@ impl Sketch<'_> {
         let hovered = self.copier.hover == Some(control);
         let ink = match look {
             Look::Filled => {
-                self.scene.items.push(Item::Pill { rect, color: if hovered { PALE_PINK } else { PINK } });
+                self.scene.items.push(Item::Pill { rect, color: if hovered { self.copier.accent.pale } else { self.copier.accent.main } });
                 BLACK
             }
             _ if hovered => WHITE,
@@ -492,7 +500,7 @@ impl App for Copier {
                 Item::Pill { rect, color } => canvas.pill(*rect, rect.h / 2.0, *color),
                 Item::Ring { rect, thickness, color } => canvas.ring(*rect, rect.h / 2.0, *thickness, *color),
                 Item::Text { rect, face, size, color, line } => canvas.text(&mut self.fonts, *face, *size, rect.x, rect.y, *color, line),
-                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, PINK),
+                Item::Horse { rect } => canvas.stencil(&Stencil::horse(), *rect, self.accent.main),
                 Item::Translate { rect } => canvas.stencil(&Stencil::translate(), *rect, WHITE),
                 Item::List { rect } => {
                     canvas.pill(*rect, 18.0, BLACK);

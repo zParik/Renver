@@ -12,6 +12,8 @@ use nvr_core::compress::copy::Source;
 use nvr_core::compress::cut::{Cut, Mute};
 use nvr_core::compress::look::{self, Area, Look};
 use nvr_core::config::Config;
+use nvr_core::overlay::accent::Accent;
+use nvr_core::overlay::canvas::Color;
 use slint::{ComponentHandle, GraphicsAPI, Image, Model, ModelRc, RenderingState, SharedString, Timer, TimerMode, VecModel};
 
 use crate::library::{self, Clip, Order};
@@ -21,7 +23,7 @@ use crate::player::Player;
 use crate::screen::Screen;
 use crate::store::{Choices, Info, Previews};
 use crate::strip::{self, Pixels, View};
-use crate::{App, Hush, Mark, Pictures, Row, Shelf, Spot, Tile, Track, system};
+use crate::{App, Hush, Mark, Pictures, Shades, Row, Shelf, Spot, Tile, Track, system};
 
 /// The size in MB that Discord takes from everyone, and the longest part in
 /// seconds that is made to fit into it. Past `GOOD_SECS` it gets blurry.
@@ -78,6 +80,8 @@ struct Open {
 
 pub struct State {
     pub app: App,
+    /// The colour of the window, for the pictures that are drawn here.
+    accent: Accent,
     previews: Previews,
     loader: Loader,
     player: RefCell<Player>,
@@ -128,11 +132,29 @@ fn clips_dir(config: &Config) -> PathBuf {
     std::env::var_os("RENVER_CLIPS_DIR").map_or_else(|| config.output_dir(), PathBuf::from)
 }
 
+/// Gives the window the colours of `accent`.
+fn paint(app: &App, accent: Accent) {
+    let look = app.global::<Shades>();
+    let color = |color: Color| slint::Color::from_argb_encoded(0xff00_0000 | color.0);
+    look.set_pink(color(accent.main));
+    look.set_pink_lit(color(accent.lit));
+    look.set_deep(color(accent.deep));
+    look.set_pale(color(accent.pale));
+    if accent != Accent::PINK {
+        let horse = include_str!("../ui/horse.svg").replace(&Accent::PINK.main.to_string(), &accent.main.to_string());
+        if let Ok(horse) = slint::Image::load_from_svg_data(horse.as_bytes()) {
+            app.set_horse(horse);
+        }
+    }
+}
+
 pub fn run() -> Result<(), String> {
     // A broken settings file is for Renver to complain about.
     let config = Config::load().unwrap_or_default();
     let player = Player::new()?;
     let app = App::new().map_err(|e| e.to_string())?;
+    let accent = Accent::chosen(&config, Accent::of_system());
+    paint(&app, accent);
     // The desktop finds the icon by the name of the .desktop file.
     let _ = slint::set_xdg_app_id("renver-clips");
     let size = Rc::new(Cell::new((0, 0)));
@@ -141,6 +163,7 @@ pub fn run() -> Result<(), String> {
     let loader = Loader::start(previews.clone(), |done| on_window(move |state| state.done(done)));
     let state = Rc::new(State {
         app,
+        accent,
         previews,
         loader,
         player: RefCell::new(player),
@@ -665,7 +688,7 @@ impl State {
         let view = self.view();
         self.app.set_frames(strip::frames(view, open.info.secs, &open.sheet, &open.closer));
         let (loudness, mutes) = (&open.info.loudness, self.mutes());
-        let [grey, pink] = strip::curves(view, loudness, &open.volumes, &mutes);
+        let [grey, pink] = strip::curves(view, loudness, &open.volumes, &mutes, self.accent.main);
         if self.app.get_muting() {
             let lanes = (0..loudness.len().min(open.volumes.len())).map(|track| strip::lane(view, loudness, &open.volumes, &mutes, track));
             if self.lanes.row_count() == lanes.len() {

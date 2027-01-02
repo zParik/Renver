@@ -667,8 +667,8 @@ impl Daemon {
                 // and whether a clip empties the buffer.
                 info += "\nclips=known";
                 // Says that this daemon reads a config file that names the
-                // language of the panel.
-                info += "\nlanguage=known";
+                // language of the panel, and one that names its colours.
+                info += "\nlanguage=known\nsystem_theme=known";
                 for (name, action) in [("short_clip_key", Action::SaveShort), ("medium_clip_key", Action::SaveMedium), ("screenshot_key", Action::Screenshot)] {
                     info += &format!("\n{name}={}", self.hotkeys.line(action));
                 }

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use nvr_core::compress::copy::{Source, Wish};
 use nvr_core::lang;
+use nvr_core::overlay::accent::Accent;
 use nvr_core::overlay::copier::Copier;
 use nvr_core::overlay::surface::{App, Flow};
 
@@ -15,7 +16,7 @@ use crate::log;
 pub fn ask(video: &Path, config: &Config) -> Result<Option<(Source, Wish)>, String> {
     let source = Source::read(video)?;
     let system = lang::system_from_env(|name| std::env::var(name).ok());
-    let mut copier = Copier::new(source, &config.language, system);
+    let mut copier = Copier::new(source, &config.language, system).with_accent(Accent::chosen(config, Accent::of_system()));
     copier.listen();
     let (options, _, script) = std::env::var("NVR_OVERLAY_TEST").ok().and_then(|value| test_setting(&value)).unwrap_or_default();
     for input in script {

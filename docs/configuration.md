@@ -42,6 +42,7 @@ voice_clip_strictness = "normal"   # strict, normal or loose
 fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
 notifications_in_clips = false   # Hyprland: let those over a fullscreen game into clips
 language = "system"       # of the settings panel: "system", or a code such as "de", see "Languages"
+theme = "normal"          # "system": the accent color of your desktop, see "Colors from your wallpaper"
 ```
 
 The buffer lives in RAM. Its size in megabytes is
@@ -61,6 +62,33 @@ starts`. `nvr daemon --always` ignores `record` for as long as it runs.
 A misspelled key stops the daemon at start with an error that names it.
 `nvr reload` prints the same error, and the daemon keeps its previous
 settings.
+
+## Colors from your wallpaper
+
+On Linux, Renver can take its accent color from [Matugen](https://github.com/InioX/matugen)
+in place of pink. Add this to the config file of Matugen, which is
+`~/.config/matugen/config.toml` unless your setup names another:
+
+```toml
+[templates.renver]
+input_path = '/usr/share/renver/matugen.toml'
+output_path = '~/.config/nvr/theme.toml'
+```
+
+Run Matugen once, for example by changing your wallpaper. Then press `ALT+Z`,
+open "More options" and set "Colors" to "System Theme".
+
+The settings panel, the window for copies and Renver Clips then use that color.
+Each reads it when it opens. Black stays black, and a color too dark to see on
+it gets lighter. The input overlay keeps its own colors, so your clips look the
+same with every wallpaper.
+
+Without Matugen, write the file yourself. `~/.config/nvr/theme.toml` needs one
+line:
+
+```toml
+accent = "#737bde"
+```
 
 ## When it does not record
 

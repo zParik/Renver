@@ -9,6 +9,7 @@ pub mod copy;
 mod wayland;
 
 use nvr_core::lang;
+use nvr_core::overlay::accent::Accent;
 use nvr_core::overlay::{panel, surface};
 use nvr_core::said::Said;
 
@@ -156,6 +157,7 @@ impl Overlay {
             script,
         };
         overlay.panel.set_phrase(kept());
+        overlay.panel.set_system_accent(Accent::of_system());
         // The first frame should show the daemon's state, not a guess.
         overlay.poll();
         if let Ok(reply) = overlay.replies.recv_timeout(FIRST_ANSWER) {

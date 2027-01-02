@@ -78,6 +78,28 @@ impl Theme {
     }
 }
 
+/// The colours of Renver's own windows.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    /// Pink on black.
+    Normal,
+    /// The accent of the desktop on black, where a program writes it down.
+    System,
+}
+
+impl Scheme {
+    pub const ALL: [Self; 2] = [Self::Normal, Self::System];
+
+    /// The name in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Scheme::Normal => "normal",
+            Scheme::System => "system",
+        }
+    }
+}
+
 /// What the input overlay is painted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
@@ -268,6 +290,9 @@ pub struct Config {
     /// How near to that phrase the sound has to come: `strict`, `normal` or
     /// `loose`.
     pub voice_clip_strictness: Strictness,
+    /// The colours of the settings panel, the window for copies and Renver
+    /// Clips: `normal` or `system`. Windows has only the normal ones.
+    pub theme: Scheme,
     /// Programs that count as games although they are not recognised as one:
     /// file names such as `osu!.exe`, or full paths.
     #[cfg(windows)]
@@ -411,6 +436,7 @@ impl Default for Config {
             keep_original: true,
             voice_clip: false,
             voice_clip_strictness: Strictness::Normal,
+            theme: Scheme::Normal,
             #[cfg(windows)]
             games: Vec::new(),
             #[cfg(windows)]
@@ -633,7 +659,7 @@ impl Config {
 
     /// The settings the panel edits, as config-file keys with their values
     /// and the narrowest scope that covers them.
-    fn panel_values(&self) -> [(&'static str, Value, Scope); 33] {
+    fn panel_values(&self) -> [(&'static str, Value, Scope); 34] {
         [
             ("record", Value::from(self.record.as_str()), Scope::Mode),
             ("duration_secs", Value::from(self.duration_secs as i64), Scope::InPlace),
@@ -668,6 +694,7 @@ impl Config {
             ("voice_clip_strictness", Value::from(self.voice_clip_strictness.key()), Scope::InPlace),
             ("notifications_in_clips", Value::from(self.notifications_in_clips), Scope::InPlace),
             ("language", Value::from(self.language.as_str()), Scope::InPlace),
+            ("theme", Value::from(self.theme.key()), Scope::InPlace),
         ]
     }
 
@@ -713,6 +740,7 @@ impl Config {
             (expected.voice_clip, expected.voice_clip_strictness) = (self.voice_clip, self.voice_clip_strictness);
             expected.notifications_in_clips = self.notifications_in_clips;
             expected.language = self.language.clone();
+            expected.theme = self.theme;
         }
         if scope == Scope::All {
             (expected.fps, expected.bitrate_mbps) = (self.fps, self.bitrate_mbps);
@@ -923,6 +951,18 @@ mod tests {
         assert_eq!(written, "# mine\nfps = 30\nvoice_clip = true\nvoice_clip_strictness = \"loose\"\n");
         // A file for a version from before the phrase stays one.
         assert!(!config.merged_into("fps = 30\n", Scope::All).unwrap().contains("voice"));
+    }
+
+    #[test]
+    fn the_theme_of_the_windows_is_normal_until_it_is_changed() {
+        let config = Config::parse("fps = 30").unwrap();
+        assert_eq!(config.theme, Scheme::Normal);
+        let system = Config { theme: Scheme::System, ..config.clone() };
+        assert!(!config.needs_restart(&system));
+        let written = system.merged_into("fps = 30 # mine\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "fps = 30 # mine\ntheme = \"system\"\n");
+        assert_eq!(Config::parse(&written).unwrap(), system);
+        assert!(Config::parse("theme = \"neon\"").is_err());
     }
 
     #[test]

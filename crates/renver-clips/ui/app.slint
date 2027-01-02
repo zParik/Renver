@@ -4,7 +4,7 @@ import { Player, Track, Mark } from "player.slint";
 import { Spot } from "frame.slint";
 import { Hush } from "lane.slint";
 
-export { Pictures, Row, Tile, Track, Mark, Spot, Hush }
+export { Look as Shades, Pictures, Row, Tile, Track, Mark, Spot, Hush }
 
 export struct Shelf { name: string, count: int, chosen: bool }
 
@@ -30,6 +30,7 @@ component Entry inherits Rectangle {
 export component App inherits Window {
     title: "Renver Clips";
     icon: @image-url("horse.svg");
+    in property <image> horse: @image-url("horse.svg");
     background: Look.back;
     default-font-family: "Archivo";
     default-font-size: 15px;
@@ -140,7 +141,7 @@ export component App inherits Window {
                 padding-bottom: 20px;
                 spacing: 10px;
                 alignment: start;
-                Image { width: 46px; source: @image-url("horse.svg"); image-fit: contain; }
+                Image { width: 46px; source: root.horse; image-fit: contain; }
                 Label { text: "Clips"; font-size: 20px; font-weight: Look.bold; color: Look.bright; }
             }
             for shelf[i] in root.shelves: Entry { shelf: shelf; chosen => { root.shelf(i); } }

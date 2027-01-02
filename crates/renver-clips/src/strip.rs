@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use nvr_core::compress::cut::Mute;
 use nvr_core::compress::preview::{COLUMNS, HEIGHT, PER_SEC, PICTURES, WIDTH};
+use nvr_core::overlay::canvas::Color;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
@@ -15,7 +16,6 @@ const CURVE: f32 = 52.0;
 const LANE: f32 = 30.0;
 /// About how wide a frame is.
 const FRAME: f32 = 107.0;
-const PINK: Rgba8Pixel = Rgba8Pixel { r: 0xff, g: 0x2e, b: 0x88, a: 0xff };
 const GREY: Rgba8Pixel = Rgba8Pixel { r: 0x6a, g: 0x6a, b: 0x73, a: 0xff };
 const PALE: Rgba8Pixel = Rgba8Pixel { r: 0xda, g: 0xda, b: 0xde, a: 0xff };
 /// A track that is off still shows a little, so that the curve stays of use.
@@ -91,10 +91,15 @@ pub fn frames(view: View, secs: f64, sheet: &Pixels, closer: &HashMap<u32, Pixel
     Image::from_rgba8(strip)
 }
 
-/// The curve in grey, and in pink for the part that is kept.
-pub fn curves(view: View, loudness: &[Vec<u8>], volumes: &[f32], mutes: &[Mute]) -> [Image; 2] {
+/// The curve in grey, and in `accent` for the part that is kept.
+pub fn curves(view: View, loudness: &[Vec<u8>], volumes: &[f32], mutes: &[Mute], accent: Color) -> [Image; 2] {
     let level = |at: f64| (0..loudness.len().min(volumes.len())).map(|track| level(loudness, volumes, mutes, track, at)).fold(0.0, f32::max);
-    draw(view, CURVE, level, [GREY, PINK])
+    draw(view, CURVE, level, [GREY, pixel(accent)])
+}
+
+fn pixel(Color(color): Color) -> Rgba8Pixel {
+    let [_, r, g, b] = color.to_be_bytes();
+    Rgba8Pixel { r, g, b, a: 0xff }
 }
 
 /// The curve of one track.
@@ -174,7 +179,7 @@ mod tests {
         let size = frames(view, 300.0, &sheet, &HashMap::new()).size();
         assert_eq!((size.width, size.height), (1284, 90));
         for loudness in [vec![], vec![vec![100, 0]]] {
-            let [grey, pink] = curves(view, &loudness, &[1.0], &[]);
+            let [grey, pink] = curves(view, &loudness, &[1.0], &[], nvr_core::overlay::canvas::PINK);
             assert_eq!((grey.size().width, pink.size().height), (1284, 78));
         }
     }

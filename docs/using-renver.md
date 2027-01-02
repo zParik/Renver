@@ -300,6 +300,10 @@ closes it, and so does Esc.
 | Short / medium | How long the two shorter clips are, 5 seconds to 5 minutes |
 | After a clip  | Start fresh, or keep the buffer                           |
 
+On Linux, "Colors" under "More options" switches Renver from pink to the color
+of your wallpaper, see
+[Colors from your wallpaper](configuration.md#colors-from-your-wallpaper).
+
 "More options" holds the colors of the input overlay: held keys, the other keys,
 their letters and the mouse. Picking one turns on the custom theme. "Clip by
 voice" is on that page too, see

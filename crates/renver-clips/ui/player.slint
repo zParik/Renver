@@ -95,7 +95,7 @@ export component Strip inherits Rectangle {
     Rectangle {
         x: max(-10px, place(from));
         width: max(0px, min(root.width + 10px, place(to)) - self.x);
-        background: touch.has-hover && under(touch.mouse-x) == 3 ? #ff2e8830 : whole ? transparent : #ff2e8814;
+        background: touch.has-hover && under(touch.mouse-x) == 3 ? Look.pink.with-alpha(0.19) : whole ? transparent : Look.pink.with-alpha(0.08);
         Rectangle { y: 0; height: 3px; background: Look.pink; }
         Rectangle { y: parent.height - 3px; height: 3px; background: Look.pink; }
     }
