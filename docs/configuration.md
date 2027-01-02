@@ -42,7 +42,7 @@ voice_clip_strictness = "normal"   # strict, normal or loose
 fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
 notifications_in_clips = false   # Hyprland: let those over a fullscreen game into clips
 language = "system"       # of the settings panel: "system", or a code such as "de", see "Languages"
-theme = "normal"          # "system": the accent color of your desktop, see "Colors from your wallpaper"
+theme = "normal"          # Linux, "system": the accent color of your desktop, see "Colors from your wallpaper"
 ```
 
 The buffer lives in RAM. Its size in megabytes is
@@ -66,12 +66,19 @@ settings.
 ## Colors from your wallpaper
 
 On Linux, Renver can take its accent color from [Matugen](https://github.com/InioX/matugen)
-in place of pink. Add this to the config file of Matugen, which is
+in place of pink. Make the file `~/.config/matugen/templates/renver.toml` with
+this line:
+
+```toml
+accent = "{{colors.primary.dark.hex}}"
+```
+
+Then add this to the config file of Matugen, which is
 `~/.config/matugen/config.toml` unless your setup names another:
 
 ```toml
 [templates.renver]
-input_path = '/usr/share/renver/matugen.toml'
+input_path = '~/.config/matugen/templates/renver.toml'
 output_path = '~/.config/nvr/theme.toml'
 ```
 

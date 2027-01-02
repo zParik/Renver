@@ -9,6 +9,9 @@ use crate::config::{Config, Scheme};
 /// The least contrast of text that is easy to read, by WCAG.
 const READABLE: f32 = 4.5;
 
+/// The least contrast of two colours that are told apart at a glance.
+const APART: f32 = 1.25;
+
 /// One colour in the shades that the windows use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Accent {
@@ -35,7 +38,13 @@ impl Accent {
     /// colour itself on a black window, would be hard to see.
     pub fn from_color(color: Color) -> Self {
         let main = mixed_until(color, 0.0, WHITE, BLACK);
-        Self { main, lit: mix(main, WHITE, 0.2), deep: mixed_until(main, 0.35, BLACK, WHITE), pale: mix(main, WHITE, 0.7) }
+        let deep = mixed_until(main, 0.35, BLACK, WHITE);
+        let pale = mix(main, WHITE, 0.7);
+        if contrast(pale, WHITE) < APART {
+            // Nothing lighter would differ from the white text around it.
+            return Self { main, lit: mix(main, BLACK, 0.12), deep, pale: mix(main, BLACK, 0.25) };
+        }
+        Self { main, lit: mix(main, WHITE, 0.2), deep, pale }
     }
 
     /// The accent in the text of a theme file, if it holds one.
@@ -96,6 +105,17 @@ mod tests {
             let Accent { main, lit, deep, pale } = Accent::from_color(Color(color));
             for (text, ground) in [(BLACK, main), (BLACK, lit), (BLACK, pale), (WHITE, deep)] {
                 assert!(contrast(text, ground) >= READABLE, "{text} on {ground}, from {color:06x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shades_of_a_light_accent_can_be_told_apart() {
+        // Matugen's own colours for dark themes are all about as light as the first.
+        for color in [0xbec2ff, 0xffffff, 0xffff00, 0x00ff00, 0xffb4ab, 0x808080, 0x737bde, 0x000000] {
+            let Accent { main, lit, deep, pale } = Accent::from_color(Color(color));
+            for (one, other, least) in [(pale, WHITE, 1.25), (pale, main, 1.25), (deep, main, 1.25), (lit, main, 1.08)] {
+                assert!(contrast(one, other) >= least, "{one} and {other}, from {color:06x}");
             }
         }
     }

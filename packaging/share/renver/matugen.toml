@@ -1,9 +1,0 @@
-# The accent of Renver, for Matugen. Add this to the config file of Matugen:
-#
-#   [templates.renver]
-#   input_path = '/usr/share/renver/matugen.toml'
-#   output_path = '~/.config/nvr/theme.toml'
-#
-# and choose "System Theme" under "More options" in Renver's settings panel.
-# Renver is black, so this is the color for dark themes in a light one too.
-accent = "{{colors.primary.dark.hex}}"
