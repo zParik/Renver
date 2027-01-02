@@ -153,7 +153,7 @@ pub fn run() -> Result<(), String> {
     let config = Config::load().unwrap_or_default();
     let player = Player::new()?;
     let app = App::new().map_err(|e| e.to_string())?;
-    let accent = Accent::chosen(&config, Accent::of_system());
+    let accent = Accent::chosen(&config, Accent::of_matugen());
     paint(&app, accent);
     // The desktop finds the icon by the name of the .desktop file.
     let _ = slint::set_xdg_app_id("renver-clips");

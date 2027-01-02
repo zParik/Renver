@@ -157,7 +157,7 @@ impl Overlay {
             script,
         };
         overlay.panel.set_phrase(kept());
-        overlay.panel.set_system_accent(Accent::of_system());
+        overlay.panel.set_matugen_accent(Accent::of_matugen());
         // The first frame should show the daemon's state, not a guess.
         overlay.poll();
         if let Ok(reply) = overlay.replies.recv_timeout(FIRST_ANSWER) {

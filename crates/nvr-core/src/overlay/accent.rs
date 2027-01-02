@@ -1,5 +1,5 @@
-//! The accent of Renver's windows: its own pink, or the colour that the desktop
-//! asks for. Black, white and grey are the same with either.
+//! The accent of Renver's windows: its own pink, or the colour that
+//! Matugen takes from the wallpaper. Black, white and grey are the same with either.
 
 use serde::Deserialize;
 
@@ -25,7 +25,7 @@ pub struct Accent {
     pub pale: Color,
 }
 
-/// The file that a program such as Matugen writes.
+/// The file that Matugen writes.
 #[derive(Deserialize)]
 struct File {
     accent: Color,
@@ -52,18 +52,18 @@ impl Accent {
         toml::from_str(text).ok().map(|File { accent }| Self::from_color(accent))
     }
 
-    /// The accent in `theme.toml` beside the config file. Nothing where no
-    /// program writes one, and on Windows.
-    pub fn of_system() -> Option<Self> {
+    /// The accent in `theme.toml` beside the config file. Nothing where
+    /// Matugen writes none, and on Windows.
+    pub fn of_matugen() -> Option<Self> {
         if cfg!(windows) {
             return None;
         }
         Self::parse(&std::fs::read_to_string(Config::path().with_file_name("theme.toml")).ok()?)
     }
 
-    /// The accent that `config` asks for, where `system` is that of the desktop.
-    pub fn chosen(config: &Config, system: Option<Self>) -> Self {
-        system.filter(|_| config.theme == Scheme::System).unwrap_or(Self::PINK)
+    /// The accent that `config` asks for, where `matugen` is the one it wrote.
+    pub fn chosen(config: &Config, matugen: Option<Self>) -> Self {
+        matugen.filter(|_| config.theme == Scheme::Matugen).unwrap_or(Self::PINK)
     }
 }
 
@@ -139,9 +139,9 @@ mod tests {
     #[test]
     fn the_accent_is_pink_unless_the_settings_ask_for_another() {
         let blue = Accent::from_color(Color(0x737bde));
-        let system = Config { theme: Scheme::System, ..Config::default() };
+        let themed = Config { theme: Scheme::Matugen, ..Config::default() };
         assert_eq!(Accent::chosen(&Config::default(), Some(blue)), Accent::PINK);
-        assert_eq!(Accent::chosen(&system, Some(blue)), blue);
-        assert_eq!(Accent::chosen(&system, None), Accent::PINK);
+        assert_eq!(Accent::chosen(&themed, Some(blue)), blue);
+        assert_eq!(Accent::chosen(&themed, None), Accent::PINK);
     }
 }

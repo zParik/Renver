@@ -287,7 +287,6 @@ const STOPS: [Stop; 48] = [
 ];
 
 const THEMES: [(Theme, Text); 2] = [(Theme::Standard, Text::ThemeStandard), (Theme::Custom, Text::ThemeCustom)];
-const SCHEMES: [(Scheme, Text); 2] = [(Scheme::Normal, Text::ColorsNormal), (Scheme::System, Text::SystemTheme)];
 /// Width of a colour to choose.
 const SWATCH: f32 = 22.0;
 
@@ -612,7 +611,7 @@ pub struct Info {
     /// The daemon knows the setting for the language of the panel.
     pub language: bool,
     /// The daemon knows the setting for the colours of the windows.
-    pub system_theme: bool,
+    pub matugen: bool,
     /// The daemon knows the phrase that saves a clip.
     pub voice: bool,
     /// Why it does not listen for the phrase although that is on.
@@ -664,7 +663,7 @@ impl Info {
                 Some(("copies", value)) => info.copies = value.parse().unwrap_or(0),
                 Some(("notifications", _)) => info.notifications = true,
                 Some(("language", _)) => info.language = true,
-                Some(("system_theme", _)) => info.system_theme = true,
+                Some(("matugen", _)) => info.matugen = true,
                 Some(("voice", _)) => info.voice = true,
                 Some(("voice_problem", value)) => info.voice_problem = Some(value.to_string()),
                 _ => {}
@@ -1148,8 +1147,8 @@ pub struct Panel {
     /// The language that the settings asked for when the words were last
     /// taken for them.
     asked: Lang,
-    /// The accent of the desktop, if a program wrote one down.
-    system_accent: Option<Accent>,
+    /// The accent that Matugen wrote, if it did.
+    matugen_accent: Option<Accent>,
     /// The keys of the input overlay, for its size and colors.
     layout: Layout,
     /// The settings that restart recording, and when to record, as they are
@@ -1207,7 +1206,7 @@ impl Panel {
             texts,
             system,
             asked,
-            system_accent: None,
+            matugen_accent: None,
             fonts: Fonts::for_lang(texts.lang()),
             scene: Scene::default(),
             surface: (0.0, 0.0),
@@ -1250,9 +1249,9 @@ impl Panel {
         self.rebuild();
     }
 
-    /// Tells the panel the accent of the desktop.
-    pub fn set_system_accent(&mut self, accent: Option<Accent>) {
-        self.system_accent = accent;
+    /// Tells the panel the accent that Matugen wrote.
+    pub fn set_matugen_accent(&mut self, accent: Option<Accent>) {
+        self.matugen_accent = accent;
         self.rebuild();
     }
 
@@ -1441,7 +1440,7 @@ impl Panel {
     fn lets_scheme(&self) -> bool {
         cfg!(not(windows))
             && match &self.daemon {
-                Daemon::Running(info) => info.system_theme,
+                Daemon::Running(info) => info.matugen,
                 Daemon::Unknown => false,
                 Daemon::NotRunning => true,
             }
@@ -1449,7 +1448,7 @@ impl Panel {
 
     /// The accent that the panel is painted with.
     fn accent(&self) -> Accent {
-        Accent::chosen(&self.config, self.system_accent)
+        Accent::chosen(&self.config, self.matugen_accent)
     }
 
     /// True while the settings of the phrase are shown.
@@ -2329,10 +2328,10 @@ impl Panel {
         let texts = sketch.texts;
         let side = std::mem::replace(&mut sketch.side, RIGHT_SIDE);
         sketch.label(top, texts.get(Text::WindowColors));
-        sketch.plain_choices(top, Stop::Scheme, Control::Scheme, self.config.theme, SCHEMES.map(|(scheme, text)| (scheme, texts.get(text))));
-        let lacking = self.config.theme == Scheme::System && self.system_accent.is_none();
+        sketch.plain_choices(top, Stop::Scheme, Control::Scheme, self.config.theme, [(Scheme::Normal, texts.get(Text::ColorsNormal)), (Scheme::Matugen, "Matugen")]);
+        let lacking = self.config.theme == Scheme::Matugen && self.matugen_accent.is_none();
         if lacking {
-            sketch.beside(sketch.column(), top + ROW, &[(texts.get(Text::NoSystemColors), self.accent().pale)]);
+            sketch.beside(sketch.column(), top + ROW, &[(texts.get(Text::NoMatugenColors), self.accent().pale)]);
         }
         sketch.side = side;
         top + if lacking { 2.0 * ROW } else { ROW }
@@ -3515,24 +3514,24 @@ mod tests {
     fn more_in_colour(texts: &'static Texts, accent: Option<Accent>) -> Panel {
         let mut panel = panel_in(texts);
         let Daemon::Running(info) = running(true) else { unreachable!() };
-        panel.set_daemon(Daemon::Running(Info { system_theme: true, ..info }));
-        panel.set_system_accent(accent);
+        panel.set_daemon(Daemon::Running(Info { matugen: true, ..info }));
+        panel.set_matugen_accent(accent);
         click(&mut panel, Control::More);
         panel
     }
 
     #[cfg(not(windows))]
     #[test]
-    fn the_windows_take_the_accent_of_the_desktop() {
+    fn the_windows_take_the_accent_of_matugen() {
         let accent = Accent::from_color(Color(0x737bde));
         let mut panel = more_in_colour(Texts::of(Lang::En), Some(accent));
         let height = panel.scene.height;
         assert_eq!(height, more().scene.height, "no taller than without the choice");
         assert_eq!(fills(&panel, Control::Scheme(Scheme::Normal)), [("pill", PINK)]);
-        assert_eq!(click(&mut panel, Control::Scheme(Scheme::System)), [Effect::Apply(Scope::InPlace)]);
-        assert_eq!(fills(&panel, Control::Scheme(Scheme::System)), [("pill", accent.main)]);
-        assert_eq!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap(), "theme = \"system\"\n");
-        assert!(!texts(&panel).join(" ").contains("Matugen"));
+        assert_eq!(click(&mut panel, Control::Scheme(Scheme::Matugen)), [Effect::Apply(Scope::InPlace)]);
+        assert_eq!(fills(&panel, Control::Scheme(Scheme::Matugen)), [("pill", accent.main)]);
+        assert_eq!(panel.to_write(Scope::InPlace).merged_into("", Scope::InPlace).unwrap(), "theme = \"matugen\"\n");
+        assert!(!texts(&panel).join(" ").contains("No Matugen"));
         assert_eq!(panel.scene.height, height);
         for stop in STOPS {
             assert_eq!(panel.shown(stop), panel.scene.stop(stop).is_some(), "{stop:?}");
@@ -3541,10 +3540,10 @@ mod tests {
         let held = panel.scene.hits.iter().find(|(control, _)| *control == Control::Color(Shade::Held, PINK)).unwrap().1;
         assert!(panel.scene.items.contains(&Item::Pill { rect: held, color: PINK }));
         assert_eq!(panel.config.colors(Colors::STANDARD), Config::default().colors(Colors::STANDARD));
-        shot("system-theme", &mut panel, 1.0);
+        shot("matugen", &mut panel, 1.0);
         click(&mut panel, Control::More);
         assert_eq!(fills(&panel, Control::Fps(60)), [("pill", accent.main)]);
-        shot("system-theme-settings", &mut panel, 1.0);
+        shot("matugen-settings", &mut panel, 1.0);
         click(&mut panel, Control::More);
         panel.focus = Some(Stop::Scheme);
         assert_eq!(panel.input(key(Key::Left)), [Effect::Apply(Scope::InPlace)]);
@@ -3554,7 +3553,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn an_older_daemon_is_not_given_the_colours_of_the_windows() {
-        assert!(Info::parse("system_theme=known").system_theme && !Info::parse("language=known").system_theme);
+        assert!(Info::parse("matugen=known").matugen && !Info::parse("language=known").matugen);
         let mut panel = more();
         assert!(!panel.shown(Stop::Scheme) && panel.scene.stop(Stop::Scheme).is_none());
         panel.set_daemon(Daemon::NotRunning);
@@ -3571,11 +3570,11 @@ mod tests {
                 let Daemon::Running(info) = panel.daemon.clone() else { unreachable!() };
                 panel.set_daemon(Daemon::Running(Info { inputs, notifications: true, ..info }));
                 let height = panel.scene.height;
-                click(&mut panel, Control::Scheme(Scheme::System));
+                click(&mut panel, Control::Scheme(Scheme::Matugen));
                 assert_eq!(panel.scene.height, height, "{lang:?}: the note makes it no taller");
-                assert_eq!(fills(&panel, Control::Scheme(Scheme::System)), [("pill", PINK)]);
+                assert_eq!(fills(&panel, Control::Scheme(Scheme::Matugen)), [("pill", PINK)]);
                 // The note is there as a whole.
-                let note = words.get(Text::NoSystemColors);
+                let note = words.get(Text::NoMatugenColors);
                 let lines: Vec<&str> = panel.scene.items.iter().filter_map(|item| match item {
                     Item::Text { text, color, .. } if *color == PALE_PINK => Some(text.trim()),
                     _ => None,
@@ -3595,7 +3594,7 @@ mod tests {
                     }
                 }
                 if inputs == Some(true) && matches!(lang, Lang::De | Lang::Ar) {
-                    shot(&format!("system-theme-{}", lang.code()), &mut panel, 1.0);
+                    shot(&format!("matugen-{}", lang.code()), &mut panel, 1.0);
                 }
             }
         }

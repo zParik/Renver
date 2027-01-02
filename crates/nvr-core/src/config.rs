@@ -84,18 +84,18 @@ impl Theme {
 pub enum Scheme {
     /// Pink on black.
     Normal,
-    /// The accent of the desktop on black, where a program writes it down.
-    System,
+    /// The accent that Matugen takes from the wallpaper, on black.
+    Matugen,
 }
 
 impl Scheme {
-    pub const ALL: [Self; 2] = [Self::Normal, Self::System];
+    pub const ALL: [Self; 2] = [Self::Normal, Self::Matugen];
 
     /// The name in the config file.
     pub fn key(self) -> &'static str {
         match self {
             Scheme::Normal => "normal",
-            Scheme::System => "system",
+            Scheme::Matugen => "matugen",
         }
     }
 }
@@ -291,7 +291,7 @@ pub struct Config {
     /// `loose`.
     pub voice_clip_strictness: Strictness,
     /// The colours of the settings panel, the window for copies and Renver
-    /// Clips: `normal` or `system`. Windows has only the normal ones.
+    /// Clips: `normal` or `matugen`. Windows has only the normal ones.
     pub theme: Scheme,
     /// Programs that count as games although they are not recognised as one:
     /// file names such as `osu!.exe`, or full paths.
@@ -957,11 +957,11 @@ mod tests {
     fn the_theme_of_the_windows_is_normal_until_it_is_changed() {
         let config = Config::parse("fps = 30").unwrap();
         assert_eq!(config.theme, Scheme::Normal);
-        let system = Config { theme: Scheme::System, ..config.clone() };
-        assert!(!config.needs_restart(&system));
-        let written = system.merged_into("fps = 30 # mine\n", Scope::InPlace).unwrap();
-        assert_eq!(written, "fps = 30 # mine\ntheme = \"system\"\n");
-        assert_eq!(Config::parse(&written).unwrap(), system);
+        let matugen = Config { theme: Scheme::Matugen, ..config.clone() };
+        assert!(!config.needs_restart(&matugen));
+        let written = matugen.merged_into("fps = 30 # mine\n", Scope::InPlace).unwrap();
+        assert_eq!(written, "fps = 30 # mine\ntheme = \"matugen\"\n");
+        assert_eq!(Config::parse(&written).unwrap(), matugen);
         assert!(Config::parse("theme = \"neon\"").is_err());
     }
 

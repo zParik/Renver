@@ -42,7 +42,7 @@ voice_clip_strictness = "normal"   # strict, normal or loose
 fullscreen_from_screen = true    # Hyprland: see "A fullscreen game, from the screen"
 notifications_in_clips = false   # Hyprland: let those over a fullscreen game into clips
 language = "system"       # of the settings panel: "system", or a code such as "de", see "Languages"
-theme = "normal"          # Linux, "system": the accent color of your desktop, see "Colors from your wallpaper"
+theme = "normal"          # Linux, "matugen": the accent color of your wallpaper, see "Colors from your wallpaper"
 ```
 
 The buffer lives in RAM. Its size in megabytes is
@@ -83,7 +83,7 @@ output_path = '~/.config/nvr/theme.toml'
 ```
 
 Run Matugen once, for example by changing your wallpaper. Then press `ALT+Z`,
-open "More options" and set "Colors" to "System Theme".
+open "More options" and set "Colors" to "Matugen".
 
 The settings panel, the window for copies and Renver Clips then use that color.
 Each reads it when it opens. Black stays black, and a color too dark to see on
